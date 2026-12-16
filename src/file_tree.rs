@@ -68,8 +68,8 @@ fn sort_entries(entries: &mut [DirEntry]) {
 pub struct Row {
     pub path: PathBuf,
     pub name: Arc<str>,
-    /// Index of the root folder this row belongs to.
-    pub root: usize,
+    /// The root folder this row belongs to.
+    pub root: RootId,
     /// Nesting level; root folders are at depth 0.
     pub depth: usize,
     pub is_dir: bool,
@@ -78,11 +78,18 @@ pub struct Row {
     pub unreadable: bool,
 }
 
+/// Identifies a root folder for as long as the tree exists. Unlike its
+/// position in the list, it does not change when another root is removed and
+/// is never given to a different folder, so a directory listing that arrives
+/// late cannot end up under the wrong root.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct RootId(u64);
+
 /// A directory that needs reading, for the root folder it was reached from.
 /// Pass the result to [`FileTree::set_children`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToRead {
-    pub root: usize,
+    pub root: RootId,
     pub dir: PathBuf,
 }
 
@@ -93,11 +100,15 @@ pub struct ToRead {
 /// collapse independently.
 #[derive(Default)]
 pub struct FileTree {
+    /// The root folders, in the order they are shown.
     roots: Vec<PathBuf>,
+    /// The id of each of `roots`.
+    root_ids: Vec<RootId>,
+    next_root_id: u64,
     rows: Vec<Row>,
     /// Folders the user has expanded. Kept when an ancestor is collapsed, so
     /// reopening the ancestor restores what was open underneath it.
-    expanded: HashSet<(usize, PathBuf)>,
+    expanded: HashSet<(RootId, PathBuf)>,
 }
 
 impl FileTree {
@@ -119,7 +130,8 @@ impl FileTree {
         if self.roots.contains(&path) {
             return None;
         }
-        let root = self.roots.len();
+        let root = RootId(self.next_root_id);
+        self.next_root_id += 1;
         // A drive or `/` has no last component; show the whole path then.
         let name = path.file_name().unwrap_or(path.as_os_str());
         self.rows.push(Row {
@@ -133,7 +145,45 @@ impl FileTree {
         });
         self.expanded.insert((root, path.clone()));
         self.roots.push(path.clone());
+        self.root_ids.push(root);
         Some(ToRead { root, dir: path })
+    }
+
+    /// Takes a root folder, and everything shown under it, out of the tree.
+    pub fn remove_root(&mut self, root: RootId) {
+        let Some(index) = self.root_ids.iter().position(|id| *id == root) else {
+            return;
+        };
+        self.roots.remove(index);
+        self.root_ids.remove(index);
+        self.rows.retain(|row| row.root != root);
+        self.expanded.retain(|(id, _)| *id != root);
+    }
+
+    /// What to read to bring every shown copy of the folder `dir` up to
+    /// date, after something in it was created, renamed or deleted.
+    pub fn refresh(&self, dir: &Path) -> Vec<ToRead> {
+        self.rows
+            .iter()
+            .filter(|row| row.is_dir && row.expanded && row.path == dir)
+            .map(|row| ToRead {
+                root: row.root,
+                dir: row.path.clone(),
+            })
+            .collect()
+    }
+
+    /// Expands the folder `dir` under `root` if it is shown collapsed.
+    /// Returns what to read to fill it.
+    pub fn expand(&mut self, root: RootId, dir: &Path) -> Option<ToRead> {
+        let index = self
+            .rows
+            .iter()
+            .position(|row| row.root == root && row.path == dir)?;
+        if self.rows[index].expanded {
+            return None;
+        }
+        self.toggle(index)
     }
 
     /// Expands or collapses the folder at `index`. Returns the directory to
@@ -260,9 +310,10 @@ mod tests {
             .join("\n")
     }
 
-    fn read(root: usize, dir: &str) -> ToRead {
+    /// The read of `dir` for the root that was added `nth` (0-based).
+    fn read(nth: u64, dir: &str) -> ToRead {
         ToRead {
-            root,
+            root: RootId(nth),
             dir: dir.into(),
         }
     }
@@ -403,6 +454,95 @@ mod tests {
         assert_eq!(tree.add_root("/p".into()), None);
         tree.set_children(&other, Ok(vec![file("notes.txt")]));
         assert_eq!(dump(&tree), format!("{SAMPLE}\nq/\n  notes.txt"));
+    }
+
+    /// A tree with the roots `/a`, `/b` and `/c`, each holding one file.
+    fn three_roots() -> FileTree {
+        let mut tree = FileTree::new();
+        for (path, name) in [("/a", "a.txt"), ("/b", "b.txt"), ("/c", "c.txt")] {
+            let root = tree.add_root(path.into()).unwrap();
+            tree.set_children(&root, Ok(vec![file(name)]));
+        }
+        tree
+    }
+
+    #[test]
+    fn removing_a_root_takes_its_rows_and_leaves_the_others() {
+        let mut tree = three_roots();
+        tree.remove_root(RootId(1));
+        assert_eq!(tree.roots(), [PathBuf::from("/a"), PathBuf::from("/c")]);
+        assert_eq!(dump(&tree), "a/\n  a.txt\nc/\n  c.txt");
+
+        // The roots after it still take their listings.
+        tree.set_children(&read(2, "/c"), Ok(vec![file("new.txt")]));
+        assert_eq!(dump(&tree), "a/\n  a.txt\nc/\n  new.txt");
+    }
+
+    #[test]
+    fn a_listing_for_a_removed_root_is_dropped() {
+        let mut tree = three_roots();
+        tree.remove_root(RootId(1));
+        assert!(
+            tree.set_children(&read(1, "/b"), Ok(vec![dir("late")]))
+                .is_empty()
+        );
+        assert_eq!(dump(&tree), "a/\n  a.txt\nc/\n  c.txt");
+    }
+
+    #[test]
+    fn a_removed_root_can_be_added_again_as_a_new_root() {
+        let mut tree = three_roots();
+        tree.remove_root(RootId(1));
+        let again = tree.add_root("/b".into()).unwrap();
+        assert_eq!(again, read(3, "/b"));
+        // A listing requested before the removal does not fill the new one.
+        tree.set_children(&read(1, "/b"), Ok(vec![file("stale.txt")]));
+        tree.set_children(&again, Ok(vec![file("fresh.txt")]));
+        assert_eq!(dump(&tree), "a/\n  a.txt\nc/\n  c.txt\nb/\n  fresh.txt");
+    }
+
+    #[test]
+    fn removing_a_root_keeps_the_same_folder_under_another_root() {
+        let mut tree = sample();
+        let inner = tree.add_root("/p/src".into()).unwrap();
+        tree.set_children(&inner, Ok(vec![file("main.rs")]));
+        tree.toggle(1);
+        tree.set_children(&read(0, "/p/src"), Ok(vec![file("main.rs")]));
+
+        tree.remove_root(inner.root);
+        assert_eq!(
+            dump(&tree),
+            "p/\n  src/\n    main.rs\n  tests/\n  Cargo.toml"
+        );
+        tree.remove_root(RootId(0));
+        assert_eq!(dump(&tree), "");
+        assert!(tree.roots().is_empty());
+    }
+
+    #[test]
+    fn refresh_names_every_shown_copy_of_a_folder() {
+        let mut tree = sample();
+        let inner = tree.add_root("/p/src".into()).unwrap();
+        tree.set_children(&inner, Ok(vec![]));
+        // Collapsed inside `/p`: only the root copy needs reading.
+        assert_eq!(tree.refresh(Path::new("/p/src")), [read(1, "/p/src")]);
+        tree.toggle(1);
+        assert_eq!(
+            tree.refresh(Path::new("/p/src")),
+            [read(0, "/p/src"), read(1, "/p/src")]
+        );
+        assert_eq!(tree.refresh(Path::new("/elsewhere")), []);
+    }
+
+    #[test]
+    fn expand_opens_a_collapsed_folder_only() {
+        let mut tree = sample();
+        assert_eq!(
+            tree.expand(RootId(0), Path::new("/p/src")),
+            Some(read(0, "/p/src"))
+        );
+        assert_eq!(tree.expand(RootId(0), Path::new("/p/src")), None);
+        assert_eq!(tree.expand(RootId(0), Path::new("/p/nope")), None);
     }
 
     #[test]

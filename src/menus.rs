@@ -1,26 +1,33 @@
 //! Application menus and keyboard shortcuts.
 
-use gpui::{KeyBinding, Menu, MenuItem, OsAction};
+use gpui::{KeyBinding, Menu, MenuItem, NoAction, OsAction};
 
 use crate::workspace::{
-    AddFolder, Copy, OpenFolder, OpenWorkspace, Quit, SaveWorkspaceAs, SelectAll,
+    AddFolder, Copy, OpenFolder, OpenWorkspace, Quit, SaveWorkspace, SaveWorkspaceAs, SelectAll,
 };
 
 pub fn key_bindings() -> Vec<KeyBinding> {
-    if cfg!(target_os = "macos") {
-        vec![
-            KeyBinding::new("cmd-o", OpenFolder, None),
-            KeyBinding::new("cmd-q", Quit, None),
-            KeyBinding::new("cmd-c", Copy, None),
-            KeyBinding::new("cmd-a", SelectAll, None),
-        ]
-    } else {
-        vec![
-            KeyBinding::new("ctrl-o", OpenFolder, None),
-            KeyBinding::new("ctrl-c", Copy, None),
-            KeyBinding::new("ctrl-a", SelectAll, None),
-        ]
+    // Shortcuts use Cmd on macOS and Ctrl elsewhere.
+    let mac = cfg!(target_os = "macos");
+    let open = if mac { "cmd-o" } else { "ctrl-o" };
+    let save = if mac { "cmd-s" } else { "ctrl-s" };
+    let copy = if mac { "cmd-c" } else { "ctrl-c" };
+    let select_all = if mac { "cmd-a" } else { "ctrl-a" };
+    // While a name is being typed, the shortcuts that act on the file view
+    // do nothing instead.
+    let typing = Some("NameInput");
+    let mut bindings = vec![
+        KeyBinding::new(open, OpenFolder, None),
+        KeyBinding::new(save, SaveWorkspace, None),
+        KeyBinding::new(copy, Copy, None),
+        KeyBinding::new(select_all, SelectAll, None),
+        KeyBinding::new(copy, NoAction, typing),
+        KeyBinding::new(select_all, NoAction, typing),
+    ];
+    if mac {
+        bindings.push(KeyBinding::new("cmd-q", Quit, None));
     }
+    bindings
 }
 
 /// The application menus. macOS shows them in the system menu bar; elsewhere
@@ -35,6 +42,7 @@ pub fn menus() -> Vec<Menu> {
         MenuItem::action("Add Folder to Workspace…", AddFolder),
         MenuItem::separator(),
         MenuItem::action("Open Workspace…", OpenWorkspace),
+        MenuItem::action("Save Workspace", SaveWorkspace),
         MenuItem::action("Save Workspace As…", SaveWorkspaceAs),
     ];
     if cfg!(target_os = "macos") {

@@ -13,6 +13,7 @@ use gpui::{
 };
 use orion::{
     file_view::Content,
+    tree_actions::TreeCommand,
     workspace::{Picker, Workspace, layout},
 };
 
@@ -41,6 +42,83 @@ impl Ui {
             })
             .unwrap();
         self.draw();
+    }
+
+    fn right_click(&mut self, x: f32, y: f32) {
+        let position = point(px(x), px(y));
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }));
+        self.send(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Right,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+    }
+
+    /// Right-clicks the tree row called `name` and returns where, which is
+    /// where its context menu opens.
+    fn right_click_row(&mut self, name: &str) -> (f32, f32) {
+        let at = (60., self.row_y(name));
+        self.right_click(at.0, at.1);
+        at
+    }
+
+    /// Clicks item `index` of a context menu opened at `at`, given how many
+    /// dividing lines are above the item.
+    fn click_context_item(&mut self, at: (f32, f32), index: usize, dividers_above: usize) {
+        let y = at.1 + 5. + 29. * index as f32 + 9. * dividers_above as f32 + 14.;
+        self.click(at.0 + 20., y);
+    }
+
+    /// The labels of the open context menu, with "-" for dividing lines.
+    fn context_menu(&mut self) -> Option<Vec<&'static str>> {
+        self.workspace(|workspace, _, _| {
+            workspace.context_menu().map(|menu| {
+                menu.items
+                    .iter()
+                    .map(|item| item.map_or("-", TreeCommand::label))
+                    .collect()
+            })
+        })
+    }
+
+    /// Vertical centre of the tree row called `name`.
+    fn click_row(&mut self, name: &str) {
+        let y = self.row_y(name);
+        self.click(60., y);
+    }
+
+    fn row_y(&mut self, name: &str) -> f32 {
+        let index = self
+            .rows()
+            .iter()
+            .position(|row| row == name)
+            .unwrap_or_else(|| panic!("no row called {name}"));
+        layout::row_center_y(index, true)
+    }
+
+    /// Types `text` one key at a time.
+    fn type_text(&mut self, text: &str) {
+        for character in text.chars() {
+            // Keystrokes are parsed from text that lives forever.
+            self.key(Box::leak(character.to_string().into_boxed_str()));
+        }
+    }
+
+    /// The name being typed in the sidebar and what is said to be wrong
+    /// with it, if the name field is showing.
+    fn name_input(&mut self) -> Option<(String, Option<String>)> {
+        self.workspace(|workspace, _, _| {
+            workspace
+                .name_input()
+                .map(|input| (input.field.text().to_string(), input.error.clone()))
+        })
     }
 
     fn mouse_down(&mut self, x: f32, y: f32, shift: bool) {
@@ -225,6 +303,8 @@ fn shortcut(key: char) -> &'static str {
         ('c', false) => "ctrl-c",
         ('a', true) => "cmd-a",
         ('a', false) => "ctrl-a",
+        ('s', true) => "cmd-s",
+        ('s', false) => "ctrl-s",
         _ => panic!("no shortcut for {key}"),
     }
 }
@@ -289,9 +369,17 @@ fn main() {
     let window = cx
         .open_window(size(px(900.), px(560.)), |_, cx| {
             cx.new(|cx| {
-                let mut workspace = Workspace::new();
+                let mut workspace = Workspace::new(cx);
                 // Test the in-window menu on every platform.
                 workspace.set_in_window_menu(true, cx);
+                // Delete for real instead of filling the Trash with test files.
+                workspace.set_trash(|path| {
+                    if path.is_dir() {
+                        fs::remove_dir_all(path)
+                    } else {
+                        fs::remove_file(path)
+                    }
+                });
                 workspace
             })
         })
@@ -322,7 +410,9 @@ fn main() {
         (44., Picker::OpenFolder),
         (73., Picker::AddFolders),
         (110., Picker::OpenWorkspace),
+        // Save Workspace has no file to save to yet, so it asks for one.
         (139., Picker::SaveWorkspace),
+        (168., Picker::SaveWorkspace),
     ];
     for (y, picker) in items {
         if ui.open_menu().is_none() {
@@ -332,7 +422,7 @@ fn main() {
         assert_eq!(ui.pickers_shown().last(), Some(&picker));
         assert_eq!(ui.open_menu(), None);
     }
-    assert_eq!(ui.pickers_shown().len(), 6);
+    assert_eq!(ui.pickers_shown().len(), 7);
 
     // Opening a folder lists its top level, folders first.
     ui.workspace(|workspace, window, cx| workspace.open_folders(vec![root.clone()], window, cx));
@@ -541,6 +631,181 @@ fn main() {
     let missing: Vec<&str> = PROJECT.into_iter().chain(["docs"]).collect();
     assert_eq!(ui.rows(), missing);
     ui.screenshot("17-missing-folder");
+
+    // ---- The context menu of the tree ----
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("guide.md"), "# Guide\n").unwrap();
+    ui.workspace(|workspace, window, cx| workspace.open_folders(vec![root.clone()], window, cx));
+    assert_eq!(ui.rows(), PROJECT);
+    let reveal = TreeCommand::Reveal.label();
+
+    // A file offers Rename, Delete, Copy Path and Reveal.
+    ui.click_row("README.md");
+    let at = ui.right_click_row("README.md");
+    assert_eq!(
+        ui.context_menu().unwrap(),
+        ["Rename…", "Delete", "-", "Copy Path", reveal]
+    );
+    ui.screenshot("18-file-context-menu");
+
+    // Copy Path puts the full path on the clipboard and closes the menu.
+    ui.clear_clipboard();
+    ui.click_context_item(at, 2, 1);
+    assert_eq!(ui.context_menu(), None);
+    assert_eq!(
+        ui.clipboard(),
+        Some(root.join("README.md").to_string_lossy().into_owned())
+    );
+
+    // A click elsewhere closes the menu without reaching what is under it.
+    ui.right_click_row("README.md");
+    ui.click_row("src");
+    assert_eq!(ui.context_menu(), None);
+    assert_eq!(ui.rows(), PROJECT);
+
+    // Rename shows a field holding the current name. Typing edits it, with
+    // the arrow keys, Home and End moving the caret.
+    let at = ui.right_click_row("README.md");
+    ui.click_context_item(at, 0, 0);
+    assert_eq!(ui.name_input(), Some(("README.md".into(), None)));
+    ui.type_text("x");
+    ui.key("home");
+    ui.type_text("é");
+    ui.key("right");
+    ui.key("backspace");
+    assert_eq!(ui.name_input(), Some(("éEADME.mdx".into(), None)));
+    ui.screenshot("19-renaming");
+    // Select All does not reach the file view while a name is being typed.
+    ui.key(shortcut('a'));
+    ui.key("enter");
+    assert_eq!(ui.name_input(), None);
+    assert!(root.join("éEADME.mdx").is_file());
+    assert!(!root.join("README.md").exists());
+    assert!(ui.rows().contains(&"éEADME.mdx".to_string()));
+    // The file that was open is still open, under its new name, and nothing
+    // in it got selected.
+    assert!(ui.file().unwrap().starts_with("éEADME.mdx: # Orion"));
+    assert_eq!(ui.copy(), None);
+
+    // A name that is taken is refused, and says so; Escape gives up.
+    let at = ui.right_click_row("notes.txt");
+    ui.click_context_item(at, 0, 0);
+    for _ in 0.."notes.txt".len() {
+        ui.key("backspace");
+    }
+    ui.key("enter");
+    assert_eq!(
+        ui.name_input(),
+        Some(("".into(), Some("Type a name.".into())))
+    );
+    ui.type_text("logo.png");
+    ui.key("enter");
+    assert_eq!(
+        ui.name_input(),
+        Some(("logo.png".into(), Some("“logo.png” already exists.".into())))
+    );
+    ui.screenshot("20-name-taken");
+    ui.key("escape");
+    assert_eq!(ui.name_input(), None);
+    assert!(root.join("notes.txt").is_file());
+    assert_eq!(fs::read(root.join("logo.png")).unwrap()[1..4], *b"PNG");
+
+    // A folder offers New File and New Folder too. The new file goes into
+    // the folder, which opens, and is shown.
+    let at = ui.right_click_row("src");
+    assert_eq!(
+        ui.context_menu().unwrap(),
+        [
+            "New File…",
+            "New Folder…",
+            "-",
+            "Rename…",
+            "Delete",
+            "-",
+            "Copy Path",
+            reveal
+        ]
+    );
+    ui.click_context_item(at, 0, 0);
+    ui.type_text("lib.rs");
+    ui.key("enter");
+    assert!(root.join("src/lib.rs").is_file());
+    let rows = ui.rows();
+    let src = rows.iter().position(|row| row == "src").unwrap();
+    assert_eq!(rows[src + 1..src + 4], ["ui", "lib.rs", "main.rs"]);
+    assert_eq!(ui.file().as_deref(), Some("lib.rs: "));
+    ui.screenshot("21-new-file");
+
+    // A folder of the workspace has no Rename or Delete, but can be removed
+    // from the workspace.
+    let at = ui.right_click_row("project");
+    assert_eq!(
+        ui.context_menu().unwrap(),
+        [
+            "New File…",
+            "New Folder…",
+            "-",
+            "Copy Path",
+            reveal,
+            "-",
+            "Add Folder to Workspace…",
+            "Remove Folder from Workspace"
+        ]
+    );
+    ui.click_context_item(at, 1, 0);
+    ui.type_text("assets");
+    ui.key("enter");
+    assert!(root.join("assets").is_dir());
+    assert_eq!(ui.rows()[..2], ["project", "assets"]);
+
+    // Delete asks first: until the answer, nothing is deleted.
+    let at = ui.right_click_row("logo.png");
+    ui.click_context_item(at, 1, 0);
+    assert!(root.join("logo.png").is_file());
+
+    // Once confirmed, the file goes, and so does its row. Deleting the
+    // folder that holds the open file closes that file.
+    ui.workspace(|workspace, window, cx| workspace.delete(root.join("logo.png"), window, cx));
+    assert!(!root.join("logo.png").exists());
+    assert!(!ui.rows().contains(&"logo.png".to_string()));
+    assert_eq!(ui.file().as_deref(), Some("lib.rs: "));
+    ui.workspace(|workspace, window, cx| workspace.delete(root.join("src"), window, cx));
+    assert!(!root.join("src").exists());
+    assert!(!ui.rows().contains(&"src".to_string()));
+    assert_eq!(ui.file(), None);
+
+    // The empty part of the sidebar offers adding a folder.
+    ui.right_click(100., 550.);
+    assert_eq!(ui.context_menu().unwrap(), ["Add Folder to Workspace…"]);
+    ui.screenshot("22-menu-at-the-bottom");
+    let shown = ui.pickers_shown().len();
+    // Opened this low, the menu is moved up to fit in the window, so its
+    // item is above where the mouse was.
+    ui.click(120., 536.);
+    assert_eq!(ui.pickers_shown().len(), shown + 1);
+    assert_eq!(ui.pickers_shown().last(), Some(&Picker::AddFolders));
+
+    // Save Workspace writes to the open workspace file without asking.
+    let saved = temp.join("team.orion-workspace");
+    ui.workspace(|workspace, window, cx| workspace.save_workspace(saved.clone(), window, cx))
+        .unwrap();
+    ui.workspace(|workspace, window, cx| workspace.add_folders(vec![docs.clone()], window, cx));
+    assert!(!fs::read_to_string(&saved).unwrap().contains("docs"));
+    let shown = ui.pickers_shown().len();
+    ui.key(shortcut('s'));
+    assert!(fs::read_to_string(&saved).unwrap().contains("docs"));
+    assert_eq!(ui.pickers_shown().len(), shown);
+
+    // Removing a folder from the workspace takes it out of the tree and
+    // leaves it alone on disk.
+    let at = ui.right_click_row("docs");
+    ui.click_context_item(at, 5, 2);
+    assert!(!ui.rows().contains(&"docs".to_string()));
+    assert_eq!(ui.rows()[0], "project");
+    assert!(docs.join("guide.md").is_file());
+    ui.key(shortcut('s'));
+    assert!(!fs::read_to_string(&saved).unwrap().contains("docs"));
+    ui.screenshot("23-folder-removed");
 
     fs::remove_dir_all(&temp).unwrap();
     println!("ui test passed");

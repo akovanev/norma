@@ -1,13 +1,17 @@
 pub mod document;
+pub mod file_ops;
 pub mod file_tree;
 pub mod file_view;
 pub mod menus;
+pub mod text_field;
+pub mod tree_actions;
 pub mod workspace;
 pub mod workspace_file;
 
 use gpui::{App, Context, Window};
 use workspace::{
-    AddFolder, Copy, OpenFolder, OpenWorkspace, Quit, SaveWorkspaceAs, SelectAll, Workspace,
+    AddFolder, Copy, OpenFolder, OpenWorkspace, Quit, SaveWorkspace, SaveWorkspaceAs, SelectAll,
+    Workspace,
 };
 
 /// Sets up the menus, keyboard shortcuts and the actions behind them.
@@ -32,6 +36,11 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &OpenWorkspace, cx| {
         in_workspace(cx, |workspace, window, cx| {
             workspace.prompt_to_open_workspace(window, cx)
+        })
+    });
+    cx.on_action(|_: &SaveWorkspace, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.save_workspace_or_prompt(window, cx)
         })
     });
     cx.on_action(|_: &SaveWorkspaceAs, cx| {

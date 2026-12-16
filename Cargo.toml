@@ -14,6 +14,8 @@ runtime_shaders = ["gpui_platform/runtime_shaders"]
 gpui = "0.3"
 # `font-kit` is the macOS text renderer: without it no text is drawn there.
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
 
 [profile.release]
 opt-level = 3

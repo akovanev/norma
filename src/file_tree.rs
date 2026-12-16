@@ -68,106 +68,146 @@ fn sort_entries(entries: &mut [DirEntry]) {
 pub struct Row {
     pub path: PathBuf,
     pub name: Arc<str>,
-    /// Nesting level; the children of the opened folder are at depth 0.
+    /// Index of the root folder this row belongs to.
+    pub root: usize,
+    /// Nesting level; root folders are at depth 0.
     pub depth: usize,
     pub is_dir: bool,
     pub expanded: bool,
-    /// The folder could not be read (for example, permission denied).
+    /// The folder could not be read (it is missing, or permission is denied).
     pub unreadable: bool,
 }
 
+/// A directory that needs reading, for the root folder it was reached from.
+/// Pass the result to [`FileTree::set_children`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ToRead {
+    pub root: usize,
+    pub dir: PathBuf,
+}
+
+/// The tree of one or more root folders.
+///
+/// A folder can be reachable from two roots when one root is inside another.
+/// Everything is therefore tracked per root, so the two copies expand and
+/// collapse independently.
+#[derive(Default)]
 pub struct FileTree {
-    root: PathBuf,
+    roots: Vec<PathBuf>,
     rows: Vec<Row>,
     /// Folders the user has expanded. Kept when an ancestor is collapsed, so
     /// reopening the ancestor restores what was open underneath it.
-    expanded: HashSet<PathBuf>,
+    expanded: HashSet<(usize, PathBuf)>,
 }
 
 impl FileTree {
-    /// An empty tree for `root`. The caller must read `root` and pass the
-    /// result to [`FileTree::set_children`] to fill it.
-    pub fn new(root: PathBuf) -> Self {
-        Self {
-            root,
-            rows: Vec::new(),
-            expanded: HashSet::new(),
-        }
+    pub fn new() -> Self {
+        Self::default()
     }
 
-    pub fn root(&self) -> &Path {
-        &self.root
+    pub fn roots(&self) -> &[PathBuf] {
+        &self.roots
     }
 
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
 
+    /// Adds `path` as a root folder, shown expanded at the end of the tree.
+    /// Returns what to read to fill it, or `None` if it is a root already.
+    pub fn add_root(&mut self, path: PathBuf) -> Option<ToRead> {
+        if self.roots.contains(&path) {
+            return None;
+        }
+        let root = self.roots.len();
+        // A drive or `/` has no last component; show the whole path then.
+        let name = path.file_name().unwrap_or(path.as_os_str());
+        self.rows.push(Row {
+            name: name.to_string_lossy().into(),
+            path: path.clone(),
+            root,
+            depth: 0,
+            is_dir: true,
+            expanded: true,
+            unreadable: false,
+        });
+        self.expanded.insert((root, path.clone()));
+        self.roots.push(path.clone());
+        Some(ToRead { root, dir: path })
+    }
+
     /// Expands or collapses the folder at `index`. Returns the directory to
     /// read when the folder was expanded.
-    pub fn toggle(&mut self, index: usize) -> Option<PathBuf> {
+    pub fn toggle(&mut self, index: usize) -> Option<ToRead> {
         let row = self.rows.get_mut(index)?;
         if !row.is_dir {
             return None;
         }
+        let key = (row.root, row.path.clone());
         if row.expanded {
             row.expanded = false;
-            let path = row.path.clone();
-            self.expanded.remove(&path);
+            self.expanded.remove(&key);
             self.remove_children(index);
             None
         } else {
             row.expanded = true;
             row.unreadable = false;
-            self.expanded.insert(row.path.clone());
-            Some(row.path.clone())
+            let (root, dir) = key.clone();
+            self.expanded.insert(key);
+            Some(ToRead { root, dir })
         }
     }
 
-    /// Stores the result of reading `dir`. Returns the sub-folders that were
-    /// expanded before and so need reading too.
-    pub fn set_children(&mut self, dir: &Path, result: io::Result<Vec<DirEntry>>) -> Vec<PathBuf> {
-        let (insert_at, depth) = if dir == self.root {
-            self.rows.clear();
-            (0, 0)
-        } else {
-            // The folder may have been collapsed or scrolled out of the tree
-            // while it was being read.
-            let Some(index) = self.rows.iter().position(|row| row.path == dir) else {
-                return Vec::new();
-            };
-            if !self.rows[index].expanded {
-                return Vec::new();
-            }
-            self.remove_children(index);
-            (index + 1, self.rows[index].depth + 1)
+    /// Stores the result of reading a directory. Returns the sub-folders that
+    /// were expanded before and so need reading too.
+    pub fn set_children(
+        &mut self,
+        read: &ToRead,
+        result: io::Result<Vec<DirEntry>>,
+    ) -> Vec<ToRead> {
+        let ToRead { root, dir } = read;
+        // The folder may have been collapsed, or have gone from the tree,
+        // while it was being read.
+        let Some(index) = self
+            .rows
+            .iter()
+            .position(|row| row.root == *root && row.path == *dir)
+        else {
+            return Vec::new();
         };
+        if !self.rows[index].expanded {
+            return Vec::new();
+        }
+        self.remove_children(index);
 
         let entries = match result {
             Ok(entries) => entries,
             Err(_) => {
-                if insert_at > 0 {
-                    let row = &mut self.rows[insert_at - 1];
-                    row.expanded = false;
-                    row.unreadable = true;
-                    self.expanded.remove(dir);
-                }
+                let row = &mut self.rows[index];
+                row.expanded = false;
+                row.unreadable = true;
+                self.expanded.remove(&(*root, dir.clone()));
                 return Vec::new();
             }
         };
 
+        let depth = self.rows[index].depth + 1;
         let mut to_read = Vec::new();
         let children: Vec<Row> = entries
             .into_iter()
             .map(|entry| {
                 let path = dir.join(&*entry.name);
-                let expanded = entry.is_dir && self.expanded.contains(&path);
+                let expanded = entry.is_dir && self.expanded.contains(&(*root, path.clone()));
                 if expanded {
-                    to_read.push(path.clone());
+                    to_read.push(ToRead {
+                        root: *root,
+                        dir: path.clone(),
+                    });
                 }
                 Row {
                     path,
                     name: entry.name,
+                    root: *root,
                     depth,
                     is_dir: entry.is_dir,
                     expanded,
@@ -175,7 +215,7 @@ impl FileTree {
                 }
             })
             .collect();
-        self.rows.splice(insert_at..insert_at, children);
+        self.rows.splice(index + 1..index + 1, children);
         to_read
     }
 
@@ -220,14 +260,26 @@ mod tests {
             .join("\n")
     }
 
+    fn read(root: usize, dir: &str) -> ToRead {
+        ToRead {
+            root,
+            dir: dir.into(),
+        }
+    }
+
+    /// A tree with the single root `/p`, already listed.
     fn sample() -> FileTree {
-        let mut tree = FileTree::new("/p".into());
+        let mut tree = FileTree::new();
+        let root = tree.add_root("/p".into()).unwrap();
+        assert_eq!(root, read(0, "/p"));
         tree.set_children(
-            Path::new("/p"),
+            &root,
             Ok(vec![dir("src"), dir("tests"), file("Cargo.toml")]),
         );
         tree
     }
+
+    const SAMPLE: &str = "p/\n  src/\n  tests/\n  Cargo.toml";
 
     #[test]
     fn sorts_folders_first_ignoring_case() {
@@ -244,73 +296,137 @@ mod tests {
     }
 
     #[test]
+    fn a_root_is_shown_expanded_with_its_entries() {
+        assert_eq!(dump(&sample()), SAMPLE);
+    }
+
+    #[test]
     fn expand_inserts_children_and_collapse_removes_them() {
         let mut tree = sample();
-        assert_eq!(tree.toggle(0), Some(PathBuf::from("/p/src")));
-        tree.set_children(Path::new("/p/src"), Ok(vec![dir("ui"), file("main.rs")]));
-        assert_eq!(dump(&tree), "src/\n  ui/\n  main.rs\ntests/\nCargo.toml");
+        assert_eq!(tree.toggle(1), Some(read(0, "/p/src")));
+        tree.set_children(&read(0, "/p/src"), Ok(vec![dir("ui"), file("main.rs")]));
+        assert_eq!(
+            dump(&tree),
+            "p/\n  src/\n    ui/\n    main.rs\n  tests/\n  Cargo.toml"
+        );
 
+        assert_eq!(tree.toggle(1), None);
+        assert_eq!(dump(&tree), SAMPLE);
+    }
+
+    #[test]
+    fn a_root_can_be_collapsed_and_reopened() {
+        let mut tree = sample();
         assert_eq!(tree.toggle(0), None);
-        assert_eq!(dump(&tree), "src/\ntests/\nCargo.toml");
+        assert_eq!(dump(&tree), "p/");
+        assert_eq!(tree.toggle(0), Some(read(0, "/p")));
     }
 
     #[test]
     fn toggling_a_file_does_nothing() {
         let mut tree = sample();
-        assert_eq!(tree.toggle(2), None);
+        assert_eq!(tree.toggle(3), None);
         assert_eq!(tree.toggle(99), None);
-        assert_eq!(dump(&tree), "src/\ntests/\nCargo.toml");
+        assert_eq!(dump(&tree), SAMPLE);
     }
 
     #[test]
     fn reopening_a_folder_restores_expanded_subfolders() {
         let mut tree = sample();
-        tree.toggle(0);
-        tree.set_children(Path::new("/p/src"), Ok(vec![dir("ui"), file("main.rs")]));
         tree.toggle(1);
-        tree.set_children(Path::new("/p/src/ui"), Ok(vec![file("tree.rs")]));
-        tree.toggle(0);
-        assert_eq!(dump(&tree), "src/\ntests/\nCargo.toml");
+        tree.set_children(&read(0, "/p/src"), Ok(vec![dir("ui"), file("main.rs")]));
+        tree.toggle(2);
+        tree.set_children(&read(0, "/p/src/ui"), Ok(vec![file("tree.rs")]));
+        tree.toggle(1);
+        assert_eq!(dump(&tree), SAMPLE);
 
-        tree.toggle(0);
-        let to_read = tree.set_children(Path::new("/p/src"), Ok(vec![dir("ui"), file("main.rs")]));
-        assert_eq!(to_read, [PathBuf::from("/p/src/ui")]);
-        tree.set_children(Path::new("/p/src/ui"), Ok(vec![file("tree.rs")]));
+        tree.toggle(1);
+        let to_read = tree.set_children(&read(0, "/p/src"), Ok(vec![dir("ui"), file("main.rs")]));
+        assert_eq!(to_read, [read(0, "/p/src/ui")]);
+        tree.set_children(&read(0, "/p/src/ui"), Ok(vec![file("tree.rs")]));
         assert_eq!(
             dump(&tree),
-            "src/\n  ui/\n    tree.rs\n  main.rs\ntests/\nCargo.toml"
+            "p/\n  src/\n    ui/\n      tree.rs\n    main.rs\n  tests/\n  Cargo.toml"
         );
     }
 
     #[test]
     fn result_for_a_collapsed_folder_is_ignored() {
         let mut tree = sample();
-        tree.toggle(0);
-        tree.toggle(0);
-        tree.set_children(Path::new("/p/src"), Ok(vec![file("main.rs")]));
-        assert_eq!(dump(&tree), "src/\ntests/\nCargo.toml");
+        tree.toggle(1);
+        tree.toggle(1);
+        tree.set_children(&read(0, "/p/src"), Ok(vec![file("main.rs")]));
+        assert_eq!(dump(&tree), SAMPLE);
     }
 
     #[test]
     fn a_second_result_replaces_the_first() {
         let mut tree = sample();
-        tree.toggle(0);
-        tree.set_children(Path::new("/p/src"), Ok(vec![file("old.rs")]));
-        tree.set_children(Path::new("/p/src"), Ok(vec![file("new.rs")]));
-        assert_eq!(dump(&tree), "src/\n  new.rs\ntests/\nCargo.toml");
+        tree.toggle(1);
+        tree.set_children(&read(0, "/p/src"), Ok(vec![file("old.rs")]));
+        tree.set_children(&read(0, "/p/src"), Ok(vec![file("new.rs")]));
+        assert_eq!(
+            dump(&tree),
+            "p/\n  src/\n    new.rs\n  tests/\n  Cargo.toml"
+        );
     }
 
     #[test]
     fn unreadable_folder_collapses_and_is_marked() {
         let mut tree = sample();
-        tree.toggle(1);
+        tree.toggle(2);
         tree.set_children(
-            Path::new("/p/tests"),
+            &read(0, "/p/tests"),
             Err(io::Error::from(io::ErrorKind::PermissionDenied)),
         );
-        let row = &tree.rows()[1];
+        let row = &tree.rows()[2];
         assert!(row.unreadable && !row.expanded);
-        assert_eq!(dump(&tree), "src/\ntests/\nCargo.toml");
+        assert_eq!(dump(&tree), SAMPLE);
+    }
+
+    #[test]
+    fn a_missing_root_stays_in_the_tree_marked_unreadable() {
+        let mut tree = sample();
+        let gone = tree.add_root("/gone".into()).unwrap();
+        tree.set_children(&gone, Err(io::Error::from(io::ErrorKind::NotFound)));
+        assert_eq!(tree.roots(), [PathBuf::from("/p"), PathBuf::from("/gone")]);
+        let row = tree.rows().last().unwrap();
+        assert!(row.unreadable && !row.expanded);
+        assert_eq!(dump(&tree), format!("{SAMPLE}\ngone/"));
+    }
+
+    #[test]
+    fn roots_are_listed_in_the_order_added_without_duplicates() {
+        let mut tree = sample();
+        let other = tree.add_root("/q".into()).unwrap();
+        assert_eq!(other, read(1, "/q"));
+        assert_eq!(tree.add_root("/p".into()), None);
+        tree.set_children(&other, Ok(vec![file("notes.txt")]));
+        assert_eq!(dump(&tree), format!("{SAMPLE}\nq/\n  notes.txt"));
+    }
+
+    #[test]
+    fn a_root_inside_another_root_is_tracked_separately() {
+        let mut tree = sample();
+        let inner = tree.add_root("/p/src".into()).unwrap();
+        assert_eq!(inner, read(1, "/p/src"));
+        tree.set_children(&inner, Ok(vec![file("main.rs")]));
+        // The listing went to the root, not to the same folder inside `/p`.
+        assert_eq!(dump(&tree), format!("{SAMPLE}\nsrc/\n  main.rs"));
+
+        // Expanding that folder inside `/p` leaves the root alone.
+        assert_eq!(tree.toggle(1), Some(read(0, "/p/src")));
+        tree.set_children(&read(0, "/p/src"), Ok(vec![file("main.rs")]));
+        assert_eq!(
+            dump(&tree),
+            "p/\n  src/\n    main.rs\n  tests/\n  Cargo.toml\nsrc/\n  main.rs"
+        );
+        // And collapsing the root leaves the copy inside `/p` open.
+        tree.toggle(5);
+        assert_eq!(
+            dump(&tree),
+            "p/\n  src/\n    main.rs\n  tests/\n  Cargo.toml\nsrc/"
+        );
     }
 
     #[test]

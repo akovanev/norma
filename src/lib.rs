@@ -3,9 +3,12 @@ pub mod file_tree;
 pub mod file_view;
 pub mod menus;
 pub mod workspace;
+pub mod workspace_file;
 
-use gpui::App;
-use workspace::{OpenFolder, Quit, Workspace};
+use gpui::{App, Context, Window};
+use workspace::{
+    AddFolder, Copy, OpenFolder, OpenWorkspace, Quit, SaveWorkspaceAs, SelectAll, Workspace,
+};
 
 /// Sets up the menus, keyboard shortcuts and the actions behind them.
 ///
@@ -17,21 +20,45 @@ pub fn init(cx: &mut App) {
 
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.on_action(|_: &OpenFolder, cx| {
-        // Deferred: the action can arrive while the window is in the middle
-        // of handling the click or key press that triggered it, and a window
-        // cannot be updated again until that has finished.
-        cx.defer(|cx| {
-            let workspace = cx
-                .windows()
-                .into_iter()
-                .find_map(|window| window.downcast::<Workspace>());
-            if let Some(workspace) = workspace {
-                workspace
-                    .update(cx, |workspace, window, cx| {
-                        workspace.prompt_for_folder(window, cx)
-                    })
-                    .ok();
-            }
-        });
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.prompt_for_folder(window, cx)
+        })
+    });
+    cx.on_action(|_: &AddFolder, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.prompt_to_add_folders(window, cx)
+        })
+    });
+    cx.on_action(|_: &OpenWorkspace, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.prompt_to_open_workspace(window, cx)
+        })
+    });
+    cx.on_action(|_: &SaveWorkspaceAs, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.prompt_to_save_workspace(window, cx)
+        })
+    });
+    cx.on_action(|_: &Copy, cx| in_workspace(cx, |workspace, _, cx| workspace.copy(cx)));
+    cx.on_action(|_: &SelectAll, cx| in_workspace(cx, |workspace, _, cx| workspace.select_all(cx)));
+}
+
+/// Runs `update` on the workspace window, once the current event is over.
+///
+/// Deferred because an action can arrive while the window is in the middle of
+/// handling the click or key press that triggered it, and a window cannot be
+/// updated again until that has finished.
+fn in_workspace(
+    cx: &mut App,
+    update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) + 'static,
+) {
+    cx.defer(|cx| {
+        let workspace = cx
+            .windows()
+            .into_iter()
+            .find_map(|window| window.downcast::<Workspace>());
+        if let Some(workspace) = workspace {
+            workspace.update(cx, update).ok();
+        }
     });
 }

@@ -58,6 +58,53 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
     Ok(Loaded::Text(Document::new(text)))
 }
 
+/// A place in a document: between two characters, or at either end of a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub struct Position {
+    /// 0-based line index.
+    pub line: usize,
+    /// Byte offset within the line, on a character boundary.
+    pub offset: usize,
+}
+
+/// A run of selected text, from where the selection started (`anchor`) to
+/// where it currently ends (`head`). The head may be before the anchor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Selection {
+    pub anchor: Position,
+    pub head: Position,
+}
+
+impl Selection {
+    pub fn start(&self) -> Position {
+        self.anchor.min(self.head)
+    }
+
+    pub fn end(&self) -> Position {
+        self.anchor.max(self.head)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.anchor == self.head
+    }
+
+    /// The selected part of a line that is `line_len` bytes long, as a byte
+    /// range, and whether the selection carries on past the end of the line.
+    pub fn in_line(&self, line: usize, line_len: usize) -> Option<(Range<usize>, bool)> {
+        let (start, end) = (self.start(), self.end());
+        if self.is_empty() || line < start.line || line > end.line {
+            return None;
+        }
+        let from = if line == start.line { start.offset } else { 0 };
+        let to = if line == end.line {
+            end.offset
+        } else {
+            line_len
+        };
+        Some((from..to, line < end.line))
+    }
+}
+
 /// The text of a file, split into lines.
 #[derive(Debug, PartialEq, Eq)]
 pub struct Document {
@@ -127,6 +174,22 @@ impl Document {
         &self.text[self.lines[index].clone()]
     }
 
+    /// The position after the last character.
+    pub fn end(&self) -> Position {
+        let line = self.lines.len() - 1;
+        Position {
+            line,
+            offset: self.lines[line].len(),
+        }
+    }
+
+    /// The text between two positions, exactly as it is in the file: tabs
+    /// and line endings included.
+    pub fn text_between(&self, start: Position, end: Position) -> &str {
+        let index = |position: Position| self.lines[position.line].start + position.offset;
+        &self.text[index(start)..index(end)]
+    }
+
     /// Index of the line that is widest when drawn, counting a tab as
     /// [`TAB_WIDTH`] columns.
     pub fn widest_line(&self) -> usize {
@@ -166,6 +229,50 @@ mod tests {
     #[test]
     fn byte_order_mark_is_dropped() {
         assert_eq!(lines("\u{feff}a\nb"), ["a", "b"]);
+    }
+
+    fn position(line: usize, offset: usize) -> Position {
+        Position { line, offset }
+    }
+
+    #[test]
+    fn selected_text_keeps_tabs_and_line_endings() {
+        let document = Document::new("\tone\r\ntwo\nthree".to_string());
+        assert_eq!(
+            document.text_between(position(0, 0), position(2, 2)),
+            "\tone\r\ntwo\nth"
+        );
+        assert_eq!(document.text_between(position(1, 1), position(1, 3)), "wo");
+        assert_eq!(document.end(), position(2, 5));
+    }
+
+    #[test]
+    fn selection_is_ordered_whichever_way_it_was_dragged() {
+        let backwards = Selection {
+            anchor: position(2, 1),
+            head: position(0, 3),
+        };
+        assert_eq!(backwards.start(), position(0, 3));
+        assert_eq!(backwards.end(), position(2, 1));
+    }
+
+    #[test]
+    fn selection_covers_part_of_each_line_it_touches() {
+        let selection = Selection {
+            anchor: position(1, 2),
+            head: position(3, 4),
+        };
+        assert_eq!(selection.in_line(0, 10), None);
+        assert_eq!(selection.in_line(1, 10), Some((2..10, true)));
+        assert_eq!(selection.in_line(2, 0), Some((0..0, true)));
+        assert_eq!(selection.in_line(3, 10), Some((0..4, false)));
+        assert_eq!(selection.in_line(4, 10), None);
+
+        let empty = Selection {
+            anchor: position(1, 2),
+            head: position(1, 2),
+        };
+        assert_eq!(empty.in_line(1, 10), None);
     }
 
     #[test]

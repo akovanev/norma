@@ -7,12 +7,13 @@
 use std::{fs, path::PathBuf, sync::Arc};
 
 use gpui::{
-    HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point, prelude::*, px, size,
+    ClipboardItem, Context, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
+    MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window, WindowHandle,
+    point, prelude::*, px, size,
 };
 use orion::{
     file_view::Content,
-    workspace::{Workspace, layout},
+    workspace::{Picker, Workspace, layout},
 };
 
 struct Ui {
@@ -32,33 +33,94 @@ impl Ui {
             .unwrap();
     }
 
-    fn click(&mut self, x: f32, y: f32) {
+    fn send(&mut self, event: PlatformInput) {
         self.draw();
-        let position = point(px(x), px(y));
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
-                window.dispatch_event(
-                    PlatformInput::MouseDown(MouseDownEvent {
-                        button: MouseButton::Left,
-                        position,
-                        modifiers: Modifiers::default(),
-                        click_count: 1,
-                        first_mouse: false,
-                    }),
-                    cx,
-                );
-                window.dispatch_event(
-                    PlatformInput::MouseUp(MouseUpEvent {
-                        button: MouseButton::Left,
-                        position,
-                        modifiers: Modifiers::default(),
-                        click_count: 1,
-                    }),
-                    cx,
-                );
+                window.dispatch_event(event, cx);
             })
             .unwrap();
         self.draw();
+    }
+
+    fn mouse_down(&mut self, x: f32, y: f32, shift: bool) {
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: point(px(x), px(y)),
+            modifiers: Modifiers {
+                shift,
+                ..Default::default()
+            },
+            click_count: 1,
+            first_mouse: false,
+        }));
+    }
+
+    fn mouse_up(&mut self, x: f32, y: f32) {
+        self.send(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: point(px(x), px(y)),
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }));
+    }
+
+    fn click(&mut self, x: f32, y: f32) {
+        self.mouse_down(x, y, false);
+        self.mouse_up(x, y);
+    }
+
+    fn shift_click(&mut self, x: f32, y: f32) {
+        self.mouse_down(x, y, true);
+        self.mouse_up(x, y);
+    }
+
+    /// Presses the mouse at `from`, moves it to `to` in two steps and
+    /// releases it there.
+    fn drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.mouse_down(from.0, from.1, false);
+        let halfway = ((from.0 + to.0) / 2., (from.1 + to.1) / 2.);
+        for (x, y) in [halfway, to] {
+            self.send(PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(x), px(y)),
+                pressed_button: Some(MouseButton::Left),
+                modifiers: Modifiers::default(),
+            }));
+        }
+        self.mouse_up(to.0, to.1);
+    }
+
+    fn key(&mut self, keystroke: &'static str) {
+        self.draw();
+        let keystroke = Keystroke::parse(keystroke).unwrap();
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_keystroke(keystroke, cx)
+            })
+            .unwrap();
+        self.draw();
+    }
+
+    /// Copies with the keyboard shortcut and returns what landed on the
+    /// clipboard. The clipboard is cleared first, so a copy that did nothing
+    /// gives `None`.
+    fn copy(&mut self) -> Option<String> {
+        self.clear_clipboard();
+        self.key(shortcut('c'));
+        self.clipboard()
+    }
+
+    fn clear_clipboard(&mut self) {
+        self.cx
+            .update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
+    }
+
+    fn clipboard(&mut self) -> Option<String> {
+        self.draw();
+        self.cx
+            .update(|cx| cx.read_from_clipboard())
+            .and_then(|item| item.text())
+            .filter(|text| !text.is_empty())
     }
 
     fn screenshot(&mut self, name: &str) {
@@ -77,17 +139,36 @@ impl Ui {
     fn rows(&mut self) -> Vec<String> {
         let window = self.window;
         self.cx.update(|cx| {
-            let tree = window.read(cx).unwrap().tree().unwrap();
-            tree.rows().iter().map(|row| row.name.to_string()).collect()
+            let rows = window.read(cx).unwrap().tree().rows();
+            rows.iter().map(|row| row.name.to_string()).collect()
         })
     }
 
-    /// How many times the app has asked the system for a folder.
-    fn folder_prompts(&mut self) -> usize {
+    /// The system pickers the app has shown so far.
+    fn pickers_shown(&mut self) -> Vec<Picker> {
+        self.workspace(|workspace, _, _| workspace.pickers_shown().to_vec())
+    }
+
+    /// Calls a method of the workspace, as the app does once a system picker
+    /// has returned a path.
+    fn workspace<R>(
+        &mut self,
+        update: impl FnOnce(&mut Workspace, &mut Window, &mut Context<Workspace>) -> R,
+    ) -> R {
+        let result = self
+            .cx
+            .update_window(self.window.into(), |_, window, cx| {
+                let workspace = window.root::<Workspace>().unwrap().unwrap();
+                workspace.update(cx, |workspace, cx| update(workspace, window, cx))
+            })
+            .unwrap();
         self.draw();
-        let window = self.window;
-        self.cx
-            .update(|cx| window.read(cx).unwrap().folder_prompts())
+        result
+    }
+
+    /// The workspace file that is open, if any.
+    fn workspace_file(&mut self) -> Option<PathBuf> {
+        self.workspace(|workspace, _, _| workspace.workspace_file().map(PathBuf::from))
     }
 
     fn scroll(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
@@ -135,11 +216,50 @@ impl Ui {
     }
 }
 
-const TOP_LEVEL: [&str; 5] = ["src", "logo.png", "notes.txt", "README.md", "tabs.go"];
+/// The shortcut for `key` with the platform's main modifier key.
+fn shortcut(key: char) -> &'static str {
+    match (key, cfg!(target_os = "macos")) {
+        ('o', true) => "cmd-o",
+        ('o', false) => "ctrl-o",
+        ('c', true) => "cmd-c",
+        ('c', false) => "ctrl-c",
+        ('a', true) => "cmd-a",
+        ('a', false) => "ctrl-a",
+        _ => panic!("no shortcut for {key}"),
+    }
+}
+
+/// Left edge of the text in the file view, for a file with fewer than ten
+/// lines: sidebar, then the line-number gutter.
+const TEXT_LEFT: f32 = 260. + 36.;
+/// Width of one character of the code font.
+const CHAR: f32 = 7.83;
+
+/// Vertical centre of line `index` (0-based) in the file view, unscrolled:
+/// under the menu bar and the file-name header.
+fn line_y(index: usize) -> f32 {
+    28. + 30. + 20. * index as f32 + 10.
+}
+
+/// The test folder as it is listed when opened: the folder itself, then
+/// what is in it.
+const PROJECT: [&str; 7] = [
+    "project",
+    "src",
+    "logo.png",
+    "notes.txt",
+    "README.md",
+    "tabs.go",
+    "unicode.txt",
+];
 
 fn main() {
-    let root = std::env::temp_dir().join(format!("orion-ui-test-{}", std::process::id()));
+    let temp = std::env::temp_dir().join(format!("orion-ui-test-{}", std::process::id()));
+    let root = temp.join("project");
+    let docs = temp.join("docs");
     fs::create_dir_all(root.join("src/ui")).unwrap();
+    fs::create_dir_all(&docs).unwrap();
+    fs::write(docs.join("guide.md"), "# Guide\n").unwrap();
     fs::write(root.join("src/main.rs"), "").unwrap();
     fs::write(
         root.join("README.md"),
@@ -158,6 +278,8 @@ fn main() {
     )
     .unwrap();
 
+    fs::write(root.join("unicode.txt"), "héllo wörld\r\nsecond ✓ line\r\n").unwrap();
+
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
         Arc::new(()),
@@ -165,9 +287,9 @@ fn main() {
     );
     cx.update(orion::init);
     let window = cx
-        .open_window(size(px(900.), px(560.)), |window, cx| {
+        .open_window(size(px(900.), px(560.)), |_, cx| {
             cx.new(|cx| {
-                let mut workspace = Workspace::new(None, window, cx);
+                let mut workspace = Workspace::new();
                 // Test the in-window menu on every platform.
                 workspace.set_in_window_menu(true, cx);
                 workspace
@@ -179,63 +301,63 @@ fn main() {
 
     // "Open Folder" is reachable from the button, the shortcut and the menu.
     ui.click(130., 91.);
-    assert_eq!(ui.folder_prompts(), 1, "Open Folder button");
+    assert_eq!(ui.pickers_shown(), [Picker::OpenFolder], "button");
 
-    let shortcut = if cfg!(target_os = "macos") {
-        "cmd-o"
-    } else {
-        "ctrl-o"
-    };
-    ui.cx
-        .update_window(window.into(), |_, window, cx| {
-            window.dispatch_keystroke(Keystroke::parse(shortcut).unwrap(), cx)
-        })
-        .unwrap();
-    assert_eq!(ui.folder_prompts(), 2, "Open Folder shortcut");
+    ui.key(shortcut('o'));
+    assert_eq!(ui.pickers_shown(), [Picker::OpenFolder; 2], "shortcut");
 
     // On macOS the application menu comes first, so "File" is second.
-    let (file_menu, file_title_x) = if cfg!(target_os = "macos") {
-        (1, 72.)
+    let (file_menu, file_title_x, edit_title_x) = if cfg!(target_os = "macos") {
+        (1, 72., 111.)
     } else {
-        (0, 20.)
+        (0, 20., 58.)
     };
     ui.click(file_title_x, layout::MENU_BAR_CENTER_Y);
     assert_eq!(ui.open_menu(), Some(file_menu));
     ui.screenshot("2-file-menu");
-    ui.click(file_title_x + 20., 44.);
-    assert_eq!(ui.folder_prompts(), 3, "File > Open Folder…");
-    assert_eq!(ui.open_menu(), None);
+
+    // Each item of the File menu shows its own system picker. Saving works
+    // with nothing open, too.
+    let items = [
+        (44., Picker::OpenFolder),
+        (73., Picker::AddFolders),
+        (110., Picker::OpenWorkspace),
+        (139., Picker::SaveWorkspace),
+    ];
+    for (y, picker) in items {
+        if ui.open_menu().is_none() {
+            ui.click(file_title_x, layout::MENU_BAR_CENTER_Y);
+        }
+        ui.click(file_title_x + 20., y);
+        assert_eq!(ui.pickers_shown().last(), Some(&picker));
+        assert_eq!(ui.open_menu(), None);
+    }
+    assert_eq!(ui.pickers_shown().len(), 6);
 
     // Opening a folder lists its top level, folders first.
-    ui.cx
-        .update_window(window.into(), |_, window, cx| {
-            let workspace = window.root::<Workspace>().unwrap().unwrap();
-            workspace.update(cx, |workspace, cx| {
-                workspace.open_folder(root.clone(), window, cx)
-            });
-        })
-        .unwrap();
-    ui.draw();
-    assert_eq!(ui.rows(), TOP_LEVEL);
+    ui.workspace(|workspace, window, cx| workspace.open_folders(vec![root.clone()], window, cx));
+    assert_eq!(ui.rows(), PROJECT);
 
     // Clicking a folder expands it; clicking again collapses it.
-    let first_row = layout::row_center_y(0, true);
+    let first_row = layout::row_center_y(1, true);
     ui.click(60., first_row);
     assert_eq!(
         ui.rows(),
         [
+            "project",
             "src",
             "ui",
             "main.rs",
             "logo.png",
             "notes.txt",
             "README.md",
-            "tabs.go"
+            "tabs.go",
+            "unicode.txt"
         ]
     );
     ui.screenshot("3-expanded");
     ui.click(60., first_row);
-    assert_eq!(ui.rows(), TOP_LEVEL);
+    assert_eq!(ui.rows(), PROJECT);
 
     // Clicking a menu title drops the menu down; clicking away closes it
     // without the click reaching the tree underneath.
@@ -244,11 +366,11 @@ fn main() {
     ui.screenshot("4-menu-over-tree");
     ui.click(60., first_row);
     assert_eq!(ui.open_menu(), None);
-    assert_eq!(ui.rows(), TOP_LEVEL);
+    assert_eq!(ui.rows(), PROJECT);
 
     // Clicking a text file shows its lines.
     assert_eq!(ui.file(), None);
-    ui.click(60., layout::row_center_y(3, true));
+    ui.click(60., layout::row_center_y(4, true));
     assert_eq!(
         ui.file().as_deref(),
         Some("README.md: # Orion||\tindented with a tab|last line")
@@ -256,12 +378,12 @@ fn main() {
     ui.screenshot("5-text-file");
 
     // A binary file is not shown, and says so.
-    ui.click(60., layout::row_center_y(1, true));
+    ui.click(60., layout::row_center_y(2, true));
     assert_eq!(ui.file().as_deref(), Some("logo.png: binary"));
     ui.screenshot("6-binary-file");
 
     // A long file scrolls down and sideways.
-    ui.click(60., layout::row_center_y(2, true));
+    ui.click(60., layout::row_center_y(3, true));
     assert!(ui.file().unwrap().starts_with("notes.txt: note 1 lorem"));
     ui.screenshot("7-long-file");
     ui.scroll(600., 300., 0., -2000.);
@@ -270,14 +392,156 @@ fn main() {
     ui.screenshot("8b-long-file-scrolled-sideways");
 
     // Opening a file again starts at the top left, not where it was scrolled.
-    ui.click(60., layout::row_center_y(2, true));
+    ui.click(60., layout::row_center_y(3, true));
     ui.screenshot("9-long-file-reopened");
 
     // The sideways scroll reaches the end of the widest line.
-    ui.click(60., layout::row_center_y(4, true));
+    ui.click(60., layout::row_center_y(5, true));
     ui.scroll(600., 300., -5000., 0.);
     ui.screenshot("10-tabbed-file-scrolled-right");
 
-    fs::remove_dir_all(&root).unwrap();
+    // Nothing is selected to begin with, so copying does nothing.
+    ui.click(60., layout::row_center_y(4, true));
+    assert_eq!(ui.copy(), None);
+
+    // Dragging along a line selects it; the copy has the real tab in it.
+    ui.drag((TEXT_LEFT + 1., line_y(2)), (880., line_y(2)));
+    assert_eq!(ui.copy().as_deref(), Some("\tindented with a tab"));
+    ui.screenshot("11-line-selected");
+
+    // Edit > Copy in the menu copies the selection too; clicking in the menu
+    // does not disturb it.
+    ui.clear_clipboard();
+    ui.click(edit_title_x, layout::MENU_BAR_CENTER_Y);
+    ui.screenshot("11b-edit-menu");
+    ui.click(edit_title_x + 20., 44.);
+    assert_eq!(ui.clipboard().as_deref(), Some("\tindented with a tab"));
+
+    // Dragging across lines, and past the end of the text, selects it all.
+    ui.drag((TEXT_LEFT + 1., line_y(0)), (880., 500.));
+    assert_eq!(
+        ui.copy().as_deref(),
+        Some("# Orion\n\n\tindented with a tab\nlast line")
+    );
+    ui.screenshot("12-all-lines-selected");
+
+    // Dragging backwards and out of the text area selects just the same.
+    ui.drag((880., line_y(3)), (100., line_y(2)));
+    assert_eq!(
+        ui.copy().as_deref(),
+        Some("\tindented with a tab\nlast line")
+    );
+
+    // A plain click clears the selection.
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    assert_eq!(ui.copy(), None);
+
+    // Shift+click extends from the last click.
+    ui.shift_click(TEXT_LEFT + 1., line_y(1));
+    assert_eq!(ui.copy().as_deref(), Some("# Orion\n"));
+
+    // Select All takes the whole file.
+    ui.key(shortcut('a'));
+    assert_eq!(
+        ui.copy().as_deref(),
+        Some("# Orion\n\n\tindented with a tab\nlast line")
+    );
+
+    // Multi-byte characters and Windows line endings: from after "hé" on the
+    // first line to after "second" on the next.
+    ui.click(60., layout::row_center_y(6, true));
+    ui.drag(
+        (TEXT_LEFT + 2. * CHAR, line_y(0)),
+        (TEXT_LEFT + 6. * CHAR, line_y(1)),
+    );
+    assert_eq!(ui.copy().as_deref(), Some("llo wörld\r\nsecond"));
+    ui.screenshot("13-unicode-selected");
+
+    // In text scrolled sideways, the selection is still what is under the
+    // mouse: characters 44 to 49 of line 10 are the word "lorem".
+    ui.click(60., layout::row_center_y(3, true));
+    ui.scroll(600., 300., -300., 0.);
+    // Three-digit line numbers make the gutter two characters wider.
+    let left = TEXT_LEFT + 16. - 300.;
+    ui.drag(
+        (left + 44. * CHAR, line_y(9)),
+        (left + 49. * CHAR, line_y(9)),
+    );
+    assert_eq!(ui.copy().as_deref(), Some("lorem"));
+    ui.screenshot("14-selected-after-scrolling-sideways");
+
+    // Opening another file leaves nothing selected.
+    ui.click(60., layout::row_center_y(4, true));
+    assert_eq!(ui.copy(), None);
+
+    // A second folder is added under the first; one that is open already
+    // is not added again.
+    ui.workspace(|workspace, window, cx| {
+        workspace.add_folders(vec![docs.clone(), root.clone()], window, cx)
+    });
+    let both: Vec<&str> = PROJECT.into_iter().chain(["docs", "guide.md"]).collect();
+    assert_eq!(ui.rows(), both);
+    // Adding a folder keeps the open file.
+    assert!(ui.file().unwrap().starts_with("README.md"));
+    ui.screenshot("15-two-folders");
+
+    // Saving the workspace adds the extension to the name that was chosen.
+    let saved = temp.join("team.orion-workspace");
+    ui.workspace(|workspace, window, cx| workspace.save_workspace(temp.join("team"), window, cx))
+        .unwrap();
+    assert!(saved.is_file());
+    assert_eq!(ui.workspace_file(), Some(saved.clone()));
+    ui.screenshot("16-workspace-saved");
+
+    // Opening a single folder replaces the workspace…
+    ui.workspace(|workspace, window, cx| workspace.open_folders(vec![docs.clone()], window, cx));
+    assert_eq!(ui.rows(), ["docs", "guide.md"]);
+    assert_eq!(ui.workspace_file(), None);
+    assert_eq!(ui.file(), None);
+
+    // …and opening the saved file brings both folders back.
+    ui.workspace(|workspace, window, cx| workspace.open_workspace(saved.clone(), window, cx))
+        .unwrap();
+    assert_eq!(ui.rows(), both);
+    assert_eq!(ui.workspace_file(), Some(saved.clone()));
+
+    // A file that is not a workspace is refused, and nothing changes.
+    let error = ui
+        .workspace(|workspace, window, cx| {
+            workspace.open_workspace(root.join("README.md"), window, cx)
+        })
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("not a workspace file"),
+        "{error}"
+    );
+    assert_eq!(ui.rows(), both);
+    assert_eq!(ui.workspace_file(), Some(saved.clone()));
+
+    // The same goes for one named on the command line: the app says what is
+    // wrong and stays as it was.
+    let broken = temp.join("broken.orion-workspace");
+    fs::write(&broken, "not json").unwrap();
+    ui.workspace(|workspace, window, cx| workspace.open_paths(vec![broken.clone()], window, cx));
+    assert_eq!(ui.rows(), both);
+    assert_eq!(ui.workspace_file(), Some(saved.clone()));
+
+    // Several folders can be named on the command line.
+    ui.workspace(|workspace, window, cx| {
+        workspace.open_paths(vec![docs.clone(), root.clone()], window, cx)
+    });
+    let reversed: Vec<&str> = ["docs", "guide.md"].into_iter().chain(PROJECT).collect();
+    assert_eq!(ui.rows(), reversed);
+
+    // A folder of the workspace that has gone missing stays listed, so that
+    // saving the workspace again does not silently drop it.
+    fs::remove_dir_all(&docs).unwrap();
+    ui.workspace(|workspace, window, cx| workspace.open_workspace(saved.clone(), window, cx))
+        .unwrap();
+    let missing: Vec<&str> = PROJECT.into_iter().chain(["docs"]).collect();
+    assert_eq!(ui.rows(), missing);
+    ui.screenshot("17-missing-folder");
+
+    fs::remove_dir_all(&temp).unwrap();
     println!("ui test passed");
 }

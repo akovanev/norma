@@ -2,22 +2,36 @@
 //! left, and the clicked file on the right.
 
 use std::{
+    io,
     path::{Path, PathBuf},
     sync::Arc,
 };
 
 use gpui::{
-    ClickEvent, Context, Div, Hsla, MouseButton, OwnedMenu, OwnedMenuItem, PathPromptOptions,
-    SharedString, Stateful, Window, actions, deferred, div, prelude::*, px, rgb, uniform_list,
+    ClickEvent, Context, Div, FontWeight, Hsla, MouseButton, OwnedMenu, OwnedMenuItem,
+    PathPromptOptions, PromptLevel, SharedString, Stateful, Window, actions, deferred, div,
+    prelude::*, px, rgb, uniform_list,
 };
 
 use crate::{
     document::{self, Loaded},
-    file_tree::{self, FileTree, Row},
+    file_tree::{self, FileTree, Row, ToRead},
     file_view::{self, Content, OpenFile},
+    workspace_file,
 };
 
-actions!(orion, [OpenFolder, Quit]);
+actions!(
+    orion,
+    [
+        OpenFolder,
+        AddFolder,
+        OpenWorkspace,
+        SaveWorkspaceAs,
+        Quit,
+        Copy,
+        SelectAll
+    ]
+);
 
 const SIDEBAR_WIDTH: f32 = 260.;
 const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
@@ -47,6 +61,7 @@ pub(crate) struct Theme {
     pub hover: Hsla,
     pub selected: Hsla,
     pub accent: Hsla,
+    pub selection: Hsla,
 }
 
 pub(crate) fn theme() -> Theme {
@@ -59,17 +74,32 @@ pub(crate) fn theme() -> Theme {
         hover: rgb(0x2a2d2e).into(),
         selected: rgb(0x37373d).into(),
         accent: rgb(0x0e639c).into(),
+        selection: rgb(0x264f78).into(),
     }
 }
 
+/// The system pickers the workspace can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Picker {
+    OpenFolder,
+    AddFolders,
+    OpenWorkspace,
+    SaveWorkspace,
+}
+
 pub struct Workspace {
-    tree: Option<FileTree>,
-    /// Bumped every time a folder is opened, so directory listings that were
-    /// still being read for the previous folder are thrown away.
+    tree: FileTree,
+    /// Bumped every time the folders are replaced, so directory listings that
+    /// were still being read for the previous ones are thrown away.
     generation: u64,
-    selected: Option<PathBuf>,
+    /// The selected row of the tree: its root folder and path.
+    selected: Option<(usize, PathBuf)>,
+    /// The workspace file the folders were opened from or last saved to.
+    workspace_file: Option<PathBuf>,
     /// The file shown to the right of the tree.
-    file: Option<OpenFile>,
+    pub(crate) file: Option<OpenFile>,
+    /// A selection is being dragged out with the mouse.
+    pub(crate) selecting: bool,
     /// Bumped every time a file is opened, so that when files are clicked
     /// faster than they load, only the last one clicked is shown.
     file_request: usize,
@@ -77,33 +107,36 @@ pub struct Workspace {
     in_window_menu: bool,
     /// Index of the in-window menu that is dropped down.
     open_menu: Option<usize>,
-    /// How many times the folder picker has been shown.
-    folder_prompts: usize,
+    /// The system pickers that have been shown, oldest first.
+    pickers_shown: Vec<Picker>,
 }
 
 impl Workspace {
-    pub fn new(folder: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let mut workspace = Self {
-            tree: None,
+    pub fn new() -> Self {
+        Self {
+            tree: FileTree::new(),
             generation: 0,
             selected: None,
+            workspace_file: None,
             file: None,
+            selecting: false,
             file_request: 0,
             // ORION_MENU_BAR=1 forces the in-window menu on macOS, to work on
             // it without a Windows machine.
             in_window_menu: !cfg!(target_os = "macos")
                 || std::env::var_os("ORION_MENU_BAR").is_some(),
             open_menu: None,
-            folder_prompts: 0,
-        };
-        if let Some(folder) = folder {
-            workspace.open_folder(folder, window, cx);
+            pickers_shown: Vec::new(),
         }
-        workspace
     }
 
-    pub fn tree(&self) -> Option<&FileTree> {
-        self.tree.as_ref()
+    pub fn tree(&self) -> &FileTree {
+        &self.tree
+    }
+
+    /// The workspace file the folders were opened from or last saved to.
+    pub fn workspace_file(&self) -> Option<&Path> {
+        self.workspace_file.as_deref()
     }
 
     /// Index of the in-window menu that is dropped down, if any.
@@ -116,9 +149,9 @@ impl Workspace {
         self.file.as_ref()
     }
 
-    /// How many times the folder picker has been shown.
-    pub fn folder_prompts(&self) -> usize {
-        self.folder_prompts
+    /// The system pickers that have been shown, oldest first.
+    pub fn pickers_shown(&self) -> &[Picker] {
+        &self.pickers_shown
     }
 
     /// Whether the menus are drawn inside the window. Defaults to what the
@@ -128,44 +161,238 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Shows the system folder picker and opens the chosen folder.
+    /// Opens what was named on the command line: a workspace file, or any
+    /// number of folders.
+    pub fn open_paths(&mut self, paths: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+        let workspace = paths
+            .iter()
+            .find(|path| workspace_file::is_workspace_file(path));
+        if let Some(file) = workspace {
+            self.open_workspace_or_explain(file.clone(), window, cx);
+        } else {
+            let folders: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_dir()).collect();
+            if !folders.is_empty() {
+                self.open_folders(folders, window, cx);
+            }
+        }
+    }
+
+    /// Shows the system folder picker and opens the chosen folder in place
+    /// of what is open now.
     pub fn prompt_for_folder(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.folder_prompts += 1;
+        let picker = Picker::OpenFolder;
+        self.prompt_for_paths(picker, window, cx, |this, folders, window, cx| {
+            this.open_folders(folders, window, cx)
+        });
+    }
+
+    /// Shows the system folder picker and adds the chosen folders to the
+    /// ones that are open.
+    pub fn prompt_to_add_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = Picker::AddFolders;
+        self.prompt_for_paths(picker, window, cx, |this, folders, window, cx| {
+            this.add_folders(folders, window, cx)
+        });
+    }
+
+    /// Shows the system file picker and opens the chosen workspace file.
+    pub fn prompt_to_open_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let picker = Picker::OpenWorkspace;
+        self.prompt_for_paths(picker, window, cx, |this, mut files, window, cx| {
+            if let Some(file) = files.pop() {
+                this.open_workspace_or_explain(file, window, cx);
+            }
+        });
+    }
+
+    /// Asks where to save, then writes the open folders to a workspace file.
+    pub fn prompt_to_save_workspace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.pickers_shown.push(Picker::SaveWorkspace);
+        // Start next to the current workspace file, or in the first folder,
+        // or with nothing open in the home folder.
+        let directory = self
+            .workspace_file
+            .as_deref()
+            .and_then(Path::parent)
+            .or(self.tree.roots().first().map(PathBuf::as_path))
+            .map(Path::to_path_buf)
+            .or_else(std::env::home_dir)
+            .unwrap_or_else(|| PathBuf::from("."));
+        let suggested = self
+            .workspace_file
+            .as_deref()
+            .map(display_name)
+            .unwrap_or(format!("workspace.{}", workspace_file::EXTENSION));
+        let chosen = cx.prompt_for_new_path(&directory, Some(&suggested));
+        cx.spawn_in(window, async move |this, cx| {
+            if let Ok(Ok(Some(file))) = chosen.await {
+                this.update_in(cx, |this, window, cx| {
+                    if let Err(error) = this.save_workspace(file, window, cx) {
+                        this.explain(
+                            "The workspace could not be saved.",
+                            &error.to_string(),
+                            window,
+                            cx,
+                        );
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Shows the system picker for folders, or for one file, and passes what
+    /// was chosen to `then`.
+    fn prompt_for_paths(
+        &mut self,
+        picker: Picker,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        then: impl FnOnce(&mut Self, Vec<PathBuf>, &mut Window, &mut Context<Self>) + 'static,
+    ) {
+        self.pickers_shown.push(picker);
+        let file = picker == Picker::OpenWorkspace;
         let chosen = cx.prompt_for_paths(PathPromptOptions {
-            files: false,
-            directories: true,
-            multiple: false,
+            files: file,
+            directories: !file,
+            multiple: !file,
             prompt: None,
         });
         cx.spawn_in(window, async move |this, cx| {
-            if let Ok(Ok(Some(mut paths))) = chosen.await
-                && let Some(path) = paths.pop()
-            {
-                this.update_in(cx, |this, window, cx| this.open_folder(path, window, cx))
+            if let Ok(Ok(Some(paths))) = chosen.await {
+                this.update_in(cx, |this, window, cx| then(this, paths, window, cx))
                     .ok();
             }
         })
         .detach();
     }
 
-    pub fn open_folder(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        window.set_window_title(&format!("{} — Orion", display_name(&path)));
-        self.generation += 1;
-        self.selected = None;
-        self.file = None;
-        self.file_request += 1;
-        self.tree = Some(FileTree::new(path.clone()));
-        self.load(path, cx);
+    /// Opens `folders` in place of what is open now.
+    pub fn open_folders(
+        &mut self,
+        folders: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.close_folders();
+        self.add_folders(folders, window, cx);
+    }
+
+    /// Adds `folders` to the ones that are open. A folder that is open
+    /// already is not added twice.
+    pub fn add_folders(
+        &mut self,
+        folders: Vec<PathBuf>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for folder in folders {
+            if let Some(read) = self.tree.add_root(folder) {
+                self.load(read, cx);
+            }
+        }
+        window.set_window_title(&self.title());
         cx.notify();
     }
 
-    /// Reads `dir` on a background thread and adds its entries to the tree.
-    fn load(&mut self, dir: PathBuf, cx: &mut Context<Self>) {
+    /// Opens the folders listed in the workspace file `file` in place of
+    /// what is open now. Nothing changes if the file can't be read.
+    pub fn open_workspace(
+        &mut self,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let folders = workspace_file::load(&file)?;
+        self.close_folders();
+        self.workspace_file = Some(file);
+        self.add_folders(folders, window, cx);
+        Ok(())
+    }
+
+    /// Writes the open folders to the workspace file `file`, adding the
+    /// workspace extension to its name if it is missing.
+    pub fn save_workspace(
+        &mut self,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> io::Result<()> {
+        let file = workspace_file::with_extension(file);
+        workspace_file::save(&file, self.tree.roots())?;
+        self.workspace_file = Some(file);
+        window.set_window_title(&self.title());
+        cx.notify();
+        Ok(())
+    }
+
+    fn open_workspace_or_explain(
+        &mut self,
+        file: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let name = display_name(&file);
+        if let Err(error) = self.open_workspace(file, window, cx) {
+            self.explain(
+                &format!("The workspace “{name}” could not be opened."),
+                &error.to_string(),
+                window,
+                cx,
+            );
+        }
+    }
+
+    /// Tells the user about something that went wrong.
+    fn explain(&self, message: &str, detail: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let answer = window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx);
+        // Nothing depends on the answer, but the alert is kept waited on
+        // until it is closed.
+        cx.spawn(async move |_, _| {
+            answer.await.ok();
+        })
+        .detach();
+    }
+
+    /// Closes every folder, the workspace and the open file.
+    fn close_folders(&mut self) {
+        self.generation += 1;
+        self.tree = FileTree::new();
+        self.selected = None;
+        self.workspace_file = None;
+        self.file = None;
+        self.file_request += 1;
+        self.selecting = false;
+    }
+
+    /// The window title: the workspace, or else the folders that are open.
+    fn title(&self) -> String {
+        let name = match &self.workspace_file {
+            Some(file) => workspace_name(file),
+            None => self
+                .tree
+                .roots()
+                .iter()
+                .map(|root| display_name(root))
+                .collect::<Vec<_>>()
+                .join(", "),
+        };
+        if name.is_empty() {
+            "Orion".to_string()
+        } else {
+            format!("{name} — Orion")
+        }
+    }
+
+    /// Reads a directory on a background thread and adds its entries to the
+    /// tree.
+    fn load(&mut self, read: ToRead, cx: &mut Context<Self>) {
         let generation = self.generation;
         cx.spawn(async move |this, cx| {
             let listing = cx
                 .background_spawn({
-                    let dir = dir.clone();
+                    let dir = read.dir.clone();
                     async move { file_tree::read_dir(&dir) }
                 })
                 .await;
@@ -173,8 +400,7 @@ impl Workspace {
                 if this.generation != generation {
                     return;
                 }
-                let Some(tree) = &mut this.tree else { return };
-                for subfolder in tree.set_children(&dir, listing) {
+                for subfolder in this.tree.set_children(&read, listing) {
                     this.load(subfolder, cx);
                 }
                 cx.notify();
@@ -185,16 +411,15 @@ impl Workspace {
     }
 
     fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(tree) = &mut self.tree else { return };
-        let Some(row) = tree.rows().get(index) else {
+        let Some(row) = self.tree.rows().get(index) else {
             return;
         };
         let path = row.path.clone();
-        self.selected = Some(path.clone());
+        self.selected = Some((row.root, path.clone()));
         if !row.is_dir {
             self.open_file(path, cx);
-        } else if let Some(dir) = tree.toggle(index) {
-            self.load(dir, cx);
+        } else if let Some(read) = self.tree.toggle(index) {
+            self.load(read, cx);
         }
         cx.notify();
     }
@@ -203,10 +428,8 @@ impl Workspace {
     pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         self.file_request += 1;
         let request = self.file_request;
-        self.file = Some(OpenFile {
-            path: path.clone(),
-            content: Content::Loading,
-        });
+        self.file = Some(OpenFile::new(path.clone()));
+        self.selecting = false;
         cx.notify();
 
         cx.spawn(async move |this, cx| {
@@ -243,7 +466,7 @@ impl Workspace {
             .border_r_1()
             .border_color(theme.border);
 
-        let Some(tree) = &self.tree else {
+        if self.tree.roots().is_empty() {
             return sidebar.child(
                 div()
                     .p_4()
@@ -273,8 +496,12 @@ impl Workspace {
                             .child("Open Folder"),
                     ),
             );
-        };
+        }
 
+        let title = match &self.workspace_file {
+            Some(file) => workspace_name(file).to_uppercase(),
+            None => "FOLDERS".to_string(),
+        };
         sidebar
             .child(
                 div()
@@ -285,27 +512,23 @@ impl Workspace {
                     .items_center()
                     .text_size(px(11.))
                     .text_color(theme.text_muted)
-                    .child(
-                        div()
-                            .truncate()
-                            .child(display_name(tree.root()).to_uppercase()),
-                    ),
+                    .child(div().truncate().child(title)),
             )
             .child(
                 // Only the rows that are scrolled into view are built.
                 uniform_list(
                     "file-tree",
-                    tree.rows().len(),
+                    self.tree.rows().len(),
                     cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
-                        let Some(tree) = &this.tree else {
-                            return Vec::new();
-                        };
-                        let rows = tree.rows();
+                        let rows = this.tree.rows();
                         let range = range.start.min(rows.len())..range.end.min(rows.len());
                         range
                             .map(|index| {
                                 let row = &rows[index];
-                                let selected = this.selected.as_ref() == Some(&row.path);
+                                let selected =
+                                    this.selected.as_ref().is_some_and(|(root, path)| {
+                                        *root == row.root && *path == row.path
+                                    });
                                 render_row(index, row, selected).on_click(cx.listener(
                                     move |this, _: &ClickEvent, _window, cx| {
                                         this.click_row(index, cx)
@@ -415,7 +638,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .child(self.render_sidebar(cx))
-                    .child(file_view::render(self.file.as_ref(), self.file_request)),
+                    .child(file_view::render(self.file.as_ref(), cx)),
             )
             .when(self.open_menu.is_some(), |root| {
                 // Covers the window under the dropped-down menu, so a click
@@ -458,6 +681,8 @@ fn render_row(index: usize, row: &Row, selected: bool) -> Stateful<Div> {
         .when(selected, |this| this.bg(theme.selected))
         .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
         .when(row.unreadable, |this| this.text_color(theme.text_muted))
+        // Root folders stand out from what is inside them.
+        .when(row.depth == 0, |this| this.font_weight(FontWeight::BOLD))
         .child(
             div()
                 .w(px(12.))
@@ -466,6 +691,20 @@ fn render_row(index: usize, row: &Row, selected: bool) -> Stateful<Div> {
                 .child(chevron),
         )
         .child(div().truncate().child(SharedString::from(row.name.clone())))
+}
+
+/// The name of a workspace file without its extension.
+fn workspace_name(file: &Path) -> String {
+    file.file_stem()
+        .unwrap_or(file.as_os_str())
+        .to_string_lossy()
+        .into_owned()
+}
+
+impl Default for Workspace {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// The last component of a path, or the whole path for a drive or `/`.

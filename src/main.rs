@@ -6,11 +6,12 @@ use gpui_platform::application;
 use orion::workspace::Workspace;
 
 fn main() {
-    // `orion <folder>` opens that folder straight away.
-    let folder = std::env::args_os()
-        .nth(1)
-        .and_then(|arg| std::path::absolute(arg).ok())
-        .filter(|path| path.is_dir());
+    // `orion <folder>...` opens those folders straight away, and
+    // `orion <file>.orion-workspace` opens that workspace.
+    let paths: Vec<_> = std::env::args_os()
+        .skip(1)
+        .filter_map(|arg| std::path::absolute(arg).ok())
+        .collect();
 
     application().run(move |cx: &mut App| {
         orion::init(cx);
@@ -26,7 +27,11 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            cx.new(|cx| Workspace::new(folder, window, cx))
+            cx.new(|cx| {
+                let mut workspace = Workspace::new();
+                workspace.open_paths(paths, window, cx);
+                workspace
+            })
         })
         .detach_and_log_err(cx);
 

@@ -36,7 +36,7 @@ pub fn typing() {
     ui.type_text("Hi ");
     assert_eq!(ui.lines()[0], "Hi # Orion");
     assert_eq!(ui.caret(), (0, 3));
-    // The file now has unsaved changes, marked in the header and the tree.
+    // The file now has unsaved changes, marked on its tab and in the tree.
     assert!(ui.is_dirty(&readme));
     ui.screenshot("typed");
 
@@ -235,7 +235,8 @@ pub fn unsaved_changes() {
     // With nothing changed, the window may close.
     assert!(may_close(&mut ui));
 
-    // Looking at another file does not lose the changes in this one.
+    // Looking at another file does not lose the changes in this one, even
+    // before they have been saved.
     ui.type_text("Draft ");
     ui.click_row("notes.txt");
     assert!(ui.file().unwrap().starts_with("notes.txt: note 1"));
@@ -253,25 +254,64 @@ pub fn unsaved_changes() {
     ui.key(shortcut('Z'));
     assert_eq!(ui.lines()[0], "Draft # Orion");
 
-    // Opening another folder keeps them too.
+    // Opening another folder saves the open files and closes them.
     let docs = ui.docs();
     ui.open_folders(&[&docs]);
     assert_eq!(ui.file(), None);
-    assert!(ui.is_dirty(&readme) && ui.is_dirty(&notes));
-
-    // With unsaved changes the window may not close until the user has
-    // been asked; nothing is written meanwhile.
-    assert!(!may_close(&mut ui));
-    assert!(fs::read_to_string(&readme).unwrap().starts_with("# Orion"));
-
-    // "Save All" writes every changed file, after which it may close.
-    ui.editor(|editor, _, cx| editor.save_all(cx)).unwrap();
+    assert_eq!(ui.tabs(), [""; 0]);
     assert!(
         fs::read_to_string(&readme)
             .unwrap()
             .starts_with("Draft # Orion")
     );
     assert!(fs::read_to_string(&notes).unwrap().starts_with("xnote 1 "));
+
+    // Quitting saves what has not had time to be saved, without asking.
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    ui.type_text("Final ");
+    assert!(ui.is_dirty(&readme));
+    assert!(may_close(&mut ui));
+    assert!(
+        fs::read_to_string(&readme)
+            .unwrap()
+            .starts_with("Final Draft # Orion")
+    );
+
+    // A save that is still going on is waited for, not raced.
+    ui.type_text("Late ");
+    let closed = ui.workspace(|workspace, window, cx| {
+        let editor = workspace.editor().clone();
+        editor.update(cx, |editor, cx| editor.save(window, cx));
+        workspace.may_close(window, cx)
+    });
+    assert!(!closed);
+    assert!(!ui.is_dirty(&readme));
+    assert!(
+        fs::read_to_string(&readme)
+            .unwrap()
+            .starts_with("Final Late Draft # Orion")
+    );
+
+    // A file that something else has changed on disk is not replaced: the
+    // window may not close until the user has been asked.
+    ui.type_text("Mine ");
+    fs::write(&readme, "written by another program\n").unwrap();
+    assert!(!may_close(&mut ui));
+    assert_eq!(
+        fs::read_to_string(&readme).unwrap(),
+        "written by another program\n"
+    );
+    assert!(ui.is_dirty(&readme));
+
+    // "Save All" writes it all the same, after which it may close.
+    ui.editor(|editor, _, cx| editor.save_all(cx)).unwrap();
+    assert!(
+        fs::read_to_string(&readme)
+            .unwrap()
+            .starts_with("Final Late Mine Draft # Orion")
+    );
     assert!(may_close(&mut ui));
 }
 

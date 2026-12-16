@@ -13,7 +13,7 @@ use gpui::{
     point, prelude::*, px, size,
 };
 use orion::ui::{
-    editor::{Content, Editor},
+    editor::{AUTO_SAVE_DELAY, Content, Editor},
     layout,
     tree_actions::TreeCommand,
     workspace::{Picker, Workspace},
@@ -397,6 +397,45 @@ impl Ui {
         })
     }
 
+    /// The names of the open files, in the order of their tabs.
+    pub fn tabs(&mut self) -> Vec<String> {
+        self.editor(|editor, _, _| {
+            let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+            editor.files().iter().map(|file| name(&file.path)).collect()
+        })
+    }
+
+    /// Left, right and vertical centre of the tab at `index`, in the window.
+    pub fn tab(&mut self, index: usize) -> (f32, f32, f32) {
+        self.editor(|editor, _, _| {
+            let bounds = editor.tab_bounds(index).expect("no such tab");
+            (
+                f32::from(bounds.left()),
+                f32::from(bounds.right()),
+                f32::from(bounds.center().y),
+            )
+        })
+    }
+
+    /// Clicks the name on the tab at `index`, which shows its file.
+    pub fn click_tab(&mut self, index: usize) {
+        let (left, _, y) = self.tab(index);
+        self.click(left + 16., y);
+    }
+
+    /// Clicks the × of the tab at `index`, which closes its file.
+    pub fn close_tab(&mut self, index: usize) {
+        let (_, right, y) = self.tab(index);
+        self.click(right - 14., y);
+    }
+
+    /// Lets enough time pass without a change for changes to be saved.
+    pub fn wait_for_auto_save(&mut self) {
+        self.draw();
+        self.cx.advance_clock(AUTO_SAVE_DELAY * 2);
+        self.draw();
+    }
+
     /// Whether the file at `path` has unsaved changes.
     pub fn is_dirty(&mut self, path: &Path) -> bool {
         let path = path.to_path_buf();
@@ -440,6 +479,8 @@ pub fn shortcut(key: char) -> &'static str {
         ('a', false) => "ctrl-a",
         ('s', true) => "cmd-s",
         ('s', false) => "ctrl-s",
+        ('w', true) => "cmd-w",
+        ('w', false) => "ctrl-w",
         ('z', true) => "cmd-z",
         ('z', false) => "ctrl-z",
         ('Z', true) => "cmd-shift-z",
@@ -454,12 +495,12 @@ pub fn shortcut(key: char) -> &'static str {
 
 /// Left edge of the text in the file view, for a file with fewer than ten
 /// lines: sidebar, then the line-number gutter.
-pub const TEXT_LEFT: f32 = 260. + 36.;
+pub const TEXT_LEFT: f32 = layout::SIDEBAR_WIDTH + 36.;
 /// Width of one character of the code font.
 pub const CHAR: f32 = 7.83;
 
 /// Vertical centre of line `index` (0-based) in the file view, unscrolled:
-/// under the menu bar and the file-name header.
+/// under the menu bar and the row of tabs.
 pub fn line_y(index: usize) -> f32 {
     28. + 30. + 20. * index as f32 + 10.
 }

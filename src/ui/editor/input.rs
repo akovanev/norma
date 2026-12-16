@@ -42,7 +42,7 @@ fn from_utf16(line: &str, offset: usize) -> usize {
 impl Editor {
     /// The file being shown and the text of the line the caret is on.
     fn caret_line(&self) -> Option<(&OpenFile, &str)> {
-        let file = self.file.as_ref()?;
+        let file = self.file()?;
         let line = file.buffer()?.line(file.selection.head.line);
         Some((file, line))
     }
@@ -155,7 +155,9 @@ impl EntityInputHandler for Editor {
 
         // The text just put in is still being composed: the next step will
         // replace it. Composed text never has a line break in it.
-        let Some(file) = &mut self.file else { return };
+        let Some(file) = self.files.get_mut(self.active) else {
+            return;
+        };
         if file
             .buffer()
             .is_none_or(|buffer| buffer.read_only().is_some())
@@ -213,8 +215,7 @@ impl EntityInputHandler for Editor {
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {
-        self.file
-            .as_ref()
+        self.file()
             .and_then(OpenFile::buffer)
             .is_some_and(|buffer| buffer.read_only().is_none())
     }

@@ -36,16 +36,19 @@ One crate, split by which way dependencies point.
   - `buffer.rs` — text of a file: lines, edits, undo/redo, caret movement,
     loading, exact contents for saving.
   - `file_tree.rs` — the tree of open folders, as a flat list of visible rows.
-  - `file_ops.rs` — create, rename, trash, safe write. Blocking.
+  - `file_ops.rs` — create, rename, trash, safe write, and write only if
+    the file is unchanged on disk. Blocking.
   - `workspace_file.rs` — `.orion-workspace` files (JSON).
   - `text_field.rs`, `paths.rs` — small helpers.
 - `src/ui/` — the window.
   - `workspace.rs` — root view: folders, pickers, popups, quitting.
   - `sidebar.rs`, `menu_bar.rs`, `tree_actions.rs` — parts of the workspace
     view (`impl Workspace` blocks).
-  - `editor/` — the `Editor` view: `mod.rs` (state, open/save, drawing),
-    `commands.rs` (keys, mouse, clipboard), `input.rs` (typed text from the
-    system), `display.rs` (how a line is drawn and measured).
+  - `editor/` — the `Editor` view: `mod.rs` (the open files, opening,
+    drawing), `tabs.rs` (the row of tabs above the text), `saving.rs` (auto-save, Save,
+    closing, quitting), `commands.rs` (keys, mouse, clipboard), `input.rs`
+    (typed text from the system), `display.rs` (how a line is drawn and
+    measured).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
 
@@ -55,8 +58,16 @@ One crate, split by which way dependencies point.
   `cx.background_spawn`, then apply the result on the main thread.
 - **Never overwrite or lose user data.** Creating and renaming refuse an
   existing name. Delete goes to the Trash after a confirmation. An unedited
-  file must save back byte for byte. Unsaved edits are kept in memory, not
-  dropped, when another file is shown.
+  file must save back byte for byte. Closing a file, opening other folders
+  and quitting save first; a file that can't be saved stays open.
+- **Changes are saved by themselves** a second after the last one
+  (`saving.rs`). Auto-save never replaces a file that something else changed
+  or removed on disk since it was read: it stays unsaved, marked `!`, until
+  the user chooses Save → Overwrite. Only one background write per file
+  runs at a time, and Cmd+Q and the close button wait for it.
+- **Open files are identified by `FileId`, not by tab position or path.**
+  Tabs shift when one is closed and paths change on rename, while reads,
+  writes and auto-save timers finish later.
 - **Root folders are identified by `RootId`, not by position.** Positions
   shift when a folder is removed, and late directory reads would land in the
   wrong place.
@@ -109,10 +120,22 @@ leave the newest step uncommitted and say so.
 
 - **Windows has never been built or run.** Cross-checking from the Mac stops
   in GPUI's build script for want of `llvm-rc`.
-- Dock → Quit and logout are not guarded against unsaved changes; Cmd+Q and
-  the close button are.
-- After Open Folder, unsaved files from the old folder are invisible until
-  the quit prompt.
+- Dock → Quit and logout save through GPUI's quit hook (macOS
+  `applicationWillTerminate`; read in the source, not tried by hand), but
+  can't ask or wait: a file that can't be saved there (changed on disk,
+  write error, or a background save of it in flight at that instant) can
+  lose its last changes. Cmd+Q and the close button ask and wait.
+- A tab is read again from disk only when it is clicked. A file changed by
+  another program while it is the one shown stays stale, and typing in it
+  then leaves it unsaved with a `!`.
+- Auto-save is always on; there is no setting for it or for its delay.
+- A file with unsaved changes that was changed on disk can only be
+  overwritten or discarded; there is no way to compare or merge.
+- Tabs can't be reordered by dragging, and the tree's selection does not
+  follow the tab being shown. Ctrl+Tab goes round the tabs in order, not by
+  most recently used as in VS Code.
+- The row of tabs builds every tab, not only the ones in view (GPUI's
+  `uniform_list` is vertical only), and has no scrollbar.
 - The sidebar's name field (New, Rename) reads raw key presses: no paste, no
   selection, no dead keys or input methods. The editor uses the system input
   handler and does not have these limits.
@@ -120,11 +143,12 @@ leave the newest step uncommitted and say so.
 - The `trash` crate describes itself as unmaintained; it is used only in
   `file_ops::trash`.
 - Idle memory is about 98 MB in release and has not been profiled.
-- Not built yet: tabs, find, syntax highlighting, Shift+Tab, word delete,
+- Not built yet: find, syntax highlighting, Shift+Tab, word delete,
   double-click word select, drag auto-scroll, file cut/copy/paste.
 
 ## Likely next steps
 
-1. Tabs for several open files (also makes kept unsaved files visible).
-2. Find in file.
-3. Make the sidebar its own view, like the editor; then split into crates.
+1. Find in file.
+2. Make the sidebar its own view, like the editor; then split into crates.
+3. Read unchanged tabs again when the window regains focus.
+4. The tree following the shown tab; dragging tabs to reorder.

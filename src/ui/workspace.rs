@@ -4,6 +4,7 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    time::Duration,
 };
 
 use gpui::{
@@ -257,7 +258,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_folders(cx);
+        self.close_folders(window, cx);
         self.add_folders(folders, window, cx);
     }
 
@@ -287,7 +288,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let folders = workspace_file::load(&file)?;
-        self.close_folders(cx);
+        self.close_folders(window, cx);
         self.workspace_file = Some(file);
         self.add_folders(folders, window, cx);
         Ok(())
@@ -353,15 +354,16 @@ impl Workspace {
         alert(message, detail, window, cx);
     }
 
-    /// Closes every folder, the workspace and the open file.
-    pub(crate) fn close_folders(&mut self, cx: &mut Context<Self>) {
+    /// Closes every folder, the workspace and the open files.
+    pub(crate) fn close_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.generation += 1;
         self.tree = FileTree::new();
         self.selected = None;
         self.workspace_file = None;
         self.name_input = None;
-        // A file with unsaved changes is kept by the editor.
-        self.editor.update(cx, |editor, cx| editor.close(cx));
+        // A file whose changes can't be saved stays open in its tab.
+        self.editor
+            .update(cx, |editor, cx| editor.close_all(window, cx));
     }
 
     /// The window title: the workspace, or else the folders that are open.
@@ -415,24 +417,52 @@ impl Workspace {
 
     // ---- Quitting ----
 
-    /// Whether the window may close now. With unsaved changes it may not:
-    /// the user is asked what to do with them, and the app quits afterwards
-    /// unless they cancel.
+    /// Whether the window may close now. Changes not yet saved are saved
+    /// first. If some can't be, or a save is still going on, it may not: the user is asked what to do
+    /// with them, and the app quits afterwards unless they cancel.
     pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let unsaved = self.editor.read(cx).unsaved_paths();
+        // A save that is going on is waited for: saving the same file again
+        // right now could leave the older of the two on disk.
+        if self.editor.read(cx).is_writing() {
+            cx.spawn_in(window, async move |this, cx| {
+                loop {
+                    cx.background_executor()
+                        .timer(Duration::from_millis(20))
+                        .await;
+                    let writing = this.update(cx, |this, cx| this.editor.read(cx).is_writing());
+                    if !matches!(writing, Ok(true)) {
+                        break;
+                    }
+                }
+                this.update_in(cx, |this, window, cx| {
+                    if this.may_close(window, cx) {
+                        cx.quit();
+                    }
+                })
+                .ok();
+            })
+            .detach();
+            return false;
+        }
+        let unsaved = self.editor.update(cx, |editor, cx| {
+            editor.save_before_quit(cx);
+            editor.unsaved_paths()
+        });
         if unsaved.is_empty() {
             return true;
         }
         let names: Vec<String> = unsaved.iter().map(|path| display_name(path)).collect();
         let message = match names.as_slice() {
-            [name] => format!("Do you want to save the changes you made to “{name}”?"),
+            [name] => format!("The changes you made to “{name}” could not be saved."),
             names => format!(
-                "Do you want to save the changes you made to these {} files?",
+                "The changes you made to these {} files could not be saved.",
                 names.len()
             ),
         };
         let detail = format!(
-            "{}\n\nYour changes will be lost if you don't save them.",
+            "{}\n\nSomething else changed them on disk, or they could not be written. \
+             Save All replaces what is on disk with your changes; otherwise your \
+             changes will be lost.",
             names.join("\n")
         );
         let answer = window.prompt(
@@ -448,12 +478,18 @@ impl Workspace {
                     .ok();
             }
             Ok(1) => {
-                cx.update(|_, cx| cx.quit()).ok();
+                this.update_in(cx, |this, _, cx| this.quit_unsaved(cx)).ok();
             }
             _ => {}
         })
         .detach();
         false
+    }
+
+    /// Quits, leaving unsaved what could not be saved.
+    pub fn quit_unsaved(&mut self, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, _| editor.quit_unsaved());
+        cx.quit();
     }
 
     /// Saves every file with unsaved changes and quits. If one can't be

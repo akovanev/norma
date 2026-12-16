@@ -63,9 +63,12 @@ pub fn with_the_mouse() {
     assert_eq!(ui.copy().as_deref(), Some("lorem"));
     ui.screenshot("selected-after-scrolling-sideways");
 
-    // Opening another file leaves nothing selected.
-    ui.click_row("README.md");
+    // A file opened for the first time has nothing selected; one that was
+    // open all along has what was selected in it.
+    ui.click_row("tabs.go");
     assert_eq!(ui.copy(), None);
+    ui.click_row("README.md");
+    assert_eq!(ui.copy().as_deref(), Some("# Orion\n"));
 }
 
 pub fn from_the_menu() {

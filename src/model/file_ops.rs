@@ -153,6 +153,22 @@ pub fn write_file(path: &Path, contents: &[u8]) -> io::Result<Stamp> {
     stamp(&target)
 }
 
+/// Like [`write_file`], but only if the file is still as `known` says it
+/// was: what was last read from it or written to it. Gives `None`, and
+/// writes nothing, if something else has changed, removed or created it
+/// since. For saving that nobody asked for, which must not replace another
+/// program's work.
+pub fn write_file_if_unchanged(
+    path: &Path,
+    contents: &[u8],
+    known: Option<Stamp>,
+) -> io::Result<Option<Stamp>> {
+    if stamp(path).ok() != known {
+        return Ok(None);
+    }
+    write_file(path, contents).map(Some)
+}
+
 /// Moves the file or folder at `path` to the system Trash or Recycle Bin.
 pub fn trash(path: &Path) -> io::Result<()> {
     #[allow(unused_mut)]
@@ -280,6 +296,32 @@ mod tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(real.unwrap(), "real");
         assert!(link_kept);
+    }
+
+    #[test]
+    fn a_file_changed_by_something_else_is_not_written_over() {
+        let dir = temp_dir("write-if-unchanged");
+        let file = dir.join("a.txt");
+        fs::write(&file, "as it was read").unwrap();
+        let read = stamp(&file).unwrap();
+
+        // Unchanged since it was read: written, and the new stamp is known.
+        let written = write_file_if_unchanged(&file, b"first", Some(read)).unwrap();
+        // Changed by something else since: left alone.
+        fs::write(&file, "changed by another program").unwrap();
+        let changed = write_file_if_unchanged(&file, b"second", written).unwrap();
+        let kept = fs::read_to_string(&file).unwrap();
+        // Removed since: not brought back.
+        fs::remove_file(&file).unwrap();
+        let removed = write_file_if_unchanged(&file, b"third", written).unwrap();
+        let brought_back = file.exists();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert!(written.is_some());
+        assert_eq!(changed, None);
+        assert_eq!(kept, "changed by another program");
+        assert_eq!(removed, None);
+        assert!(!brought_back);
     }
 
     #[test]

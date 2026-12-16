@@ -44,7 +44,8 @@ pub fn scrolling() {
     ui.scroll(600., 300., -300., 0.);
     ui.screenshot("scrolled-sideways");
 
-    // Another file starts at the top left, not where the last was scrolled.
+    // Another file starts at the top left; coming back to this one finds it
+    // scrolled to where it was left.
     ui.click_row("README.md");
     ui.click_row("notes.txt");
     ui.screenshot("long-file-reopened");

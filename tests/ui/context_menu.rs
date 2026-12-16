@@ -123,7 +123,9 @@ pub fn file_operations() {
     ui.workspace(|workspace, window, cx| workspace.delete(root.join("src"), window, cx));
     assert!(!root.join("src").exists());
     assert!(!ui.rows().contains(&"src".to_string()));
-    assert_eq!(ui.file(), None);
+    // The renamed file is still open in its tab, and is shown instead.
+    assert_eq!(ui.tabs(), ["éEADME.mdx"]);
+    assert!(ui.file().unwrap().starts_with("éEADME.mdx: # Orion"));
 }
 
 pub fn workspace_folders() {
@@ -169,7 +171,7 @@ pub fn workspace_folders() {
     let (_, file_title_x, _) = menu_titles();
     let save_workspace = |ui: &mut Ui| {
         ui.click(file_title_x, layout::MENU_BAR_CENTER_Y);
-        ui.click(file_title_x + 20., 177.);
+        ui.click(file_title_x + 20., 206.);
     };
     let saved = ui.temp.join("team.orion-workspace");
     ui.workspace(|workspace, window, cx| workspace.save_workspace(saved.clone(), window, cx))

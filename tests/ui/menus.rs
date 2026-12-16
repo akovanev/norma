@@ -35,9 +35,11 @@ pub fn file_menu() {
         (73., Some(Picker::AddFolders)),
         // Save, with no file open, does nothing.
         (110., None),
-        (148., Some(Picker::OpenWorkspace)),
-        (177., Some(Picker::SaveWorkspace)),
+        // So does Close File.
+        (139., None),
+        (177., Some(Picker::OpenWorkspace)),
         (206., Some(Picker::SaveWorkspace)),
+        (235., Some(Picker::SaveWorkspace)),
     ];
     let mut expected = Vec::new();
     for (y, picker) in items {

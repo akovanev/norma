@@ -51,6 +51,13 @@ pub fn init(cx: &mut App) {
     // Editing commands go to the editor wherever the focus is, so that they
     // work from the menu bar too.
     cx.on_action(|_: &Save, cx| in_editor(cx, |editor, window, cx| editor.save(window, cx)));
+    cx.on_action(|_: &CloseFile, cx| {
+        in_editor(cx, |editor, window, cx| editor.close_shown(window, cx))
+    });
+    cx.on_action(|_: &NextTab, cx| in_editor(cx, |editor, _, cx| editor.show_neighbour(1, cx)));
+    cx.on_action(|_: &PreviousTab, cx| {
+        in_editor(cx, |editor, _, cx| editor.show_neighbour(-1, cx))
+    });
     cx.on_action(|_: &Undo, cx| in_editor(cx, |editor, window, cx| editor.undo(window, cx)));
     cx.on_action(|_: &Redo, cx| in_editor(cx, |editor, window, cx| editor.redo(window, cx)));
     cx.on_action(|_: &Cut, cx| in_editor(cx, |editor, window, cx| editor.cut(window, cx)));

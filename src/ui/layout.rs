@@ -1,6 +1,6 @@
 //! Sizes of the fixed parts of the window.
 
-pub(crate) const SIDEBAR_WIDTH: f32 = 260.;
+pub const SIDEBAR_WIDTH: f32 = 260.;
 pub(crate) const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
 pub(crate) const ROW_HEIGHT: f32 = 22.;
 pub(crate) const INDENT: f32 = 12.;

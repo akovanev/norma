@@ -14,7 +14,10 @@ use crate::{
     ui::theme::theme,
 };
 
+/// Height of the row of tabs.
 pub(super) const HEADER_HEIGHT: f32 = 30.;
+/// Height of the strip of notes under the text.
+pub(super) const NOTES_HEIGHT: f32 = 22.;
 pub(super) const LINE_HEIGHT: f32 = 20.;
 pub(super) const FONT_SIZE: f32 = 13.;
 /// Width of one character of the code font at [`FONT_SIZE`], rounded up.

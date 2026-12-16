@@ -12,6 +12,7 @@ pub(crate) struct Theme {
     pub selected: Hsla,
     pub accent: Hsla,
     pub selection: Hsla,
+    pub warning: Hsla,
 }
 
 pub(crate) fn theme() -> Theme {
@@ -25,5 +26,6 @@ pub(crate) fn theme() -> Theme {
         selected: rgb(0x37373d).into(),
         accent: rgb(0x0e639c).into(),
         selection: rgb(0x264f78).into(),
+        warning: rgb(0xcca700).into(),
     }
 }

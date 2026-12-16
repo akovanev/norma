@@ -13,12 +13,13 @@ mod editing;
 mod harness;
 mod menus;
 mod selecting;
+mod tabs;
 mod tree;
 mod viewing;
 mod workspaces;
 
 fn main() {
-    let scenarios: [(&str, fn()); 16] = [
+    let scenarios: [(&str, fn()); 18] = [
         (
             "menus: open folder from the button, shortcut and menu",
             menus::open_folder,
@@ -56,6 +57,8 @@ fn main() {
             "editing: composed text and read-only files",
             editing::composing_and_read_only,
         ),
+        ("tabs: opening and closing files", tabs::opening_and_closing),
+        ("tabs: changes are saved by themselves", tabs::auto_saving),
         (
             "workspaces: several folders, save and open",
             workspaces::save_and_open,

@@ -81,7 +81,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(file) = &mut self.file else { return };
+        let Some(file) = self.files.get_mut(self.active) else {
+            return;
+        };
         let Content::Text(buffer) = &mut file.content else {
             return;
         };
@@ -138,7 +140,9 @@ impl Editor {
 
     /// Selects the whole of the file.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = &mut self.file else { return };
+        let Some(file) = self.files.get_mut(self.active) else {
+            return;
+        };
         let Some(end) = file.buffer().map(Buffer::end) else {
             return;
         };
@@ -156,7 +160,9 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
-        let Some(file) = &mut self.file else { return };
+        let Some(file) = self.files.get_mut(self.active) else {
+            return;
+        };
         let Some(position) = position_at(file, event.position, window) else {
             return;
         };
@@ -192,7 +198,9 @@ impl Editor {
             self.selecting = false;
             return;
         }
-        let Some(file) = &mut self.file else { return };
+        let Some(file) = self.files.get_mut(self.active) else {
+            return;
+        };
         let Some(position) = position_at(file, event.position, window) else {
             return;
         };
@@ -204,7 +212,9 @@ impl Editor {
 
     /// Scrolls so that the caret can be seen.
     pub(super) fn reveal_caret(&mut self, window: &mut Window) {
-        let Some(file) = &self.file else { return };
+        let Some(file) = self.files.get(self.active) else {
+            return;
+        };
         let Some(buffer) = file.buffer() else { return };
         let head = file.selection.head;
         let scroll = file.scroll.0.borrow().base_handle.clone();
@@ -246,7 +256,9 @@ impl Editor {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Buffer, Selection) -> Position,
     ) {
-        let Some(file) = &mut self.file else { return };
+        let Some(file) = self.files.get_mut(self.active) else {
+            return;
+        };
         let Content::Text(buffer) = &mut file.content else {
             return;
         };
@@ -258,6 +270,7 @@ impl Editor {
         self.goal_column = None;
         self.composing = None;
         self.reveal_caret(window);
+        self.schedule_auto_save(window, cx);
         cx.notify();
     }
 
@@ -322,7 +335,9 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(file) = &mut self.file else { return };
+        let Some(file) = self.files.get_mut(self.active) else {
+            return;
+        };
         let Some(selection) = file.buffer_mut().and_then(step) else {
             return;
         };
@@ -330,6 +345,7 @@ impl Editor {
         self.goal_column = None;
         self.composing = None;
         self.reveal_caret(window);
+        self.schedule_auto_save(window, cx);
         cx.notify();
     }
 
@@ -337,7 +353,7 @@ impl Editor {
 
     /// Puts the selected text on the clipboard.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.file.as_ref().and_then(OpenFile::selected_text) {
+        if let Some(text) = self.file().and_then(OpenFile::selected_text) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -345,14 +361,13 @@ impl Editor {
     /// Moves the selected text to the clipboard.
     pub fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let read_only = self
-            .file
-            .as_ref()
+            .file()
             .and_then(OpenFile::buffer)
             .is_none_or(|buffer| buffer.read_only().is_some());
         if read_only {
             return;
         }
-        if let Some(text) = self.file.as_ref().and_then(OpenFile::selected_text) {
+        if let Some(text) = self.file().and_then(OpenFile::selected_text) {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.insert("", window, cx);
         }
@@ -362,11 +377,19 @@ impl Editor {
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             // Pasting is always its own undo step.
-            if let Some(buffer) = self.file.as_mut().and_then(OpenFile::buffer_mut) {
+            if let Some(buffer) = self
+                .files
+                .get_mut(self.active)
+                .and_then(OpenFile::buffer_mut)
+            {
                 buffer.close_undo_group();
             }
             self.insert(&text, window, cx);
-            if let Some(buffer) = self.file.as_mut().and_then(OpenFile::buffer_mut) {
+            if let Some(buffer) = self
+                .files
+                .get_mut(self.active)
+                .and_then(OpenFile::buffer_mut)
+            {
                 buffer.close_undo_group();
             }
         }

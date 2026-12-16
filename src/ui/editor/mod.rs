@@ -1,40 +1,54 @@
-//! The right side of the window: the file that was clicked, for reading and
-//! editing, or a note saying why it can't be shown.
+//! The right side of the window: the files that are open, as a row of tabs
+//! above the text, and the one being shown, for reading and editing, or a note saying
+//! why it can't be shown.
 //!
+//! - `tabs` draws the row of tabs.
 //! - `display` is how a line is drawn and measured.
 //! - `commands` is what the keyboard, mouse and menus do to the text.
 //! - `input` receives typed text from the system, including text composed
 //!   with dead keys or an input method.
+//! - `saving` writes changes to disk, by itself a moment after each one,
+//!   and closes files without losing any.
 
 mod commands;
 mod display;
 mod input;
+mod saving;
+mod tabs;
 
 use std::{
-    collections::HashMap,
-    io,
     ops::Range,
     path::{Path, PathBuf},
 };
 
 use gpui::{
-    Context, Div, ElementInputHandler, FocusHandle, ListHorizontalSizingBehavior, PromptLevel,
-    UniformListScrollHandle, Window, canvas, div, prelude::*, px, uniform_list,
+    Context, Div, ElementInputHandler, FocusHandle, ListHorizontalSizingBehavior, ScrollHandle,
+    Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px, uniform_list,
 };
 
-use self::display::{
-    CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, HEADER_HEIGHT, LINE_HEIGHT, display_offset,
-    display_text, gutter_width, shape,
+pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
+use self::{
+    display::{
+        CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, LINE_HEIGHT, NOTES_HEIGHT, display_offset,
+        display_text, gutter_width, shape,
+    },
+    saving::Write,
 };
-use super::{alert, theme::theme};
+use super::theme::theme;
 use crate::model::{
     buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, ReadOnly, Selection},
     file_ops::{self, Stamp},
-    paths::display_name,
 };
 
-/// A file that is open in the editor.
+/// Names an open file for as long as it is open. Its place among the tabs
+/// shifts when another is closed and its path changes when it is renamed,
+/// so work that finishes later (reading, saving) finds it by this.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct FileId(u64);
+
+/// A file that is open in the editor: one tab.
 pub struct OpenFile {
+    id: FileId,
     pub path: PathBuf,
     pub content: Content,
     /// The selected text; just the caret when nothing is selected.
@@ -44,6 +58,15 @@ pub struct OpenFile {
     scroll: UniformListScrollHandle,
     /// What the file looked like on disk when it was read or last saved.
     stamp: Option<Stamp>,
+    /// Why the changes are not being saved by themselves, if they are not.
+    pub problem: Option<SaveProblem>,
+    /// The file is being written to disk right now.
+    writing: bool,
+    /// A write that was asked for while another was going on, to start when
+    /// that one is done.
+    next_write: Option<Write>,
+    /// Waits a moment after the last change, then saves.
+    auto_save: Option<Task<()>>,
 }
 
 pub enum Content {
@@ -59,14 +82,23 @@ pub enum Content {
 }
 
 impl OpenFile {
-    fn new(path: PathBuf) -> Self {
+    fn new(id: FileId, path: PathBuf) -> Self {
         Self {
+            id,
             path,
             content: Content::Loading,
             selection: Selection::default(),
             scroll: UniformListScrollHandle::new(),
             stamp: None,
+            problem: None,
+            writing: false,
+            next_write: None,
+            auto_save: None,
         }
+    }
+
+    pub fn id(&self) -> FileId {
+        self.id
     }
 
     pub fn buffer(&self) -> Option<&Buffer> {
@@ -101,15 +133,14 @@ impl OpenFile {
 }
 
 pub struct Editor {
-    /// The file being shown.
-    file: Option<OpenFile>,
-    /// Files with unsaved changes other than the one shown. They are kept
-    /// here until they are saved, so that looking at another file never
-    /// loses work.
-    unsaved: HashMap<PathBuf, OpenFile>,
-    /// Bumped every time a file is opened, so that when files are clicked
-    /// faster than they load, only the last one clicked is shown.
-    request: usize,
+    /// The open files, in the order of their tabs.
+    files: Vec<OpenFile>,
+    /// Index in `files` of the one being shown. Means nothing while no file
+    /// is open.
+    active: usize,
+    next_id: u64,
+    /// Where the row of tabs is scrolled to.
+    tabs_scroll: ScrollHandle,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
     focus: FocusHandle,
@@ -118,82 +149,161 @@ pub struct Editor {
     composing: Option<Range<usize>>,
     /// The column that moving up and down keeps to, across shorter lines.
     goal_column: Option<usize>,
+    /// The user chose to quit without saving what could not be saved.
+    quitting_unsaved: bool,
 }
 
 impl Editor {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        // However the app is quit (the Dock, logging out), what was typed
+        // in the last moment is still written.
+        cx.on_app_quit(|this, cx| {
+            if !this.quitting_unsaved {
+                this.save_before_quit(cx);
+            }
+            async {}
+        })
+        .detach();
         Self {
-            file: None,
-            unsaved: HashMap::new(),
-            request: 0,
+            files: Vec::new(),
+            active: 0,
+            next_id: 0,
+            tabs_scroll: ScrollHandle::new(),
             selecting: false,
             focus: cx.focus_handle(),
             composing: None,
             goal_column: None,
+            quitting_unsaved: false,
         }
     }
 
     /// The file being shown, if any.
     pub fn file(&self) -> Option<&OpenFile> {
-        self.file.as_ref()
+        self.files.get(self.active)
+    }
+
+    /// The open files, in the order of their tabs.
+    pub fn files(&self) -> &[OpenFile] {
+        &self.files
+    }
+
+    fn index_of(&self, id: FileId) -> Option<usize> {
+        self.files.iter().position(|file| file.id == id)
+    }
+
+    fn file_by_id(&self, id: FileId) -> Option<&OpenFile> {
+        self.files.iter().find(|file| file.id == id)
+    }
+
+    fn file_by_id_mut(&mut self, id: FileId) -> Option<&mut OpenFile> {
+        self.files.iter_mut().find(|file| file.id == id)
     }
 
     /// Whether the file at `path` has changes that are not saved.
     pub fn is_dirty(&self, path: &Path) -> bool {
-        self.unsaved.contains_key(path)
-            || self
-                .file
-                .as_ref()
-                .is_some_and(|file| file.path == path && file.is_dirty())
+        self.files
+            .iter()
+            .any(|file| file.path == path && file.is_dirty())
     }
 
     /// Every file with changes that are not saved, in alphabetical order.
     pub fn unsaved_paths(&self) -> Vec<PathBuf> {
-        let mut paths: Vec<PathBuf> = self.unsaved.keys().cloned().collect();
-        if let Some(file) = self.file.as_ref().filter(|file| file.is_dirty()) {
-            paths.push(file.path.clone());
-        }
+        let mut paths: Vec<PathBuf> = self
+            .files
+            .iter()
+            .filter(|file| file.is_dirty())
+            .map(|file| file.path.clone())
+            .collect();
         paths.sort();
         paths
     }
 
-    /// Shows the file at `path`, reading it on a background thread unless it
-    /// is being kept with unsaved changes.
+    /// Shows the file at `path`: in the tab it already has, or else in a new
+    /// one, reading it on a background thread.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        // Already showing it: reading it again would lose the caret, the
-        // undo history and any edits.
-        if self
-            .file
-            .as_ref()
-            .is_some_and(|file| file.path == path && file.buffer().is_some())
-        {
+        if let Some(index) = self.files.iter().position(|file| file.path == path) {
+            let id = self.files[index].id;
+            self.show(index, cx);
+            // It may have been changed by something else since it was read.
+            self.reload_if_changed(id, cx);
             return;
         }
-        self.close(cx);
-        if let Some(file) = self.unsaved.remove(&path) {
-            self.file = Some(file);
-            return;
-        }
+        let id = FileId(self.next_id);
+        self.next_id += 1;
+        // The new tab goes next to the one being shown.
+        let index = (self.active + 1).min(self.files.len());
+        self.files.insert(index, OpenFile::new(id, path));
+        self.show(index, cx);
+        self.load(id, cx);
+    }
 
-        self.request += 1;
-        let request = self.request;
-        self.file = Some(OpenFile::new(path.clone()));
+    /// Shows the open file `id` and gives its text the keyboard.
+    pub fn activate(&mut self, id: FileId, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        self.show(index, cx);
+        self.reload_if_changed(id, cx);
+        window.focus(&self.focus, cx);
+    }
+
+    /// Shows the file whose tab is at `index`.
+    fn show(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index != self.active {
+            self.active = index;
+            self.selecting = false;
+            self.composing = None;
+            self.goal_column = None;
+        }
+        self.tabs_scroll.scroll_to_item(index);
+        cx.notify();
+    }
+
+    /// Reads the file `id` from disk on a background thread and shows what
+    /// was read. Never replaces changes that are not saved.
+    fn load(&mut self, id: FileId, cx: &mut Context<Self>) {
+        let Some(path) = self.file_by_id(id).map(|file| file.path.clone()) else {
+            return;
+        };
         cx.spawn(async move |this, cx| {
-            let (loaded, stamp) = cx
-                .background_spawn(async move { (buffer::load(&path), file_ops::stamp(&path).ok()) })
+            let read = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move { (buffer::load(&path), file_ops::stamp(&path).ok()) }
+                })
                 .await;
             this.update(cx, |this, cx| {
-                if this.request != request {
+                let Some(file) = this.file_by_id_mut(id) else {
+                    // Closed meanwhile.
+                    return;
+                };
+                if file.path != path {
+                    // Renamed meanwhile.
+                    return this.load(id, cx);
+                }
+                if file.is_dirty() || file.writing {
                     return;
                 }
-                let Some(file) = &mut this.file else { return };
+                let (loaded, stamp) = read;
                 file.stamp = stamp;
+                file.problem = None;
                 file.content = match loaded {
                     Ok(Loaded::Text(buffer)) => Content::Text(buffer),
                     Ok(Loaded::Binary) => Content::Binary,
                     Ok(Loaded::TooLarge(size)) => Content::TooLarge(size),
                     Err(error) => Content::Failed(error.to_string()),
                 };
+                // The text may be shorter than what was shown before.
+                if let Content::Text(buffer) = &file.content {
+                    file.selection = Selection {
+                        anchor: buffer.clamp(file.selection.anchor),
+                        head: buffer.clamp(file.selection.head),
+                    };
+                }
+                if this.file().is_some_and(|shown| shown.id == id) {
+                    this.composing = None;
+                    this.goal_column = None;
+                }
                 cx.notify();
             })
             .ok();
@@ -201,175 +311,78 @@ impl Editor {
         .detach();
     }
 
-    /// Stops showing the file. If it has unsaved changes it is kept, and
-    /// comes back as it was when it is opened again.
-    pub fn close(&mut self, cx: &mut Context<Self>) {
-        // Drops the file if it is still being read.
-        self.request += 1;
-        self.selecting = false;
-        self.composing = None;
-        self.goal_column = None;
-        if let Some(file) = self.file.take()
-            && file.is_dirty()
-        {
-            self.unsaved.insert(file.path.clone(), file);
+    /// Reads the file `id` again if it is not as it was when it was read or
+    /// last saved, so that a tab left open does not go on showing old text.
+    fn reload_if_changed(&mut self, id: FileId, cx: &mut Context<Self>) {
+        let Some(file) = self.file_by_id(id) else {
+            return;
+        };
+        if file.is_dirty() || file.writing || matches!(file.content, Content::Loading) {
+            return;
+        }
+        let path = file.path.clone();
+        cx.spawn(async move |this, cx| {
+            let now = cx
+                .background_spawn(async move { file_ops::stamp(&path).ok() })
+                .await;
+            this.update(cx, |this, cx| {
+                let changed = this
+                    .file_by_id(id)
+                    .is_some_and(|file| file.stamp != now && !file.writing);
+                if changed {
+                    this.load(id, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes away the tab of the file `id`, along with any changes in it
+    /// that are not saved: see `close` for the careful way.
+    fn remove(&mut self, id: FileId, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        self.files.remove(index);
+        if index < self.active {
+            self.active -= 1;
+        } else if index == self.active {
+            // The tab after it, or else the last one, is shown instead.
+            self.active = index.min(self.files.len().saturating_sub(1));
+            self.selecting = false;
+            self.composing = None;
+            self.goal_column = None;
         }
         cx.notify();
     }
 
     /// Follows a file or folder that was renamed from `old` to `new`.
     pub fn renamed(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
-        let moved = |path: &Path| {
-            let rest = path.strip_prefix(old).ok()?;
-            Some(if rest.as_os_str().is_empty() {
-                new.to_path_buf()
-            } else {
-                new.join(rest)
-            })
-        };
-        if let Some(file) = &mut self.file
-            && let Some(path) = moved(&file.path)
-        {
-            file.path = path;
+        for file in &mut self.files {
+            if let Ok(rest) = file.path.strip_prefix(old) {
+                file.path = if rest.as_os_str().is_empty() {
+                    new.to_path_buf()
+                } else {
+                    new.join(rest)
+                };
+            }
         }
-        self.unsaved = std::mem::take(&mut self.unsaved)
-            .into_iter()
-            .map(|(path, mut file)| {
-                if let Some(path) = moved(&path) {
-                    file.path = path;
-                }
-                (file.path.clone(), file)
-            })
-            .collect();
         cx.notify();
     }
 
-    /// Forgets a file or folder that was deleted, with whatever unsaved
-    /// changes there were in it.
+    /// Closes a file that was deleted, or every file in a folder that was,
+    /// with whatever unsaved changes there were in them.
     pub fn deleted(&mut self, path: &Path, cx: &mut Context<Self>) {
-        if self
-            .file
-            .as_ref()
-            .is_some_and(|file| file.path.starts_with(path))
-        {
-            self.file = None;
-            self.request += 1;
+        let gone: Vec<FileId> = self
+            .files
+            .iter()
+            .filter(|file| file.path.starts_with(path))
+            .map(|file| file.id)
+            .collect();
+        for id in gone {
+            self.remove(id, cx);
         }
-        self.unsaved.retain(|unsaved, _| !unsaved.starts_with(path));
-        cx.notify();
-    }
-
-    // ---- Saving ----
-
-    /// Saves the file being shown. Asks first if the file has been changed
-    /// on disk by something else since it was read.
-    pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = &self.file else { return };
-        if file
-            .buffer()
-            .is_none_or(|buffer| buffer.read_only().is_some())
-        {
-            return;
-        }
-        let changed_on_disk = match (file.stamp, file_ops::stamp(&file.path)) {
-            (Some(known), Ok(now)) => known != now,
-            // It was there and has gone, or the other way about.
-            (Some(_), Err(_)) => false,
-            (None, on_disk) => on_disk.is_ok(),
-        };
-        if !changed_on_disk {
-            return self.write(window, cx);
-        }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!(
-                "“{}” has been changed on disk since you opened it.",
-                display_name(&file.path)
-            ),
-            Some("Saving will replace those changes with yours."),
-            &["Overwrite", "Cancel"],
-            cx,
-        );
-        cx.spawn_in(window, async move |this, cx| {
-            if answer.await == Ok(0) {
-                this.update_in(cx, |this, window, cx| this.write(window, cx))
-                    .ok();
-            }
-        })
-        .detach();
-    }
-
-    /// Writes the file being shown to disk on a background thread, whatever
-    /// is there now.
-    pub fn write(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = &mut self.file else { return };
-        let path = file.path.clone();
-        let Some(buffer) = file.buffer_mut() else {
-            return;
-        };
-        let contents = buffer.to_file_contents();
-        let point = buffer.save_point();
-
-        cx.spawn_in(window, async move |this, cx| {
-            let result = cx
-                .background_spawn({
-                    let path = path.clone();
-                    async move { file_ops::write_file(&path, contents.as_bytes()) }
-                })
-                .await;
-            this.update_in(cx, |this, window, cx| {
-                match result {
-                    Ok(stamp) => {
-                        // The file may have been put aside meanwhile.
-                        let file = match &mut this.file {
-                            Some(file) if file.path == path => Some(file),
-                            _ => this.unsaved.get_mut(&path),
-                        };
-                        if let Some(file) = file {
-                            file.stamp = Some(stamp);
-                            if let Some(buffer) = file.buffer_mut() {
-                                buffer.mark_saved(point);
-                            }
-                        }
-                        // Saved files need not be kept any longer.
-                        this.unsaved.retain(|_, file| file.is_dirty());
-                    }
-                    Err(error) => alert(
-                        &format!("“{}” could not be saved.", display_name(&path)),
-                        &error.to_string(),
-                        window,
-                        cx,
-                    ),
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    /// Saves every file with unsaved changes, waiting for each. For when
-    /// the app is about to quit. Stops at the first file that fails, and
-    /// says which.
-    pub fn save_all(&mut self, cx: &mut Context<Self>) -> Result<(), (PathBuf, io::Error)> {
-        let shown = self.file.iter_mut().filter(|file| file.is_dirty());
-        for file in shown.chain(self.unsaved.values_mut()) {
-            let path = file.path.clone();
-            let Some(buffer) = file.buffer_mut() else {
-                continue;
-            };
-            let point = buffer.save_point();
-            match file_ops::write_file(&path, buffer.to_file_contents().as_bytes()) {
-                Ok(stamp) => {
-                    buffer.mark_saved(point);
-                    file.stamp = Some(stamp);
-                }
-                Err(error) => return Err((path, error)),
-            }
-        }
-        self.unsaved.clear();
-        cx.notify();
-        Ok(())
     }
 
     // ---- Drawing ----
@@ -435,7 +448,7 @@ impl Editor {
 
     fn render_lines(&self, range: Range<usize>, window: &mut Window) -> Vec<Div> {
         let theme = theme();
-        let Some(file) = &self.file else {
+        let Some(file) = self.file() else {
             return Vec::new();
         };
         let Some(buffer) = file.buffer() else {
@@ -505,31 +518,7 @@ impl Render for Editor {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme();
         let area = div().flex_1().min_w_0().h_full().flex().flex_col();
-        let Some(file) = &self.file else { return area };
-
-        let note = file.buffer().and_then(|buffer| match buffer.read_only()? {
-            ReadOnly::NotUtf8 => Some("Read-only: this file is not UTF-8 text"),
-            ReadOnly::LongLine => Some("Read-only: a line is too long to show in full"),
-        });
-        let header = div()
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
-            .px_3()
-            .flex()
-            .items_center()
-            .gap_2()
-            .border_b_1()
-            .border_color(theme.border)
-            // A dot marks unsaved changes.
-            .children(file.is_dirty().then(|| div().flex_none().child("●")))
-            .child(div().truncate().child(display_name(&file.path)))
-            .children(note.map(|note| {
-                div()
-                    .flex_none()
-                    .text_size(px(11.))
-                    .text_color(theme.text_muted)
-                    .child(note)
-            }));
+        let Some(file) = self.file() else { return area };
 
         let body = match &file.content {
             Content::Loading => div().flex_1(),
@@ -542,7 +531,39 @@ impl Render for Editor {
             )),
             Content::Failed(reason) => render_note(format!("Couldn't open this file: {reason}")),
         };
-        area.child(header).child(body)
+
+        // Anything to say about the file goes in a strip under the text,
+        // which is there only when there is something to say.
+        let read_only = file.buffer().and_then(|buffer| match buffer.read_only()? {
+            ReadOnly::NotUtf8 => Some("Read-only: this file is not UTF-8 text"),
+            ReadOnly::LongLine => Some("Read-only: a line is too long to show in full"),
+        });
+        let not_saved = file.problem.as_ref().map(|problem| match problem {
+            SaveProblem::ChangedOnDisk => {
+                "Not saved: the file was changed on disk. Save to replace it.".to_string()
+            }
+            SaveProblem::Failed(reason) => format!("Not saved: {reason}"),
+        });
+        let notes = (read_only.is_some() || not_saved.is_some()).then(|| {
+            div()
+                .h(px(NOTES_HEIGHT))
+                .flex_none()
+                .px_3()
+                .flex()
+                .items_center()
+                .gap_3()
+                .border_t_1()
+                .border_color(theme.border)
+                .text_size(px(11.))
+                .children(
+                    read_only
+                        .map(|note| div().flex_none().text_color(theme.text_muted).child(note)),
+                )
+                .children(
+                    not_saved.map(|note| div().truncate().text_color(theme.warning).child(note)),
+                )
+        });
+        area.child(self.render_tabs(cx)).child(body).children(notes)
     }
 }
 

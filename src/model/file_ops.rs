@@ -5,8 +5,10 @@
 
 use std::{
     fs::{self, OpenOptions},
-    io,
+    io::{self, Write},
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
+    time::SystemTime,
 };
 
 /// Checks that `name` can be the name of a file or folder. The error says
@@ -72,6 +74,83 @@ pub fn rename(path: &Path, name: &str) -> io::Result<PathBuf> {
     }
     fs::rename(path, &target)?;
     Ok(target)
+}
+
+/// What a file looked like on disk at some moment, to tell later whether
+/// something else has changed it since.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Stamp {
+    len: u64,
+    modified: Option<SystemTime>,
+}
+
+/// The current [`Stamp`] of the file at `path`.
+pub fn stamp(path: &Path) -> io::Result<Stamp> {
+    let metadata = fs::metadata(path)?;
+    Ok(Stamp {
+        len: metadata.len(),
+        modified: metadata.modified().ok(),
+    })
+}
+
+/// Replaces what is in the file at `path` with `contents`, or creates it.
+///
+/// The new contents are written to a temporary file next to it, which then
+/// takes its place, so a crash or a full disk part-way through leaves the
+/// old file whole. A link is followed and stays a link, and the file keeps
+/// its permissions.
+pub fn write_file(path: &Path, contents: &[u8]) -> io::Result<Stamp> {
+    // Write to what a link points at, not over the link.
+    let target = fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
+    let existing = fs::metadata(&target).ok();
+    // Putting a new file in its place would get round a file being marked
+    // read-only, which writing to it would not.
+    if existing
+        .as_ref()
+        .is_some_and(|existing| existing.permissions().readonly())
+    {
+        return Err(io::Error::new(
+            io::ErrorKind::PermissionDenied,
+            "the file is read-only",
+        ));
+    }
+
+    let name = target
+        .file_name()
+        .ok_or_else(|| invalid("this is not a file"))?
+        .to_string_lossy();
+    // Unique to this write, so that two saves of one file don't collide.
+    static WRITES: AtomicU64 = AtomicU64::new(0);
+    let temporary = target.with_file_name(format!(
+        ".{name}.orion-{}-{}",
+        std::process::id(),
+        WRITES.fetch_add(1, Ordering::Relaxed)
+    ));
+
+    let written = (|| {
+        let mut file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        file.write_all(contents)?;
+        file.sync_all()?;
+        if let Some(existing) = &existing {
+            fs::set_permissions(&temporary, existing.permissions())?;
+        }
+        fs::rename(&temporary, &target)
+    })();
+
+    if let Err(error) = written {
+        fs::remove_file(&temporary).ok();
+        // A folder that can't take a new file may still hold a file that
+        // can be written; then it is written in place.
+        if error.kind() == io::ErrorKind::PermissionDenied && existing.is_some() {
+            fs::write(&target, contents)?;
+        } else {
+            return Err(error);
+        }
+    }
+    stamp(&target)
 }
 
 /// Moves the file or folder at `path` to the system Trash or Recycle Bin.
@@ -201,6 +280,73 @@ mod tests {
         assert_eq!(result.unwrap_err().kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(real.unwrap(), "real");
         assert!(link_kept);
+    }
+
+    #[test]
+    fn writing_a_file_replaces_its_contents_and_leaves_nothing_behind() {
+        let dir = temp_dir("write");
+        let file = dir.join("a.txt");
+        fs::write(&file, "old contents, rather longer").unwrap();
+        let before = stamp(&file).unwrap();
+
+        let after = write_file(&file, b"new").unwrap();
+        let new_file = write_file(&dir.join("b.txt"), b"created").unwrap();
+        let contents = fs::read_to_string(&file).unwrap();
+        let created = fs::read_to_string(dir.join("b.txt")).unwrap();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(contents, "new");
+        assert_eq!(created, "created");
+        // No temporary file is left over.
+        assert_eq!(count, 2);
+        // The stamp tells the two versions apart.
+        assert_ne!(before, after);
+        assert_ne!(after, new_file);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn writing_keeps_permissions_and_follows_links() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("write-link");
+        let real = dir.join("script.sh");
+        let link = dir.join("link.sh");
+        fs::write(&real, "#!/bin/sh\n").unwrap();
+        fs::set_permissions(&real, fs::Permissions::from_mode(0o750)).unwrap();
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        write_file(&link, b"#!/bin/sh\necho hi\n").unwrap();
+        let contents = fs::read_to_string(&real).unwrap();
+        let mode = fs::metadata(&real).unwrap().permissions().mode() & 0o777;
+        let still_a_link = link.symlink_metadata().unwrap().file_type().is_symlink();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(contents, "#!/bin/sh\necho hi\n");
+        assert_eq!(mode, 0o750);
+        assert!(still_a_link);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_read_only_file_is_not_written_over() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = temp_dir("write-read-only");
+        let file = dir.join("locked.txt");
+        fs::write(&file, "keep").unwrap();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o444)).unwrap();
+
+        let result = write_file(&file, b"replaced");
+        let contents = fs::read_to_string(&file).unwrap();
+        let count = fs::read_dir(&dir).unwrap().count();
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o644)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        assert_eq!(contents, "keep");
+        assert_eq!(count, 1);
     }
 
     /// Really moves a file to the user's Trash, so it only runs when asked

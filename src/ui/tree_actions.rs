@@ -12,12 +12,11 @@ use gpui::{
     Point, PromptLevel, Window, anchored, deferred, div, prelude::*, px, rgb,
 };
 
-use crate::{
-    file_ops,
-    file_tree::RootId,
-    text_field::TextField,
-    workspace::{Popup, Workspace, display_name, theme},
+use super::{
+    theme::theme,
+    workspace::{Popup, Workspace},
 };
+use crate::model::{file_ops, file_tree::RootId, paths::display_name, text_field::TextField};
 
 /// Where deleted things go on this system.
 const TRASH: &str = if cfg!(target_os = "macos") {
@@ -339,16 +338,9 @@ impl Workspace {
             NameFor::NewFile => self.open_file(path, cx),
             NameFor::NewFolder => {}
             NameFor::Rename(old) => {
-                // The open file may be the renamed one, or inside it.
-                if let Some(file) = &mut self.file
-                    && let Ok(rest) = file.path.strip_prefix(&old)
-                {
-                    file.path = if rest.as_os_str().is_empty() {
-                        path
-                    } else {
-                        path.join(rest)
-                    };
-                }
+                // An open file may be the renamed one, or inside it.
+                self.editor
+                    .update(cx, |editor, cx| editor.renamed(&old, &path, cx));
             }
         }
         self.refresh(dir, cx);
@@ -358,11 +350,16 @@ impl Workspace {
     /// Asks whether to delete `path`, and does it if the answer is yes.
     fn confirm_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
         let name = display_name(&path);
-        let detail = if path.is_dir() {
+        let mut detail = if path.is_dir() {
             format!("The folder and everything in it will be moved to the {TRASH}.")
         } else {
             format!("The file will be moved to the {TRASH}.")
         };
+        // What goes to the Trash is the file as it is on disk.
+        let unsaved = self.editor.read(cx).unsaved_paths();
+        if unsaved.iter().any(|unsaved| unsaved.starts_with(&path)) {
+            detail.push_str(" Changes you have not saved will be lost.");
+        }
         let answer = window.prompt(
             PromptLevel::Warning,
             &format!("Delete “{name}”?"),
@@ -412,14 +409,9 @@ impl Workspace {
         {
             self.selected = None;
         }
-        // The open file may be the deleted one, or inside it.
-        if self
-            .file
-            .as_ref()
-            .is_some_and(|file| file.path.starts_with(path))
-        {
-            self.close_file();
-        }
+        // An open file may be the deleted one, or inside it.
+        self.editor
+            .update(cx, |editor, cx| editor.deleted(path, cx));
         if let Some(dir) = path.parent() {
             self.refresh(dir, cx);
         }

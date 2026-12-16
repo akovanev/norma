@@ -1,0 +1,77 @@
+//! Drives the real UI in a headless window: clicks and types with simulated
+//! input and checks what the app did. Each scenario starts from a fresh
+//! window and its own folder of files.
+//!
+//! This is a plain program, not the usual test harness, because the UI
+//! framework has to run on the main thread.
+//!
+//! Set `ORION_SCREENSHOTS=<dir>` to also save what the window shows at
+//! points along the way as PNG files (macOS and Linux only).
+
+mod context_menu;
+mod editing;
+mod harness;
+mod menus;
+mod selecting;
+mod tree;
+mod viewing;
+mod workspaces;
+
+fn main() {
+    let scenarios: [(&str, fn()); 16] = [
+        (
+            "menus: open folder from the button, shortcut and menu",
+            menus::open_folder,
+        ),
+        ("menus: each File item shows its picker", menus::file_menu),
+        (
+            "tree: folders expand and collapse",
+            tree::expand_and_collapse,
+        ),
+        (
+            "tree: an open menu swallows clicks",
+            tree::menu_swallows_clicks,
+        ),
+        (
+            "viewing: text, binary and long files",
+            viewing::kinds_of_file,
+        ),
+        ("viewing: scrolling", viewing::scrolling),
+        ("selecting: with the mouse", selecting::with_the_mouse),
+        (
+            "selecting: copy from the menu, select all",
+            selecting::from_the_menu,
+        ),
+        ("editing: typing and moving the caret", editing::typing),
+        (
+            "editing: undo, redo and the clipboard",
+            editing::undo_and_clipboard,
+        ),
+        ("editing: saving", editing::saving),
+        (
+            "editing: unsaved changes are kept and guarded",
+            editing::unsaved_changes,
+        ),
+        (
+            "editing: composed text and read-only files",
+            editing::composing_and_read_only,
+        ),
+        (
+            "workspaces: several folders, save and open",
+            workspaces::save_and_open,
+        ),
+        (
+            "context menu: copy path, rename, new, delete",
+            context_menu::file_operations,
+        ),
+        (
+            "context menu: workspace folders",
+            context_menu::workspace_folders,
+        ),
+    ];
+    for (name, scenario) in scenarios {
+        scenario();
+        println!("ok   {name}");
+    }
+    println!("ui test passed");
+}

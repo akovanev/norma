@@ -1,0 +1,222 @@
+//! How a line of the buffer is drawn: the font, the sizes, tabs as spaces,
+//! overlong lines cut off, and converting between places in the text and
+//! places on screen.
+
+use std::ops::Range;
+
+use gpui::{
+    AnyElement, App, Bounds, Pixels, Point, ShapedLine, SharedString, TextRun,
+    UniformListDecoration, Window, div, font, prelude::*, px,
+};
+
+use crate::{
+    model::buffer::{MAX_LINE_CHARS, TAB_WIDTH},
+    ui::theme::theme,
+};
+
+pub(super) const HEADER_HEIGHT: f32 = 30.;
+pub(super) const LINE_HEIGHT: f32 = 20.;
+pub(super) const FONT_SIZE: f32 = 13.;
+/// Width of one character of the code font at [`FONT_SIZE`], rounded up.
+pub(super) const CHAR_WIDTH: f32 = 8.;
+
+pub(super) const CODE_FONT: &str = if cfg!(target_os = "macos") {
+    "Menlo"
+} else if cfg!(target_os = "windows") {
+    "Consolas"
+} else {
+    "monospace"
+};
+
+/// Width of the line-number gutter for a file of `line_count` lines.
+pub(super) fn gutter_width(line_count: usize) -> Pixels {
+    let digits = line_count.to_string().len();
+    px(digits as f32 * CHAR_WIDTH + 28.)
+}
+
+/// Lays out a line as it is drawn, to convert between characters and
+/// horizontal positions.
+pub(super) fn shape(text: SharedString, window: &mut Window) -> ShapedLine {
+    let run = TextRun {
+        len: text.len(),
+        font: font(CODE_FONT),
+        color: theme().text,
+        background_color: None,
+        underline: None,
+        strikethrough: None,
+    };
+    window
+        .text_system()
+        .shape_line(text, px(FONT_SIZE), &[run], None)
+}
+
+/// Where the character at byte `offset` of `line` is drawn, from the left
+/// edge of the text.
+pub(super) fn x_of(line: &str, offset: usize, window: &mut Window) -> Pixels {
+    shape(display_text(line), window).x_for_index(display_offset(line, offset))
+}
+
+/// The line numbers. Drawn over the left edge of the list instead of inside
+/// its rows, so they stay in place when the text is scrolled sideways.
+pub(super) struct Gutter {
+    pub width: Pixels,
+}
+
+impl UniformListDecoration for Gutter {
+    fn compute(
+        &self,
+        visible_range: Range<usize>,
+        bounds: Bounds<Pixels>,
+        scroll_offset: Point<Pixels>,
+        item_height: Pixels,
+        _item_count: usize,
+        _window: &mut Window,
+        _cx: &mut App,
+    ) -> AnyElement {
+        let theme = theme();
+        // `bounds` moves with the scrolled content; undo that to stay put.
+        div()
+            .absolute()
+            .left(-scroll_offset.x)
+            .top(-scroll_offset.y)
+            .w(self.width)
+            .h(bounds.size.height)
+            .overflow_hidden()
+            .bg(theme.background)
+            .font_family(CODE_FONT)
+            .text_size(px(FONT_SIZE))
+            .text_color(theme.text_muted)
+            .children(visible_range.map(|index| {
+                div()
+                    .absolute()
+                    .top(item_height * index as f32 + scroll_offset.y)
+                    .h(item_height)
+                    .w_full()
+                    .pr_4()
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .child((index + 1).to_string())
+            }))
+            .into_any_element()
+    }
+}
+
+/// Byte offset in `line` where it is cut off for display, if it is too long.
+fn cut_offset(line: &str) -> Option<usize> {
+    // Counting characters is only needed for lines long enough to be cut.
+    if line.len() <= MAX_LINE_CHARS {
+        return None;
+    }
+    line.char_indices()
+        .nth(MAX_LINE_CHARS)
+        .map(|(index, _)| index)
+}
+
+/// A line as it is drawn: tabs become spaces and overlong lines are cut.
+pub(super) fn display_text(line: &str) -> SharedString {
+    let cut = cut_offset(line);
+    let visible = &line[..cut.unwrap_or(line.len())];
+    let mut text = if visible.contains('\t') {
+        visible.replace('\t', &" ".repeat(TAB_WIDTH))
+    } else {
+        visible.to_string()
+    };
+    if cut.is_some() {
+        text.push('…');
+    }
+    text.into()
+}
+
+/// Converts a byte offset in `line` to the matching byte offset in
+/// [`display_text`] of that line.
+pub(super) fn display_offset(line: &str, offset: usize) -> usize {
+    let cut = cut_offset(line);
+    let visible_end = cut.unwrap_or(line.len());
+    let tabs = line[..offset.min(visible_end)].matches('\t').count();
+    let display = offset.min(visible_end) + tabs * (TAB_WIDTH - 1);
+    if cut.is_some() && offset == line.len() {
+        // The end of a cut line is after the "…" that stands for the rest.
+        display + '…'.len_utf8()
+    } else {
+        display
+    }
+}
+
+/// Converts a byte offset in [`display_text`] of `line` to the matching byte
+/// offset in `line`. An offset inside the spaces of a tab goes to the nearer
+/// side of the tab.
+pub(super) fn source_offset(line: &str, display: usize) -> usize {
+    let cut = cut_offset(line);
+    let visible_end = cut.unwrap_or(line.len());
+    let mut shown = 0;
+    for (index, character) in line[..visible_end].char_indices() {
+        let width = if character == '\t' {
+            TAB_WIDTH
+        } else {
+            character.len_utf8()
+        };
+        if display < shown + width {
+            let nearer_end = character == '\t' && display - shown > TAB_WIDTH / 2;
+            return if nearer_end { index + 1 } else { index };
+        }
+        shown += width;
+    }
+    // Past what is shown: on the "…" of a cut line that is the cut itself,
+    // and after it the real end of the line.
+    if cut.is_some() && display > shown {
+        line.len()
+    } else {
+        visible_end
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn offsets_convert_between_a_line_and_how_it_is_drawn() {
+        // "\tab\té" is drawn as "    ab    é".
+        let line = "\tab\té";
+        assert_eq!(display_text(line).as_ref(), "    ab    é");
+        let pairs = [(0, 0), (1, 4), (2, 5), (3, 6), (4, 10), (6, 12)];
+        for (source, display) in pairs {
+            assert_eq!(display_offset(line, source), display, "source {source}");
+            assert_eq!(source_offset(line, display), source, "display {display}");
+        }
+        // Inside a tab: the nearer side wins.
+        assert_eq!(source_offset(line, 1), 0);
+        assert_eq!(source_offset(line, 2), 0);
+        assert_eq!(source_offset(line, 3), 1);
+        // Past the end.
+        assert_eq!(source_offset(line, 99), line.len());
+    }
+
+    #[test]
+    fn offsets_in_a_cut_line_stay_on_character_boundaries() {
+        let line = "é".repeat(MAX_LINE_CHARS + 5);
+        let cut = MAX_LINE_CHARS * 2;
+        let shown = display_text(&line);
+        // The end of the line is after the "…".
+        assert_eq!(display_offset(&line, line.len()), shown.len());
+        assert_eq!(source_offset(&line, shown.len()), line.len());
+        // Anything in the hidden part is drawn at the cut.
+        assert_eq!(display_offset(&line, cut + 2), cut);
+        assert_eq!(source_offset(&line, cut), cut);
+        assert_eq!(source_offset(&line, 3), 2);
+    }
+
+    #[test]
+    fn tabs_are_drawn_as_spaces() {
+        assert_eq!(display_text("\tlet x;").as_ref(), "    let x;");
+    }
+
+    #[test]
+    fn overlong_lines_are_cut() {
+        let line = "é".repeat(MAX_LINE_CHARS + 5);
+        let shown = display_text(&line);
+        assert_eq!(shown.chars().count(), MAX_LINE_CHARS + 1);
+        assert!(shown.ends_with('…'));
+    }
+}

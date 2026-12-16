@@ -4,82 +4,25 @@
 use std::{
     io,
     path::{Path, PathBuf},
-    sync::Arc,
 };
 
 use gpui::{
-    ClickEvent, Context, Div, FocusHandle, FontWeight, Hsla, MouseButton, MouseDownEvent,
-    OwnedMenu, OwnedMenuItem, PathPromptOptions, PromptLevel, SharedString, Stateful, Window,
-    actions, deferred, div, prelude::*, px, rgb, uniform_list,
+    Context, Entity, FocusHandle, MouseButton, MouseDownEvent, PathPromptOptions, PromptLevel,
+    Window, deferred, div, prelude::*, px,
 };
 
-use crate::{
-    document::{self, Loaded},
-    file_ops,
-    file_tree::{self, FileTree, RootId, Row, ToRead},
-    file_view::{self, Content, OpenFile},
+use super::{
+    alert,
+    editor::Editor,
+    theme::theme,
     tree_actions::{ContextMenu, NameInput},
+};
+use crate::model::{
+    file_ops,
+    file_tree::{self, FileTree, RootId, ToRead},
+    paths::{display_name, workspace_name},
     workspace_file,
 };
-
-actions!(
-    orion,
-    [
-        OpenFolder,
-        AddFolder,
-        OpenWorkspace,
-        SaveWorkspace,
-        SaveWorkspaceAs,
-        Quit,
-        Copy,
-        SelectAll
-    ]
-);
-
-const SIDEBAR_WIDTH: f32 = 260.;
-const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
-const ROW_HEIGHT: f32 = 22.;
-const INDENT: f32 = 12.;
-const MENU_BAR_HEIGHT: f32 = 28.;
-
-/// Where things are in the window, for tests that click on them.
-pub mod layout {
-    use super::*;
-
-    /// Vertical centre of the tree row at `index`, before any scrolling.
-    pub fn row_center_y(index: usize, in_window_menu: bool) -> f32 {
-        let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
-        menu_bar + SIDEBAR_HEADER_HEIGHT + ROW_HEIGHT * (index as f32 + 0.5)
-    }
-
-    pub const MENU_BAR_CENTER_Y: f32 = MENU_BAR_HEIGHT / 2.;
-}
-
-pub(crate) struct Theme {
-    pub background: Hsla,
-    pub sidebar: Hsla,
-    pub border: Hsla,
-    pub text: Hsla,
-    pub text_muted: Hsla,
-    pub hover: Hsla,
-    pub selected: Hsla,
-    pub accent: Hsla,
-    pub selection: Hsla,
-}
-
-pub(crate) fn theme() -> Theme {
-    Theme {
-        background: rgb(0x1e1e1e).into(),
-        sidebar: rgb(0x252526).into(),
-        border: rgb(0x3c3c3c).into(),
-        text: rgb(0xcccccc).into(),
-        text_muted: rgb(0x858585).into(),
-        hover: rgb(0x2a2d2e).into(),
-        selected: rgb(0x37373d).into(),
-        accent: rgb(0x0e639c).into(),
-        selection: rgb(0x264f78).into(),
-    }
-}
 
 /// The system pickers the workspace can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -102,20 +45,15 @@ pub struct Workspace {
     pub(crate) tree: FileTree,
     /// Bumped every time the folders are replaced, so directory listings that
     /// were still being read for the previous ones are thrown away.
-    generation: u64,
+    pub(crate) generation: u64,
     /// The selected row of the tree: its root folder and path.
     pub(crate) selected: Option<(RootId, PathBuf)>,
     /// The workspace file the folders were opened from or last saved to.
-    workspace_file: Option<PathBuf>,
-    /// The file shown to the right of the tree.
-    pub(crate) file: Option<OpenFile>,
-    /// A selection is being dragged out with the mouse.
-    pub(crate) selecting: bool,
-    /// Bumped every time a file is opened, so that when files are clicked
-    /// faster than they load, only the last one clicked is shown.
-    file_request: usize,
+    pub(crate) workspace_file: Option<PathBuf>,
+    /// Shows the open file, to the right of the tree.
+    pub(crate) editor: Entity<Editor>,
     /// Draw the menus inside the window (the OS has no global menu bar).
-    in_window_menu: bool,
+    pub(crate) in_window_menu: bool,
     /// The menu that is open, if any.
     pub(crate) popup: Option<Popup>,
     /// The name being typed for a new or renamed file, if any.
@@ -126,19 +64,21 @@ pub struct Workspace {
     /// Trash.
     pub(crate) trash: fn(&Path) -> io::Result<()>,
     /// The system pickers that have been shown, oldest first.
-    pickers_shown: Vec<Picker>,
+    pub(crate) pickers_shown: Vec<Picker>,
 }
 
 impl Workspace {
     pub fn new(cx: &mut Context<Self>) -> Self {
+        let editor = cx.new(Editor::new);
+        // The tree marks files with unsaved changes, so it is drawn again
+        // whenever the editor changes.
+        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
         Self {
             tree: FileTree::new(),
             generation: 0,
             selected: None,
             workspace_file: None,
-            file: None,
-            selecting: false,
-            file_request: 0,
+            editor,
             // ORION_MENU_BAR=1 forces the in-window menu on macOS, to work on
             // it without a Windows machine.
             in_window_menu: !cfg!(target_os = "macos")
@@ -186,9 +126,9 @@ impl Workspace {
         self.trash = trash;
     }
 
-    /// The file shown to the right of the tree, if any.
-    pub fn file(&self) -> Option<&OpenFile> {
-        self.file.as_ref()
+    /// The editor, which shows the open file to the right of the tree.
+    pub fn editor(&self) -> &Entity<Editor> {
+        &self.editor
     }
 
     /// The system pickers that have been shown, oldest first.
@@ -317,7 +257,7 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.close_folders();
+        self.close_folders(cx);
         self.add_folders(folders, window, cx);
     }
 
@@ -347,7 +287,7 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let folders = workspace_file::load(&file)?;
-        self.close_folders();
+        self.close_folders(cx);
         self.workspace_file = Some(file);
         self.add_folders(folders, window, cx);
         Ok(())
@@ -410,31 +350,18 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let answer = window.prompt(PromptLevel::Critical, message, Some(detail), &["OK"], cx);
-        // Nothing depends on the answer, but the alert is kept waited on
-        // until it is closed.
-        cx.spawn(async move |_, _| {
-            answer.await.ok();
-        })
-        .detach();
+        alert(message, detail, window, cx);
     }
 
     /// Closes every folder, the workspace and the open file.
-    fn close_folders(&mut self) {
+    pub(crate) fn close_folders(&mut self, cx: &mut Context<Self>) {
         self.generation += 1;
         self.tree = FileTree::new();
         self.selected = None;
         self.workspace_file = None;
         self.name_input = None;
-        self.close_file();
-    }
-
-    /// Stops showing the open file.
-    pub(crate) fn close_file(&mut self) {
-        self.file = None;
-        // Drops the file if it is still being read.
-        self.file_request += 1;
-        self.selecting = false;
+        // A file with unsaved changes is kept by the editor.
+        self.editor.update(cx, |editor, cx| editor.close(cx));
     }
 
     /// The window title: the workspace, or else the folders that are open.
@@ -481,232 +408,66 @@ impl Workspace {
         .detach();
     }
 
-    fn click_row(&mut self, index: usize, cx: &mut Context<Self>) {
-        let Some(row) = self.tree.rows().get(index) else {
-            return;
-        };
-        let path = row.path.clone();
-        self.selected = Some((row.root, path.clone()));
-        if !row.is_dir {
-            self.open_file(path, cx);
-        } else if let Some(read) = self.tree.toggle(index) {
-            self.load(read, cx);
-        }
-        cx.notify();
+    /// Shows the file at `path` next to the tree.
+    pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.editor.update(cx, |editor, cx| editor.open(path, cx));
     }
 
-    /// Reads `path` on a background thread and shows it next to the tree.
-    pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.file_request += 1;
-        let request = self.file_request;
-        self.file = Some(OpenFile::new(path.clone()));
-        self.selecting = false;
-        cx.notify();
+    // ---- Quitting ----
 
-        cx.spawn(async move |this, cx| {
-            let loaded = cx
-                .background_spawn(async move { document::load(&path) })
-                .await;
-            this.update(cx, |this, cx| {
-                if this.file_request != request {
-                    return;
-                }
-                let Some(file) = &mut this.file else { return };
-                file.content = match loaded {
-                    Ok(Loaded::Text(document)) => Content::Text(Arc::new(document)),
-                    Ok(Loaded::Binary) => Content::Binary,
-                    Ok(Loaded::TooLarge(size)) => Content::TooLarge(size),
-                    Err(error) => Content::Failed(error.to_string()),
-                };
-                cx.notify();
-            })
-            .ok();
+    /// Whether the window may close now. With unsaved changes it may not:
+    /// the user is asked what to do with them, and the app quits afterwards
+    /// unless they cancel.
+    pub fn may_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let unsaved = self.editor.read(cx).unsaved_paths();
+        if unsaved.is_empty() {
+            return true;
+        }
+        let names: Vec<String> = unsaved.iter().map(|path| display_name(path)).collect();
+        let message = match names.as_slice() {
+            [name] => format!("Do you want to save the changes you made to “{name}”?"),
+            names => format!(
+                "Do you want to save the changes you made to these {} files?",
+                names.len()
+            ),
+        };
+        let detail = format!(
+            "{}\n\nYour changes will be lost if you don't save them.",
+            names.join("\n")
+        );
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(&detail),
+            &["Save All", "Don't Save", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| match answer.await {
+            Ok(0) => {
+                this.update_in(cx, |this, window, cx| this.save_all_and_quit(window, cx))
+                    .ok();
+            }
+            Ok(1) => {
+                cx.update(|_, cx| cx.quit()).ok();
+            }
+            _ => {}
         })
         .detach();
+        false
     }
 
-    fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
-        let theme = theme();
-        let sidebar = div()
-            .w(px(SIDEBAR_WIDTH))
-            .flex_none()
-            .h_full()
-            .flex()
-            .flex_col()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.border)
-            // A right-click that no row has taken: the empty part.
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(|this, event: &MouseDownEvent, _, cx| {
-                    this.open_context_menu(None, event.position, cx)
-                }),
-            );
-
-        if self.tree.roots().is_empty() {
-            return sidebar.child(
-                div()
-                    .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_color(theme.text_muted)
-                            .child("No folder opened."),
-                    )
-                    .child(
-                        div()
-                            .id("open-folder")
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(theme.accent)
-                            .text_color(gpui::white())
-                            .flex()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|style| style.opacity(0.9))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(OpenFolder), cx)
-                            })
-                            .child("Open Folder"),
-                    ),
-            );
+    /// Saves every file with unsaved changes and quits. If one can't be
+    /// saved, says so and stays open.
+    pub fn save_all_and_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        match self.editor.update(cx, |editor, cx| editor.save_all(cx)) {
+            Ok(()) => cx.quit(),
+            Err((path, error)) => self.explain(
+                &format!("“{}” could not be saved.", display_name(&path)),
+                &error.to_string(),
+                window,
+                cx,
+            ),
         }
-
-        let title = match &self.workspace_file {
-            Some(file) => workspace_name(file).to_uppercase(),
-            None => "FOLDERS".to_string(),
-        };
-        sidebar
-            .child(
-                div()
-                    .h(px(SIDEBAR_HEADER_HEIGHT))
-                    .flex_none()
-                    .px_3()
-                    .flex()
-                    .items_center()
-                    .text_size(px(11.))
-                    .text_color(theme.text_muted)
-                    .child(div().truncate().child(title)),
-            )
-            .children(
-                self.name_input
-                    .as_ref()
-                    .map(|input| self.render_name_input(input, cx)),
-            )
-            .child(
-                // Only the rows that are scrolled into view are built.
-                uniform_list(
-                    "file-tree",
-                    self.tree.rows().len(),
-                    cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
-                        let rows = this.tree.rows();
-                        let range = range.start.min(rows.len())..range.end.min(rows.len());
-                        range
-                            .map(|index| {
-                                let row = &rows[index];
-                                let selected =
-                                    this.selected.as_ref().is_some_and(|(root, path)| {
-                                        *root == row.root && *path == row.path
-                                    });
-                                render_row(index, row, selected)
-                                    .on_click(cx.listener(
-                                        move |this, _: &ClickEvent, _window, cx| {
-                                            this.click_row(index, cx)
-                                        },
-                                    ))
-                                    .on_mouse_down(
-                                        MouseButton::Right,
-                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                            this.open_context_menu(Some(index), event.position, cx);
-                                            // Not also the sidebar's menu.
-                                            cx.stop_propagation();
-                                        }),
-                                    )
-                            })
-                            .collect()
-                    }),
-                )
-                .flex_1(),
-            )
-    }
-
-    fn render_menu_bar(&self, cx: &mut Context<Self>) -> Div {
-        let theme = theme();
-        let menus = cx.get_menus().unwrap_or_default();
-        div()
-            .h(px(MENU_BAR_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
-            .px_1()
-            .bg(theme.sidebar)
-            .border_b_1()
-            .border_color(theme.border)
-            .children(menus.into_iter().enumerate().map(|(index, menu)| {
-                let open = self.open_menu() == Some(index);
-                div()
-                    .relative()
-                    .child(
-                        div()
-                            .id(("menu", index))
-                            .px_2()
-                            .py_0p5()
-                            .rounded_sm()
-                            .hover(|style| style.bg(theme.hover))
-                            .when(open, |title| title.bg(theme.selected))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.popup = Some(Popup::Menu(index));
-                                cx.notify();
-                            }))
-                            .child(menu.name.clone()),
-                    )
-                    .when(open, |wrapper| {
-                        wrapper.child(deferred(self.render_menu_items(&menu, cx)).with_priority(1))
-                    })
-            }))
-    }
-
-    fn render_menu_items(&self, menu: &OwnedMenu, cx: &mut Context<Self>) -> Div {
-        let theme = theme();
-        div()
-            .absolute()
-            .top(px(MENU_BAR_HEIGHT - 4.))
-            .left_0()
-            .min_w(px(200.))
-            .py_1()
-            .flex()
-            .flex_col()
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_sm()
-            .shadow_md()
-            .occlude()
-            .children(menu.items.iter().enumerate().map(|(index, item)| {
-                match item {
-                    OwnedMenuItem::Action { name, action, .. } => {
-                        let action = action.boxed_clone();
-                        div()
-                            .id(("menu-item", index))
-                            .px_3()
-                            .py_1()
-                            .hover(|style| style.bg(theme.accent).text_color(gpui::white()))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.popup = None;
-                                cx.notify();
-                                window.dispatch_action(action.boxed_clone(), cx);
-                            }))
-                            .child(SharedString::from(name.clone()))
-                            .into_any_element()
-                    }
-                    // Submenus are not needed yet; draw anything else as a divider.
-                    _ => div().my_1().h(px(1.)).bg(theme.border).into_any_element(),
-                }
-            }))
     }
 }
 
@@ -730,7 +491,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .child(self.render_sidebar(cx))
-                    .child(file_view::render(self.file.as_ref(), cx)),
+                    .child(self.editor.clone()),
             )
             .when(self.popup.is_some(), |root| {
                 // Covers the window under the open menu, so a click anywhere
@@ -757,51 +518,4 @@ impl Render for Workspace {
                     .map(|menu| self.render_context_menu(menu, cx)),
             )
     }
-}
-
-fn render_row(index: usize, row: &Row, selected: bool) -> Stateful<Div> {
-    let theme = theme();
-    let chevron = match (row.is_dir, row.expanded) {
-        (true, true) => "▾",
-        (true, false) => "▸",
-        (false, _) => "",
-    };
-    div()
-        .id(index)
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .pl(px(8. + INDENT * row.depth as f32))
-        .pr_2()
-        .flex()
-        .items_center()
-        .gap_1()
-        .when(selected, |this| this.bg(theme.selected))
-        .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
-        .when(row.unreadable, |this| this.text_color(theme.text_muted))
-        // Root folders stand out from what is inside them.
-        .when(row.depth == 0, |this| this.font_weight(FontWeight::BOLD))
-        .child(
-            div()
-                .w(px(12.))
-                .flex_none()
-                .text_color(theme.text_muted)
-                .child(chevron),
-        )
-        .child(div().truncate().child(SharedString::from(row.name.clone())))
-}
-
-/// The name of a workspace file without its extension.
-fn workspace_name(file: &Path) -> String {
-    file.file_stem()
-        .unwrap_or(file.as_os_str())
-        .to_string_lossy()
-        .into_owned()
-}
-
-/// The last component of a path, or the whole path for a drive or `/`.
-pub(crate) fn display_name(path: &Path) -> String {
-    path.file_name()
-        .unwrap_or(path.as_os_str())
-        .to_string_lossy()
-        .into_owned()
 }

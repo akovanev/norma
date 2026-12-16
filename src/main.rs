@@ -3,7 +3,7 @@
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use orion::workspace::Workspace;
+use orion::ui::workspace::Workspace;
 
 fn main() {
     // `orion <folder>...` opens those folders straight away, and
@@ -27,11 +27,17 @@ fn main() {
             ..Default::default()
         };
         cx.open_window(options, |window, cx| {
-            cx.new(|cx| {
+            let workspace = cx.new(|cx| {
                 let mut workspace = Workspace::new(cx);
                 workspace.open_paths(paths, window, cx);
                 workspace
-            })
+            });
+            // The close button asks about unsaved changes first.
+            let closing = workspace.clone();
+            window.on_window_should_close(cx, move |window, cx| {
+                closing.update(cx, |workspace, cx| workspace.may_close(window, cx))
+            });
+            workspace
         })
         .detach_and_log_err(cx);
 

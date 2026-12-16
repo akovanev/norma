@@ -1,0 +1,133 @@
+//! Application menus and keyboard shortcuts.
+
+use gpui::{KeyBinding, Menu, MenuItem, NoAction, OsAction};
+
+use super::actions::*;
+
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let mac = cfg!(target_os = "macos");
+    // The main modifier is Cmd on macOS and Ctrl elsewhere.
+    let main = |mac_keys: &'static str, other_keys: &'static str| {
+        if mac { mac_keys } else { other_keys }
+    };
+    let save = main("cmd-s", "ctrl-s");
+    let undo = main("cmd-z", "ctrl-z");
+    let redo = main("cmd-shift-z", "ctrl-y");
+    let cut = main("cmd-x", "ctrl-x");
+    let copy = main("cmd-c", "ctrl-c");
+    let paste = main("cmd-v", "ctrl-v");
+    let select_all = main("cmd-a", "ctrl-a");
+
+    let mut bindings = vec![
+        KeyBinding::new(main("cmd-o", "ctrl-o"), OpenFolder, None),
+        KeyBinding::new(save, Save, None),
+        KeyBinding::new(undo, Undo, None),
+        KeyBinding::new(redo, Redo, None),
+        KeyBinding::new(cut, Cut, None),
+        KeyBinding::new(copy, Copy, None),
+        KeyBinding::new(paste, Paste, None),
+        KeyBinding::new(select_all, SelectAll, None),
+    ];
+    if mac {
+        bindings.push(KeyBinding::new("cmd-q", Quit, None));
+    } else {
+        bindings.push(KeyBinding::new("ctrl-shift-z", Redo, None));
+    }
+
+    // While a name is being typed in the sidebar, the shortcuts that act on
+    // the text of the file do nothing instead.
+    let typing_a_name = Some("NameInput");
+    for keys in [undo, redo, cut, copy, paste, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, typing_a_name));
+    }
+
+    // Keys that mean something only while the text has the focus.
+    let editor = Some("Editor");
+    bindings.extend([
+        KeyBinding::new("backspace", Backspace, editor),
+        KeyBinding::new("shift-backspace", Backspace, editor),
+        KeyBinding::new("delete", Delete, editor),
+        KeyBinding::new("enter", Newline, editor),
+        KeyBinding::new("shift-enter", Newline, editor),
+        KeyBinding::new("tab", Indent, editor),
+        KeyBinding::new("left", MoveLeft, editor),
+        KeyBinding::new("right", MoveRight, editor),
+        KeyBinding::new("up", MoveUp, editor),
+        KeyBinding::new("down", MoveDown, editor),
+        KeyBinding::new("pageup", PageUp, editor),
+        KeyBinding::new("pagedown", PageDown, editor),
+        KeyBinding::new("shift-left", SelectLeft, editor),
+        KeyBinding::new("shift-right", SelectRight, editor),
+        KeyBinding::new("shift-up", SelectUp, editor),
+        KeyBinding::new("shift-down", SelectDown, editor),
+        KeyBinding::new("shift-pageup", SelectPageUp, editor),
+        KeyBinding::new("shift-pagedown", SelectPageDown, editor),
+        KeyBinding::new("home", MoveToLineStart, editor),
+        KeyBinding::new("end", MoveToLineEnd, editor),
+        KeyBinding::new("shift-home", SelectToLineStart, editor),
+        KeyBinding::new("shift-end", SelectToLineEnd, editor),
+    ]);
+    if mac {
+        bindings.extend([
+            KeyBinding::new("alt-left", MoveWordLeft, editor),
+            KeyBinding::new("alt-right", MoveWordRight, editor),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, editor),
+            KeyBinding::new("alt-shift-right", SelectWordRight, editor),
+            KeyBinding::new("cmd-left", MoveToLineStart, editor),
+            KeyBinding::new("cmd-right", MoveToLineEnd, editor),
+            KeyBinding::new("cmd-shift-left", SelectToLineStart, editor),
+            KeyBinding::new("cmd-shift-right", SelectToLineEnd, editor),
+            KeyBinding::new("cmd-up", MoveToStart, editor),
+            KeyBinding::new("cmd-down", MoveToEnd, editor),
+            KeyBinding::new("cmd-shift-up", SelectToStart, editor),
+            KeyBinding::new("cmd-shift-down", SelectToEnd, editor),
+        ]);
+    } else {
+        bindings.extend([
+            KeyBinding::new("ctrl-left", MoveWordLeft, editor),
+            KeyBinding::new("ctrl-right", MoveWordRight, editor),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, editor),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, editor),
+            KeyBinding::new("ctrl-home", MoveToStart, editor),
+            KeyBinding::new("ctrl-end", MoveToEnd, editor),
+            KeyBinding::new("ctrl-shift-home", SelectToStart, editor),
+            KeyBinding::new("ctrl-shift-end", SelectToEnd, editor),
+        ]);
+    }
+    bindings
+}
+
+/// The application menus. macOS shows them in the system menu bar; elsewhere
+/// the workspace draws them at the top of the window.
+pub fn menus() -> Vec<Menu> {
+    let mut file = vec![
+        MenuItem::action("Open Folder…", OpenFolder),
+        MenuItem::action("Add Folder to Workspace…", AddFolder),
+        MenuItem::separator(),
+        MenuItem::action("Save", Save),
+        MenuItem::separator(),
+        MenuItem::action("Open Workspace…", OpenWorkspace),
+        MenuItem::action("Save Workspace", SaveWorkspace),
+        MenuItem::action("Save Workspace As…", SaveWorkspaceAs),
+    ];
+    let edit = Menu::new("Edit").items([
+        MenuItem::os_action("Undo", Undo, OsAction::Undo),
+        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action("Cut", Cut, OsAction::Cut),
+        MenuItem::os_action("Copy", Copy, OsAction::Copy),
+        MenuItem::os_action("Paste", Paste, OsAction::Paste),
+        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+    ]);
+    if cfg!(target_os = "macos") {
+        vec![
+            // On macOS the first menu is the application menu.
+            Menu::new("Orion").items([MenuItem::action("Quit Orion", Quit)]),
+            Menu::new("File").items(file),
+            edit,
+        ]
+    } else {
+        file.extend([MenuItem::separator(), MenuItem::action("Exit", Quit)]);
+        vec![Menu::new("File").items(file), edit]
+    }
+}

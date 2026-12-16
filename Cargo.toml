@@ -34,4 +34,5 @@ gpui_platform = { version = "0.3", features = ["test-support"] }
 # which the default test harness does not provide.
 [[test]]
 name = "ui"
+path = "tests/ui/main.rs"
 harness = false

@@ -1,0 +1,310 @@
+//! Changing the text of a file and saving it.
+
+use std::fs;
+
+use gpui::EntityInputHandler;
+
+use crate::harness::{CHAR, TEXT_LEFT, Ui, line_y, shortcut};
+
+/// The shortcut that moves the caret a word to the right.
+fn word_right() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "alt-right"
+    } else {
+        "ctrl-right"
+    }
+}
+
+/// A window with the project open and the caret at the very start of
+/// `README.md`, which reads "# Orion", "", "\tindented with a tab",
+/// "last line".
+fn editing_readme(name: &'static str) -> (Ui, std::path::PathBuf) {
+    let mut ui = Ui::new(name);
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    (ui, root)
+}
+
+pub fn typing() {
+    let (mut ui, root) = editing_readme("typing");
+    let readme = root.join("README.md");
+    assert!(!ui.is_dirty(&readme));
+
+    // Typing goes in at the caret, which moves along.
+    ui.type_text("Hi ");
+    assert_eq!(ui.lines()[0], "Hi # Orion");
+    assert_eq!(ui.caret(), (0, 3));
+    // The file now has unsaved changes, marked in the header and the tree.
+    assert!(ui.is_dirty(&readme));
+    ui.screenshot("typed");
+
+    // Enter splits the line; Backspace at the start of a line joins it back.
+    ui.key("enter");
+    assert_eq!(ui.lines()[..2], ["Hi ", "# Orion"]);
+    assert_eq!(ui.caret(), (1, 0));
+    ui.key("backspace");
+    assert_eq!(ui.lines()[0], "Hi # Orion");
+    assert_eq!(ui.caret(), (0, 3));
+
+    // Delete removes what is after the caret, Backspace what is before.
+    ui.key("delete");
+    ui.key("backspace");
+    assert_eq!(ui.lines()[0], "Hi Orion");
+
+    // The arrow keys move by a character, and across lines at the ends.
+    ui.key("left");
+    ui.key("left");
+    assert_eq!(ui.caret(), (0, 0));
+    ui.key("left");
+    assert_eq!(ui.caret(), (0, 0));
+    ui.key("end");
+    assert_eq!(ui.caret(), (0, 8));
+    ui.key("right");
+    assert_eq!(ui.caret(), (1, 0));
+    ui.key("home");
+    ui.key(word_right());
+    assert_eq!(ui.caret(), (2, 0), "over the line break");
+
+    // Up and down keep to the column they started in, through the empty
+    // line; the tab on line 3 is four columns wide.
+    ui.click(TEXT_LEFT + 6. * CHAR, line_y(0));
+    assert_eq!(ui.caret(), (0, 6));
+    ui.key("down");
+    assert_eq!(ui.caret(), (1, 0));
+    ui.key("down");
+    assert_eq!(ui.caret(), (2, 3));
+    ui.key("up");
+    ui.key("up");
+    assert_eq!(ui.caret(), (0, 6));
+
+    // Shift with the arrows selects, and typing replaces the selection.
+    ui.key("home");
+    ui.key("shift-right");
+    ui.key("shift-right");
+    assert_eq!(ui.copy().as_deref(), Some("Hi"));
+    ui.type_text("Hello");
+    assert_eq!(ui.lines()[0], "Hello Orion");
+    // With text selected, the left arrow goes to the start of it.
+    ui.key("shift-end");
+    ui.key("left");
+    assert_eq!(ui.caret(), (0, 5));
+
+    // Enter keeps the indent of the line it is typed on, and Tab indents
+    // the way the file does: with a tab here.
+    ui.click(880., line_y(2));
+    ui.key("enter");
+    ui.type_text("more");
+    assert_eq!(ui.lines()[2..4], ["\tindented with a tab", "\tmore"]);
+    ui.key("home");
+    ui.key("tab");
+    assert_eq!(ui.lines()[3], "\t\tmore");
+    ui.screenshot("edited");
+
+    // Moving the caret out of view scrolls to it: the end of a long file,
+    // then the end of its longest line.
+    ui.click_row("notes.txt");
+    ui.click(TEXT_LEFT + 16. + 1., line_y(0));
+    ui.key(if cfg!(target_os = "macos") {
+        "cmd-down"
+    } else {
+        "ctrl-end"
+    });
+    assert_eq!(ui.caret(), (300, 0));
+    ui.type_text("the end");
+    ui.screenshot("scrolled-to-the-end");
+    for _ in 0..2 {
+        ui.key("up");
+    }
+    ui.key("end");
+    ui.screenshot("scrolled-to-the-end-of-a-line");
+    ui.click_row("README.md");
+
+    // A click on the tree takes the keyboard away from the text.
+    ui.click_row("src");
+    ui.type_text("zzz");
+    assert_eq!(ui.lines()[3], "\t\tmore");
+}
+
+pub fn undo_and_clipboard() {
+    let (mut ui, root) = editing_readme("undo");
+    let readme = root.join("README.md");
+
+    // Typing is undone a word at a time, and can be done again.
+    ui.type_text("one two");
+    assert_eq!(ui.lines()[0], "one two# Orion");
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[0], "one# Orion");
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[0], "# Orion");
+    // Back to how it was on disk, the file has no unsaved changes.
+    assert!(!ui.is_dirty(&readme));
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[0], "# Orion");
+    ui.key(shortcut('Z'));
+    ui.key(shortcut('Z'));
+    assert_eq!(ui.lines()[0], "one two# Orion");
+    assert!(ui.is_dirty(&readme));
+
+    // Cut takes the selection out and Paste puts it in at the caret.
+    ui.key("home");
+    for _ in 0..4 {
+        ui.key("shift-right");
+    }
+    ui.key(shortcut('x'));
+    assert_eq!(ui.lines()[0], "two# Orion");
+    assert_eq!(ui.clipboard().as_deref(), Some("one "));
+    ui.key("end");
+    ui.key(shortcut('v'));
+    assert_eq!(ui.lines()[0], "two# Orionone ");
+
+    // Pasting several lines makes several lines, and is one undo step.
+    ui.cx
+        .update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\r\nb\nc".into())));
+    ui.key(shortcut('v'));
+    assert_eq!(ui.lines()[..3], ["two# Orionone a", "b", "c"]);
+    assert_eq!(ui.caret(), (2, 1));
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[0], "two# Orionone ");
+}
+
+pub fn saving() {
+    let (mut ui, root) = editing_readme("saving");
+    let readme = root.join("README.md");
+
+    // Save writes the file and clears the unsaved mark.
+    ui.type_text("Saved ");
+    assert!(ui.is_dirty(&readme));
+    ui.key(shortcut('s'));
+    assert!(!ui.is_dirty(&readme));
+    assert_eq!(
+        fs::read_to_string(&readme).unwrap(),
+        "Saved # Orion\n\n\tindented with a tab\nlast line"
+    );
+    // Undoing after a save is a change again.
+    ui.key(shortcut('z'));
+    assert!(ui.is_dirty(&readme));
+    ui.key(shortcut('Z'));
+    assert!(!ui.is_dirty(&readme));
+
+    // A file with Windows line endings keeps them, and gets them on the
+    // lines that are added.
+    let unicode = root.join("unicode.txt");
+    ui.click_row("unicode.txt");
+    ui.click(880., line_y(0));
+    ui.key("enter");
+    ui.type_text("new");
+    ui.key(shortcut('s'));
+    assert_eq!(
+        fs::read_to_string(&unicode).unwrap(),
+        "héllo wörld\r\nnew\r\nsecond ✓ line\r\n"
+    );
+
+    // If something else changes the file on disk meanwhile, saving asks
+    // first: until the answer, the other change is left alone.
+    fs::write(
+        &unicode,
+        "changed by another program, and longer than before\n",
+    )
+    .unwrap();
+    ui.type_text("er");
+    ui.key(shortcut('s'));
+    assert!(
+        fs::read_to_string(&unicode)
+            .unwrap()
+            .starts_with("changed by")
+    );
+    assert!(ui.is_dirty(&unicode));
+    // Choosing to overwrite writes it.
+    ui.editor(|editor, window, cx| editor.write(window, cx));
+    assert_eq!(
+        fs::read_to_string(&unicode).unwrap(),
+        "héllo wörld\r\nnewer\r\nsecond ✓ line\r\n"
+    );
+    assert!(!ui.is_dirty(&unicode));
+}
+
+pub fn unsaved_changes() {
+    let (mut ui, root) = editing_readme("unsaved");
+    let readme = root.join("README.md");
+    let notes = root.join("notes.txt");
+    let may_close =
+        |ui: &mut Ui| ui.workspace(|workspace, window, cx| workspace.may_close(window, cx));
+
+    // With nothing changed, the window may close.
+    assert!(may_close(&mut ui));
+
+    // Looking at another file does not lose the changes in this one.
+    ui.type_text("Draft ");
+    ui.click_row("notes.txt");
+    assert!(ui.file().unwrap().starts_with("notes.txt: note 1"));
+    assert!(ui.is_dirty(&readme));
+    ui.screenshot("marked-in-the-tree");
+    ui.click(TEXT_LEFT + 16. + 1., line_y(0));
+    ui.type_text("x");
+
+    // Coming back, they are there, with the caret and the undo history.
+    ui.click_row("README.md");
+    assert_eq!(ui.lines()[0], "Draft # Orion");
+    assert_eq!(ui.caret(), (0, 6));
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[0], "Draft# Orion");
+    ui.key(shortcut('Z'));
+    assert_eq!(ui.lines()[0], "Draft # Orion");
+
+    // Opening another folder keeps them too.
+    let docs = ui.docs();
+    ui.open_folders(&[&docs]);
+    assert_eq!(ui.file(), None);
+    assert!(ui.is_dirty(&readme) && ui.is_dirty(&notes));
+
+    // With unsaved changes the window may not close until the user has
+    // been asked; nothing is written meanwhile.
+    assert!(!may_close(&mut ui));
+    assert!(fs::read_to_string(&readme).unwrap().starts_with("# Orion"));
+
+    // "Save All" writes every changed file, after which it may close.
+    ui.editor(|editor, _, cx| editor.save_all(cx)).unwrap();
+    assert!(
+        fs::read_to_string(&readme)
+            .unwrap()
+            .starts_with("Draft # Orion")
+    );
+    assert!(fs::read_to_string(&notes).unwrap().starts_with("xnote 1 "));
+    assert!(may_close(&mut ui));
+}
+
+pub fn composing_and_read_only() {
+    let (mut ui, root) = editing_readme("composing");
+
+    // A dead key or an input method puts in text that the next step
+    // replaces: "´" then "e" ends up as a single "é".
+    ui.editor(|editor, window, cx| {
+        editor.replace_and_mark_text_in_range(None, "´", Some(1..1), window, cx);
+        assert_eq!(editor.marked_text_range(window, cx), Some(0..1));
+        editor.replace_text_in_range(None, "é", window, cx);
+        assert_eq!(editor.marked_text_range(window, cx), None);
+    });
+    assert_eq!(ui.lines()[0], "é# Orion");
+    assert_eq!(ui.caret(), (0, 2));
+    // The system counts in UTF-16 units: replacing unit 1 to 2 is the "#".
+    ui.editor(|editor, window, cx| editor.replace_text_in_range(Some(1..2), "=", window, cx));
+    assert_eq!(ui.lines()[0], "é= Orion");
+
+    // A file that is not UTF-8 is shown but can't be changed or saved, as
+    // that would destroy what could not be read.
+    let latin1 = root.join("latin1.txt");
+    fs::write(&latin1, b"caf\xe9\n").unwrap();
+    ui.workspace(|workspace, _, cx| workspace.open_file(latin1.clone(), cx));
+    assert_eq!(ui.file().as_deref(), Some("latin1.txt: caf\u{fffd}|"));
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    ui.type_text("x");
+    ui.key("backspace");
+    ui.key("enter");
+    ui.key(shortcut('v'));
+    ui.key(shortcut('s'));
+    assert_eq!(ui.file().as_deref(), Some("latin1.txt: caf\u{fffd}|"));
+    assert_eq!(fs::read(&latin1).unwrap(), b"caf\xe9\n");
+    ui.screenshot("read-only");
+}

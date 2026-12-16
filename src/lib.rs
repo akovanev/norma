@@ -1,4 +1,6 @@
+pub mod document;
 pub mod file_tree;
+pub mod file_view;
 pub mod menus;
 pub mod workspace;
 

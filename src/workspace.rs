@@ -1,14 +1,21 @@
 //! The main window: menu bar (where the OS has none), folder tree on the
-//! left, and the area where the editor will go.
+//! left, and the clicked file on the right.
 
-use std::path::PathBuf;
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{
     ClickEvent, Context, Div, Hsla, MouseButton, OwnedMenu, OwnedMenuItem, PathPromptOptions,
     SharedString, Stateful, Window, actions, deferred, div, prelude::*, px, rgb, uniform_list,
 };
 
-use crate::file_tree::{self, FileTree, Row};
+use crate::{
+    document::{self, Loaded},
+    file_tree::{self, FileTree, Row},
+    file_view::{self, Content, OpenFile},
+};
 
 actions!(orion, [OpenFolder, Quit]);
 
@@ -31,18 +38,18 @@ pub mod layout {
     pub const MENU_BAR_CENTER_Y: f32 = MENU_BAR_HEIGHT / 2.;
 }
 
-struct Theme {
-    background: Hsla,
-    sidebar: Hsla,
-    border: Hsla,
-    text: Hsla,
-    text_muted: Hsla,
-    hover: Hsla,
-    selected: Hsla,
-    accent: Hsla,
+pub(crate) struct Theme {
+    pub background: Hsla,
+    pub sidebar: Hsla,
+    pub border: Hsla,
+    pub text: Hsla,
+    pub text_muted: Hsla,
+    pub hover: Hsla,
+    pub selected: Hsla,
+    pub accent: Hsla,
 }
 
-fn theme() -> Theme {
+pub(crate) fn theme() -> Theme {
     Theme {
         background: rgb(0x1e1e1e).into(),
         sidebar: rgb(0x252526).into(),
@@ -61,6 +68,11 @@ pub struct Workspace {
     /// still being read for the previous folder are thrown away.
     generation: u64,
     selected: Option<PathBuf>,
+    /// The file shown to the right of the tree.
+    file: Option<OpenFile>,
+    /// Bumped every time a file is opened, so that when files are clicked
+    /// faster than they load, only the last one clicked is shown.
+    file_request: usize,
     /// Draw the menus inside the window (the OS has no global menu bar).
     in_window_menu: bool,
     /// Index of the in-window menu that is dropped down.
@@ -75,6 +87,8 @@ impl Workspace {
             tree: None,
             generation: 0,
             selected: None,
+            file: None,
+            file_request: 0,
             // ORION_MENU_BAR=1 forces the in-window menu on macOS, to work on
             // it without a Windows machine.
             in_window_menu: !cfg!(target_os = "macos")
@@ -95,6 +109,11 @@ impl Workspace {
     /// Index of the in-window menu that is dropped down, if any.
     pub fn open_menu(&self) -> Option<usize> {
         self.open_menu
+    }
+
+    /// The file shown to the right of the tree, if any.
+    pub fn file(&self) -> Option<&OpenFile> {
+        self.file.as_ref()
     }
 
     /// How many times the folder picker has been shown.
@@ -133,6 +152,8 @@ impl Workspace {
         window.set_window_title(&format!("{} — Orion", display_name(&path)));
         self.generation += 1;
         self.selected = None;
+        self.file = None;
+        self.file_request += 1;
         self.tree = Some(FileTree::new(path.clone()));
         self.load(path, cx);
         cx.notify();
@@ -168,11 +189,46 @@ impl Workspace {
         let Some(row) = tree.rows().get(index) else {
             return;
         };
-        self.selected = Some(row.path.clone());
-        if let Some(dir) = tree.toggle(index) {
+        let path = row.path.clone();
+        self.selected = Some(path.clone());
+        if !row.is_dir {
+            self.open_file(path, cx);
+        } else if let Some(dir) = tree.toggle(index) {
             self.load(dir, cx);
         }
         cx.notify();
+    }
+
+    /// Reads `path` on a background thread and shows it next to the tree.
+    pub fn open_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.file_request += 1;
+        let request = self.file_request;
+        self.file = Some(OpenFile {
+            path: path.clone(),
+            content: Content::Loading,
+        });
+        cx.notify();
+
+        cx.spawn(async move |this, cx| {
+            let loaded = cx
+                .background_spawn(async move { document::load(&path) })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.file_request != request {
+                    return;
+                }
+                let Some(file) = &mut this.file else { return };
+                file.content = match loaded {
+                    Ok(Loaded::Text(document)) => Content::Text(Arc::new(document)),
+                    Ok(Loaded::Binary) => Content::Binary,
+                    Ok(Loaded::TooLarge(size)) => Content::TooLarge(size),
+                    Err(error) => Content::Failed(error.to_string()),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
@@ -359,8 +415,7 @@ impl Render for Workspace {
                     .min_h_0()
                     .flex()
                     .child(self.render_sidebar(cx))
-                    // The editor will live here.
-                    .child(div().flex_1().h_full()),
+                    .child(file_view::render(self.file.as_ref(), self.file_request)),
             )
             .when(self.open_menu.is_some(), |root| {
                 // Covers the window under the dropped-down menu, so a click
@@ -414,7 +469,7 @@ fn render_row(index: usize, row: &Row, selected: bool) -> Stateful<Div> {
 }
 
 /// The last component of a path, or the whole path for a drive or `/`.
-fn display_name(path: &std::path::Path) -> String {
+pub(crate) fn display_name(path: &Path) -> String {
     path.file_name()
         .unwrap_or(path.as_os_str())
         .to_string_lossy()

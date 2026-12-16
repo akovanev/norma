@@ -8,9 +8,12 @@ use std::{fs, path::PathBuf, sync::Arc};
 
 use gpui::{
     HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent, MouseUpEvent,
-    PlatformInput, WindowHandle, point, prelude::*, px, size,
+    PlatformInput, ScrollDelta, ScrollEvent, WindowHandle, point, prelude::*, px, size,
 };
-use orion::workspace::{Workspace, layout};
+use orion::{
+    file_view::Content,
+    workspace::{Workspace, layout},
+};
 
 struct Ui {
     cx: HeadlessAppContext,
@@ -87,17 +90,73 @@ impl Ui {
             .update(|cx| window.read(cx).unwrap().folder_prompts())
     }
 
+    fn scroll(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+        self.draw();
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_event(
+                    PlatformInput::Scroll(ScrollEvent {
+                        position: point(px(x), px(y)),
+                        delta: ScrollDelta::Pixels(point(px(delta_x), px(delta_y))),
+                        ..Default::default()
+                    }),
+                    cx,
+                );
+            })
+            .unwrap();
+        self.draw();
+    }
+
+    /// The open file as `name: line|line|…`, or `name: <state>` when it is
+    /// not text.
+    fn file(&mut self) -> Option<String> {
+        self.draw();
+        let window = self.window;
+        self.cx.update(|cx| {
+            let file = window.read(cx).unwrap().file()?;
+            let content = match &file.content {
+                Content::Loading => "loading".to_string(),
+                Content::Text(document) => (0..document.line_count())
+                    .map(|index| document.line(index))
+                    .collect::<Vec<_>>()
+                    .join("|"),
+                Content::Binary => "binary".to_string(),
+                Content::TooLarge(_) => "too large".to_string(),
+                Content::Failed(reason) => format!("failed: {reason}"),
+            };
+            let name = file.path.file_name().unwrap().to_string_lossy();
+            Some(format!("{name}: {content}"))
+        })
+    }
+
     fn open_menu(&mut self) -> Option<usize> {
         let window = self.window;
         self.cx.update(|cx| window.read(cx).unwrap().open_menu())
     }
 }
 
+const TOP_LEVEL: [&str; 5] = ["src", "logo.png", "notes.txt", "README.md", "tabs.go"];
+
 fn main() {
     let root = std::env::temp_dir().join(format!("orion-ui-test-{}", std::process::id()));
     fs::create_dir_all(root.join("src/ui")).unwrap();
     fs::write(root.join("src/main.rs"), "").unwrap();
-    fs::write(root.join("README.md"), "").unwrap();
+    fs::write(
+        root.join("README.md"),
+        "# Orion\n\n\tindented with a tab\nlast line",
+    )
+    .unwrap();
+    fs::write(root.join("logo.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
+    let notes: String = (1..=300)
+        .map(|n| format!("note {n} {}\n", "lorem ipsum ".repeat(n % 20)))
+        .collect();
+    fs::write(root.join("notes.txt"), notes).unwrap();
+    // The widest line when drawn is the tabbed one, though it has fewer bytes.
+    fs::write(
+        root.join("tabs.go"),
+        format!("{}\n{}end_of_tabs\n", "x".repeat(100), "\t".repeat(40)),
+    )
+    .unwrap();
 
     let mut cx = HeadlessAppContext::with_platform(
         gpui_platform::current_platform(true).text_system(),
@@ -157,15 +216,26 @@ fn main() {
         })
         .unwrap();
     ui.draw();
-    assert_eq!(ui.rows(), ["src", "README.md"]);
+    assert_eq!(ui.rows(), TOP_LEVEL);
 
     // Clicking a folder expands it; clicking again collapses it.
     let first_row = layout::row_center_y(0, true);
     ui.click(60., first_row);
-    assert_eq!(ui.rows(), ["src", "ui", "main.rs", "README.md"]);
+    assert_eq!(
+        ui.rows(),
+        [
+            "src",
+            "ui",
+            "main.rs",
+            "logo.png",
+            "notes.txt",
+            "README.md",
+            "tabs.go"
+        ]
+    );
     ui.screenshot("3-expanded");
     ui.click(60., first_row);
-    assert_eq!(ui.rows(), ["src", "README.md"]);
+    assert_eq!(ui.rows(), TOP_LEVEL);
 
     // Clicking a menu title drops the menu down; clicking away closes it
     // without the click reaching the tree underneath.
@@ -174,7 +244,39 @@ fn main() {
     ui.screenshot("4-menu-over-tree");
     ui.click(60., first_row);
     assert_eq!(ui.open_menu(), None);
-    assert_eq!(ui.rows(), ["src", "README.md"]);
+    assert_eq!(ui.rows(), TOP_LEVEL);
+
+    // Clicking a text file shows its lines.
+    assert_eq!(ui.file(), None);
+    ui.click(60., layout::row_center_y(3, true));
+    assert_eq!(
+        ui.file().as_deref(),
+        Some("README.md: # Orion||\tindented with a tab|last line")
+    );
+    ui.screenshot("5-text-file");
+
+    // A binary file is not shown, and says so.
+    ui.click(60., layout::row_center_y(1, true));
+    assert_eq!(ui.file().as_deref(), Some("logo.png: binary"));
+    ui.screenshot("6-binary-file");
+
+    // A long file scrolls down and sideways.
+    ui.click(60., layout::row_center_y(2, true));
+    assert!(ui.file().unwrap().starts_with("notes.txt: note 1 lorem"));
+    ui.screenshot("7-long-file");
+    ui.scroll(600., 300., 0., -2000.);
+    ui.screenshot("8-long-file-scrolled-down");
+    ui.scroll(600., 300., -300., 0.);
+    ui.screenshot("8b-long-file-scrolled-sideways");
+
+    // Opening a file again starts at the top left, not where it was scrolled.
+    ui.click(60., layout::row_center_y(2, true));
+    ui.screenshot("9-long-file-reopened");
+
+    // The sideways scroll reaches the end of the widest line.
+    ui.click(60., layout::row_center_y(4, true));
+    ui.scroll(600., 300., -5000., 0.);
+    ui.screenshot("10-tabbed-file-scrolled-right");
 
     fs::remove_dir_all(&root).unwrap();
     println!("ui test passed");

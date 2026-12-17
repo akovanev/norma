@@ -365,8 +365,9 @@ platform behaviour.
 
 ## Git
 
-Work is on the `folder-tree` branch. Commit and push only when the owner asks;
-leave the newest step uncommitted and say so.
+Work on the current branch (don't commit directly to `main` unless asked).
+Commit and push only when the owner asks; leave the newest step uncommitted
+and say so.
 
 ## Known gaps
 

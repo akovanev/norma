@@ -17,6 +17,7 @@ mod http;
 pub mod ollama;
 
 use std::{
+    collections::HashSet,
     path::{Path, PathBuf},
     sync::{
         Arc, Mutex, MutexGuard,
@@ -138,7 +139,12 @@ pub enum Event {
     },
     /// A tool waits for the user's leave, given or refused by the
     /// request's key ([`Session::answer`]).
-    Asked { request: String, tool: Tool },
+    Asked {
+        request: String,
+        tool: Tool,
+        /// What giving it comes to.
+        leave: Asks,
+    },
     /// A question that is asked no longer, and takes no answer.
     Withdrawn { request: String },
     /// The turn is over, with what went wrong if something did.
@@ -146,6 +152,42 @@ pub enum Event {
     /// The session is over: its program ended or could not be started.
     /// With why, where that is known.
     Ended { why: String },
+}
+
+/// What the leave a tool asks for comes to, if it is given.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Asks {
+    /// This use, and no other.
+    Once,
+    /// This use and every later one of the same tool in the folder
+    /// ([`Leave`]), but for what may hold secrets.
+    Folder,
+    /// This use, of what may hold secrets: better not given, and asked
+    /// again the next time whatever is answered.
+    Secret,
+}
+
+/// What the user let the models that are asked before they look at a
+/// folder do there from now on: which tools, in which folders. Shared by
+/// the conversations it is given to ([`Options::leave`]), and kept only
+/// as long as it is: nothing of it is written anywhere.
+#[derive(Debug, Clone, Default)]
+pub struct Leave(Arc<Mutex<HashSet<(PathBuf, String)>>>);
+
+impl Leave {
+    /// Whether `tool` may be used in `folder` without asking.
+    pub(crate) fn has(&self, folder: &Path, tool: &str) -> bool {
+        locked(&self.0).contains(&(folder.to_path_buf(), tool.to_string()))
+    }
+
+    pub(crate) fn give(&self, folder: &Path, tool: &str) {
+        locked(&self.0).insert((folder.to_path_buf(), tool.to_string()));
+    }
+
+    /// Everything is asked again.
+    pub fn forget(&self) {
+        locked(&self.0).clear();
+    }
 }
 
 /// What a session is started with.
@@ -167,6 +209,9 @@ pub struct Options {
     /// What was said before, in order, for a provider that keeps nothing
     /// of a conversation itself: whether the user said it, and what.
     pub history: Vec<(bool, String)>,
+    /// What the user let be done without asking, for a provider whose
+    /// tools are asked about here.
+    pub leave: Leave,
 }
 
 impl Options {
@@ -179,6 +224,7 @@ impl Options {
             program: None,
             host: None,
             history: Vec::new(),
+            leave: Leave::default(),
         }
     }
 }

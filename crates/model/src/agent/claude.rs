@@ -687,7 +687,11 @@ fn hear(
                 } => {
                     let tool = tool(&id, &name, &input);
                     locked(&shared.asks).insert(request.clone(), input);
-                    shared.inbox.push(Event::Asked { request, tool });
+                    shared.inbox.push(Event::Asked {
+                        request,
+                        tool,
+                        leave: super::Asks::Once,
+                    });
                 }
             }
         }
@@ -1151,7 +1155,7 @@ echo 'bye' >&2
         });
         assert!(matches!(&heard[0], Event::Started { model, conversation }
             if model == "stand-in-1" && conversation.as_deref() == Some("s-1")));
-        let Some(Event::Asked { request, tool }) = heard
+        let Some(Event::Asked { request, tool, .. }) = heard
             .iter()
             .find(|event| matches!(event, Event::Asked { .. }))
         else {

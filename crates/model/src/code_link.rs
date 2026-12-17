@@ -342,6 +342,50 @@ pub fn find_file(path: &str, roots: &[PathBuf]) -> Option<PathBuf> {
         .min_by_key(|found| found.components().count())
 }
 
+/// The folder `path` names, looked for as [`find_file`] looks for a file:
+/// from the root of the disk, from one of `roots` (or from the folder a
+/// root is in), or the folder of a listed file whose path ends with it,
+/// the shortest first. Blocking.
+pub fn find_folder(path: &str, roots: &[PathBuf]) -> Option<PathBuf> {
+    let written = Path::new(path);
+    if written.is_absolute() {
+        return written.is_dir().then(|| written.to_path_buf());
+    }
+    let written: PathBuf = written
+        .components()
+        .filter(|part| *part != Component::CurDir)
+        .collect();
+    if written.as_os_str().is_empty() {
+        return None;
+    }
+    for root in roots {
+        let joined = root.join(&written);
+        if joined.is_dir() {
+            return Some(joined);
+        }
+        if let (Some(name), Some(parent)) = (root.file_name(), root.parent())
+            && written.starts_with(name)
+            && parent.join(&written).is_dir()
+        {
+            return Some(parent.join(&written));
+        }
+    }
+    if written
+        .components()
+        .any(|part| part == Component::ParentDir)
+    {
+        return None;
+    }
+    let listed = file_list::list(roots);
+    listed
+        .iter()
+        .flat_map(|listed| listed.path.ancestors().skip(1))
+        .filter(|folder| folder.ends_with(&written))
+        .filter(|folder| roots.iter().any(|root| folder.starts_with(root)))
+        .min_by_key(|folder| folder.components().count())
+        .map(Path::to_path_buf)
+}
+
 /// Where line `line` and column `column` (both from 1, in characters)
 /// are in `text`; with no column, where the text of the line starts,
 /// after its indent. A line past the end is the last one, line 0 the
@@ -592,6 +636,17 @@ mod tests {
         // Not a folder, nor what is not there.
         assert_eq!(found("src/ui"), None);
         assert_eq!(found("src/ui/gone.rs"), None);
+        // A folder is found the same ways, and is not a file.
+        let folder = |path: &str| find_folder(path, &roots);
+        assert_eq!(folder("src/ui"), Some(one.join("src/ui")));
+        assert_eq!(folder("src/ui/"), Some(one.join("src/ui")));
+        assert_eq!(folder("two/lib"), Some(two.join("lib")));
+        assert_eq!(folder("two"), Some(two.clone()));
+        assert_eq!(folder("ui"), Some(one.join("src/ui")));
+        assert_eq!(folder(one.to_str().unwrap()), Some(one.clone()));
+        assert_eq!(folder("src/ui/view.rs"), None);
+        assert_eq!(folder("src/gone"), None);
+        assert_eq!(folder("./"), None);
         fs::remove_dir_all(&base).ok();
     }
 

@@ -293,6 +293,27 @@ impl FileTree {
         Some((root, to_read))
     }
 
+    /// As [`reveal`](Self::reveal) for the folder at `path`, which is
+    /// opened too. A root folder is one as well.
+    pub fn reveal_folder(&mut self, path: &Path) -> Option<(RootId, Vec<ToRead>)> {
+        let (root, mut to_read) = match self.roots.iter().position(|root| root == path) {
+            Some(index) => (self.root_ids[index], Vec::new()),
+            None => self.reveal(path)?,
+        };
+        let row = self
+            .rows
+            .iter()
+            .position(|row| row.root == root && row.path == path);
+        match row {
+            Some(index) if !self.rows[index].expanded => to_read.extend(self.toggle(index)),
+            Some(_) => {}
+            None => {
+                self.expanded.insert((root, path.to_path_buf()));
+            }
+        }
+        Some((root, to_read))
+    }
+
     /// Expands or collapses the folder at `index`. Returns the directory to
     /// read when the folder was expanded.
     pub fn toggle(&mut self, index: usize) -> Option<ToRead> {

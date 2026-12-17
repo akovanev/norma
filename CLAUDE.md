@@ -124,7 +124,8 @@ both (`default-members`).
     assistant is: a path (with `:line`, `:line:column` or `#Lline`) or a
     name (`name()`, `Type::name`), told from the text alone (`of_code`
     for code, `of_address` for a link's address); and, blocking, the
-    file it means in the open folders (`find_file`), where in its text a
+    file or the folder it means in the open folders (`find_file`,
+    `find_folder`), where in its text a
     line and column are (`position_in`) and where a name is declared
     (`find_name`, through `symbols::declarations`).
   - `markdown.rs` — Markdown as an answer is written in it, read into
@@ -497,8 +498,22 @@ both (`default-members`).
   is refused with an error, or Claude Code waits on it for ever. Allow
   hands back the input as it was asked (`updatedInput`).
 - **A model of Ollama's looks at the open folder only through
-  `agent/files.rs`, and each use is asked first**, even though it
-  changes nothing: what is in the folder is sent to a model. The path
+  `agent/files.rs`, and each of its tools is asked about first, once
+  for the folder**, even though it changes nothing: what is in the
+  folder is sent to a model. Allow lets that tool (List, Read or
+  Search) be used in that folder by every conversation without asking
+  again (`agent::Leave`, the panel's, given to each session in its
+  `Options`), until something else is opened (`leave` forgets it) or
+  the app is quit; it is written nowhere. A Deny is for the one use.
+  **What may hold secrets is asked about each time, whatever was
+  answered before** (`Asks::Secret`): told by name alone
+  (`files::is_secret`: `.env` and its kin, keys, `.ssh`, names with
+  "secret" or "credential" in them), of the path as it was asked for
+  and as it is with its links followed. Its card warns against
+  allowing, and Deny is the button that stands out; the warning is on a
+  line of its own, so the buttons stay where they are clicked. A search
+  of a folder passes such files over and says how many, or one leave
+  to search would send them all. The path
   is followed through its links before it is asked (`files::prepare`),
   so what is shown, in full, is what is read; one that ends outside the
   folder is refused without asking. Every call the model makes is
@@ -842,13 +857,24 @@ platform behaviour.
   (the first one, of several); Ollama is a chat that is told the path of
   the folder (a system message, kept up to date when the first folder
   changes) and, if the model uses tools, can list, read and search it,
-  asked each time (no "always allow"); it changes nothing and runs
-  nothing. A search is of the text as it is (no regular expression), a
+  each of the three asked about once for the folder and then not again
+  until something else is opened or the app is quit (there is no way
+  to take a leave back before that, no "allow once" for what is not a
+  secret, and a question already waiting in another conversation is
+  not answered by allowing the same in this one); it changes nothing
+  and runs nothing. What may hold secrets is asked about every time,
+  but is told by its name alone: a key pasted into a file called
+  anything else is read like any other, and a source file with
+  "secret" in its name is asked about each time and passed over by a
+  search of its folder. A search is of the text as it is (no regular expression), a
   file is read to its first 100,000 bytes, and one over 2 MB or not
   UTF-8 not at all. A chat opened again from the list is sent what was
   said, not what the tools answered, so the model has forgotten what it
-  read. After 25 rounds of tools with no answer the turn ends with an
-  error. Ollama is not started by the app: its server has
+  read. After 99 rounds of tools in one turn the model is asked once
+  more with no tools and told to answer from what it found (it is not
+  asked whether to go on). How much of what it read still fits in what
+  the model is given at once is Ollama's own setting, not looked at
+  here. Ollama is not started by the app: its server has
   to be running. No other provider yet (see the next steps). Nothing of
   a conversation's provider outlives it: closing its tab, opening
   another folder or quitting ends it, without asking, even while it
@@ -878,7 +904,7 @@ platform behaviour.
   the system's (a real screenshot, a TIFF from Preview, a bitmap on
   Windows). No slash
   commands, no `@` files, no plan mode or questions from the model (those
-  tools are turned off), no "always allow". Once a tool has been
+  tools are turned off), no "always allow" for Claude Code. Once a tool has been
   answered, what its card shows is cut at 60 lines, with the rest
   counted. What the model thinks is not shown, only "Working…", which
   does not move. A wide block of code moves sideways only by a sideways
@@ -895,8 +921,10 @@ platform behaviour.
 the file from any of the open folders (or by the end of its path), at
 its line and column if they are written, or where the name is declared,
 as Go to Definition goes (no language server; `Type::name` prefers the
-files where `Type` is declared). What is not found is said in the
-palette. Several files that end as written: the shortest path is taken,
+files where `Type` is declared). A path that is a folder is selected and
+opened in the tree, the sidebar shown for it (`code_link::find_folder`,
+`Sidebar::reveal_folder`); found by the end of its path only if a listed
+file is in it. What is not found is said in the palette. Several files that end as written: the shortest path is taken,
 without asking. Whether code is a link is guessed from its text: any
 `CamelCase`, `snake_case` or `name()` is drawn as one, though it may be
 declared nowhere, and a plain word (`render`) is not, though it may be.

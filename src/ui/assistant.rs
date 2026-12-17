@@ -55,7 +55,7 @@ use crate::{
         SelectWordLeft, SelectWordRight, SendMessage, StopAgent, Undo,
     },
     model::{
-        agent::{self, Event, Model, Options, Provider, Session, Tool},
+        agent::{self, Asks, Event, Leave, Model, Options, Provider, Session, Tool},
         chats,
         code_link::{self, Target},
         session,
@@ -150,6 +150,8 @@ struct ToolCard {
     detail: SharedString,
     /// All it was given, while it asks: what is allowed is what is shown.
     asked: Option<SharedString>,
+    /// What allowing it comes to, while it asks.
+    asks: Asks,
     answer: Option<SharedString>,
     state: ToolState,
     /// The card shows what the tool was given and what it answered.
@@ -277,6 +279,10 @@ pub struct AssistantPanel {
     /// of the real ones. For tests.
     claude_program: Option<(String, Vec<String>)>,
     ollama_host: Option<String>,
+    /// The tools a model of Ollama's was let use in the open folders
+    /// without asking again, by every conversation: until something
+    /// else is opened (`leave`) or the app is quit. Kept nowhere.
+    leave: Leave,
     /// The models each provider offers, as far as is known.
     claude: Offers,
     ollama: Offers,
@@ -339,6 +345,7 @@ impl AssistantPanel {
             installed: false,
             claude_program: None,
             ollama_host: None,
+            leave: Leave::default(),
             claude: Offers::Unknown,
             ollama: Offers::Unknown,
             chosen: None,
@@ -790,6 +797,7 @@ impl AssistantPanel {
         options.host = self.ollama_host.clone();
         // What was said before, but not what was just said, which is sent.
         options.history = chat.said_before();
+        options.leave = self.leave.clone();
         let stands_in = match chat.provider {
             Provider::Claude => options.program.is_some(),
             Provider::Ollama => options.host.is_some(),
@@ -937,7 +945,11 @@ impl AssistantPanel {
                     chat.list.remeasure_items(at..at + 1);
                 }
             }
-            Event::Asked { request, tool } => {
+            Event::Asked {
+                request,
+                tool,
+                leave,
+            } => {
                 // Asked while stopping: nobody is going to answer.
                 if chat.stopping {
                     chat.answer(&request, false);
@@ -946,6 +958,7 @@ impl AssistantPanel {
                 let at = chat.card(tool, folder.as_deref());
                 if let Part::Tool(card) = &mut chat.parts[at] {
                     card.state = ToolState::Asking(request);
+                    card.asks = leave;
                     card.asked = Some(card.tool.detail.trim_end().replace('\t', "    ").into());
                     card.open = true;
                 }
@@ -2011,8 +2024,32 @@ impl AssistantPanel {
                     .children(card.answer.as_ref().map(|answer| code(1, answer, false)))
                 }),
             })
+            // What may hold secrets is better not sent to a model: said
+            // on a line of its own, so the buttons stay where they are.
+            .children((asking.is_some() && card.asks == Asks::Secret).then(|| {
+                div()
+                    .px_2()
+                    .py_1p5()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_color(theme.warning)
+                    .child(
+                        "This may hold secrets, and would be sent to the model. \
+                             Better not allowed.",
+                    )
+            }))
             .children(asking.map(|request| {
                 let (allowed, denied) = (request.clone(), request);
+                // What is allowed is what is said here; of a secret,
+                // the button that stands out is the one that refuses.
+                let (question, refuse) = match card.asks {
+                    Asks::Once => (format!("Allow {} to run?", card.tool.name), false),
+                    Asks::Folder => (
+                        format!("Always allow {} in this folder?", card.tool.name),
+                        false,
+                    ),
+                    Asks::Secret => (format!("Allow {} this once?", card.tool.name), true),
+                };
                 div()
                     .px_2()
                     .py_2()
@@ -2021,14 +2058,11 @@ impl AssistantPanel {
                     .gap_2()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().min_w_0().child(SharedString::from(format!(
-                        "Allow {} to run?",
-                        card.tool.name
-                    ))))
-                    .child(button("deny-tool", "Deny", false).on_click(cx.listener(
+                    .child(div().flex_1().min_w_0().child(SharedString::from(question)))
+                    .child(button("deny-tool", "Deny", refuse).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| this.answer(&denied, false, cx),
                     )))
-                    .child(button("allow-tool", "Allow", true).on_click(cx.listener(
+                    .child(button("allow-tool", "Allow", !refuse).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| this.answer(&allowed, true, cx),
                     )))
             }))
@@ -2709,6 +2743,7 @@ impl Chat {
         self.push(Part::Tool(ToolCard {
             summary: summary_of(&tool, folder).into(),
             asked: None,
+            asks: Asks::Once,
             detail: clipped(&tool.detail).into(),
             tool,
             answer: None,

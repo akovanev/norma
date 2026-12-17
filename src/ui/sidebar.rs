@@ -217,6 +217,22 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Selects the row of the folder at `path` and opens it, with the
+    /// folders it is in, scrolling to it. A root folder is one too. A
+    /// folder in none of the open ones changes nothing.
+    pub fn reveal_folder(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let Some((root, to_read)) = self.tree.reveal_folder(path) else {
+            return;
+        };
+        for read in to_read {
+            self.load(read, cx);
+        }
+        self.selected = Some((root, path.to_path_buf()));
+        self.reveal_selected = true;
+        self.scroll_to_selected();
+        cx.notify();
+    }
+
     /// Scrolls to the selected row if that was asked for and the row is
     /// listed by now.
     fn scroll_to_selected(&mut self) {

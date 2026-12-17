@@ -13,7 +13,7 @@ use std::{
 use orion::app::actions::{
     NewChat, Paste, SelectAll, ShowChatHistory, ToggleAssistant, ToggleSidebar, Undo,
 };
-use orion::model::agent::{Event, Model, Provider, Tool};
+use orion::model::agent::{Asks, Event, Model, Provider, Tool};
 use orion::ui::assistant::{
     ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow,
 };
@@ -171,11 +171,19 @@ fn answer(mut stream: TcpStream) {
     // Asked to read, it uses the tool it was given for that; answered
     // by the tool (the last message is its), it says something.
     let last = body.rfind("\"role\":\"").map_or("", |at| &body[at + 8..]);
-    if body.contains("read the readme") && body.contains("\"tools\"") && !last.starts_with("tool") {
-        chunk(
-            "{\"message\":{\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"function\":\
-             {\"name\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}}]},\"done\":true}\n",
-        );
+    // Which file is what was said last.
+    let reads = if last.contains("read the env") {
+        Some(".env")
+    } else if body.contains("read the readme") {
+        Some("README.md")
+    } else {
+        None
+    };
+    if let Some(path) = reads.filter(|_| body.contains("\"tools\"") && !last.starts_with("tool")) {
+        chunk(&format!(
+            "{{\"message\":{{\"content\":\"\",\"tool_calls\":[{{\"id\":\"c1\",\"function\":\
+             {{\"name\":\"read_file\",\"arguments\":{{\"path\":\"{path}\"}}}}}}]}},\"done\":true}}\n"
+        ));
         chunk("");
         return;
     }
@@ -283,6 +291,7 @@ pub fn drawing() {
                 Event::Asked {
                     request: "r1".to_string(),
                     tool: edit(),
+                    leave: Asks::Once,
                 },
             ],
             cx,
@@ -358,6 +367,7 @@ pub fn drawing() {
             vec![Event::Asked {
                 request: "r2".to_string(),
                 tool: edit(),
+                leave: Asks::Once,
             }],
             cx,
         )
@@ -390,6 +400,7 @@ pub fn drawing() {
             vec![Event::Asked {
                 request: "r3".to_string(),
                 tool: write,
+                leave: Asks::Once,
             }],
             cx,
         )
@@ -1072,33 +1083,39 @@ pub fn no_providers() {
 }
 
 /// A model of Ollama's reads a file of the open folder, once the user
-/// allows it.
+/// allows it: asked once for the folder, and each time for what may
+/// hold secrets.
 pub fn reading() {
     let mut ui = Ui::new("assistant-reading");
     let root = ui.project();
+    std::fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
     ui.open_folders(&[&root]);
     let address = ollama();
     ui.assistant(|assistant, _, _| assistant.set_ollama_host(&address));
     ui.action(ToggleAssistant);
-    ui.assistant(|assistant, window, cx| {
-        assistant.choose_model(
-            Model {
-                provider: Provider::Ollama,
-                id: "qwen:latest".to_string(),
-                name: "qwen".to_string(),
-                note: String::new(),
-                resolved: String::new(),
-                more: false,
-            },
-            window,
-            cx,
-        )
-    });
+    let choose = |ui: &mut Ui| {
+        ui.assistant(|assistant, window, cx| {
+            assistant.choose_model(
+                Model {
+                    provider: Provider::Ollama,
+                    id: "qwen:latest".to_string(),
+                    name: "qwen".to_string(),
+                    note: String::new(),
+                    resolved: String::new(),
+                    more: false,
+                },
+                window,
+                cx,
+            )
+        });
+    };
+    choose(&mut ui);
     let asking = |ui: &mut Ui| {
         transcript(ui)
             .last()
             .is_some_and(|last| last.ends_with("[Waiting]"))
     };
+    let deny_of = |ui: &mut Ui, index: usize| card_button(ui, index, 53. + 8. + 28.);
     ui.click(MESSAGE.0, MESSAGE.1);
     ui.type_text("read the readme");
     ui.key("enter");
@@ -1110,44 +1127,95 @@ pub fn reading() {
     );
     assert!(is_busy(&mut ui));
     ui.screenshot("asking");
-    let allow = card_button(&mut ui, 1, 26.);
-    ui.click(allow.0, allow.1);
+    // Refused, the model is told so and the turn goes on.
+    let deny = deny_of(&mut ui, 1);
+    ui.click(deny.0, deny.1);
     ui.wait_until("the answer", |ui| transcript(ui).len() == 3 && !is_busy(ui));
-    // Told what was asked, that it called the tool, and what it read.
     assert_eq!(
         transcript(&mut ui)[1..],
         [
-            "tool: Read README.md [Done]",
+            "tool: Read README.md [Denied]",
             "answer: Hi from `qwen`, told 3."
+        ]
+    );
+
+    // What was refused is asked again, and allowed this time.
+    ui.type_text("read the readme again");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
+    let allow = card_button(&mut ui, 4, 26.);
+    ui.click(allow.0, allow.1);
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 6 && !is_busy(ui));
+    // Told what was asked, that it called the tool, and what it read.
+    assert_eq!(
+        transcript(&mut ui)[4..],
+        [
+            "tool: Read README.md [Done]",
+            "answer: Hi from `qwen`, told 7."
         ]
     );
     ui.screenshot("read");
 
-    // Refused, the model is told so and the turn goes on.
-    ui.type_text("read the readme again");
+    // Allowed in the folder, reading is not asked about again.
+    ui.type_text("read the readme once more");
     ui.key("enter");
-    ui.wait_until("the question", asking);
-    let deny = card_button(&mut ui, 4, 53. + 8. + 28.);
-    ui.click(deny.0, deny.1);
-    ui.wait_until("the answer", |ui| transcript(ui).len() == 6 && !is_busy(ui));
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 9 && !is_busy(ui));
     assert_eq!(
-        transcript(&mut ui)[4..],
+        transcript(&mut ui)[7..],
         [
-            "tool: Read README.md [Denied]",
-            "answer: Hi from `qwen`, told 7."
+            "tool: Read README.md [Done]",
+            "answer: Hi from `qwen`, told 11."
         ]
     );
 
+    // What may hold secrets is: with a warning, each time, whatever
+    // was answered before.
+    ui.type_text("read the env");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
+    assert_eq!(transcript(&mut ui)[10], "tool: Read .env [Waiting]");
+    ui.screenshot("secret");
+    let allow = card_button(&mut ui, 10, 26.);
+    ui.click(allow.0, allow.1);
+    ui.wait_until("the answer", |ui| {
+        transcript(ui).len() == 12 && !is_busy(ui)
+    });
+    assert_eq!(transcript(&mut ui)[10], "tool: Read .env [Done]");
+    ui.type_text("read the env again");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
+    let deny = deny_of(&mut ui, 13);
+    ui.click(deny.0, deny.1);
+    ui.wait_until("the answer", |ui| {
+        transcript(ui).len() == 15 && !is_busy(ui)
+    });
+    assert_eq!(transcript(&mut ui)[13], "tool: Read .env [Denied]");
+
     // Stop while it asks ends the turn at once.
-    ui.type_text("read the readme once more");
+    ui.type_text("read the env once more");
     ui.key("enter");
     ui.wait_until("the question", asking);
     ui.click(SEND.0, SEND.1);
     ui.wait_until("the stop", |ui| !is_busy(ui));
     assert_eq!(
-        transcript(&mut ui)[7..],
-        ["tool: Read README.md [Not answered]", "note: Stopped."]
+        transcript(&mut ui)[16..],
+        ["tool: Read .env [Not answered]", "note: Stopped."]
     );
+
+    // Another conversation of the same folder reads without asking.
+    ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    ui.type_text("read the readme");
+    ui.key("enter");
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 3 && !is_busy(ui));
+    assert_eq!(transcript(&mut ui)[1], "tool: Read README.md [Done]");
+
+    // Opened again, the folder is asked about again.
+    ui.open_folders(&[&root]);
+    choose(&mut ui);
+    ui.click(MESSAGE.0, MESSAGE.1);
+    ui.type_text("read the readme");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
 }
 
 /// The middle of the row at `index` of the list of kept chats.
@@ -1856,6 +1924,7 @@ pub fn links() {
         "`draw()` is in two places.",
         "`src/gone.rs` is nowhere.",
         "[The readme](README.md#L3) and `true` and `cargo test`.",
+        "`src/ui` is a folder.",
     ];
     ui.assistant(|assistant, _, cx| {
         let events = links
@@ -1943,7 +2012,7 @@ pub fn links() {
     ui.wait_until("no file", |ui| palette(ui).is_some());
     assert_eq!(
         palette(&mut ui).unwrap().0,
-        "No file ‘src/gone.rs’ in the open folders"
+        "No file or folder ‘src/gone.rs’ in the open folders"
     );
     ui.key("escape");
     // A Markdown link with a line.
@@ -1952,6 +2021,23 @@ pub fn links() {
     ui.wait_until("README.md at line 3", |ui| {
         shown(ui).as_deref() == Some("README.md") && ui.caret() == (2, 1)
     });
+    // A folder: selected and opened in the tree, the sidebar shown for it.
+    ui.action(orion::app::actions::ToggleSidebar);
+    let (x, y) = start(&mut ui, 7);
+    ui.click(x, y);
+    ui.wait_until("src/ui to be opened in the tree", |ui| {
+        ui.selected_row().as_deref() == Some("ui")
+            && ui.sidebar(|sidebar, _, _| {
+                sidebar
+                    .tree()
+                    .rows()
+                    .iter()
+                    .any(|row| row.name.as_ref() == "view.rs")
+            })
+    });
+    assert!(ui.workspace(|workspace, _, _| workspace.sidebar_is_open()));
+    assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
+    ui.screenshot("followed-folder");
 
     // A drag along a link selects it and goes nowhere.
     let (x, y) = start(&mut ui, 0);

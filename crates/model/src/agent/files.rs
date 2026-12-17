@@ -2,11 +2,13 @@
 //! folder with: listing a folder, reading a file, looking for some text.
 //! Nothing here changes anything, and nothing outside the folder is
 //! reached: a path is followed through its links first, and refused if it
-//! ends up elsewhere. Blocking.
+//! ends up elsewhere. What may hold secrets is told by its name
+//! ([`is_secret`]): a use that reaches it says so, and a search of a
+//! folder passes it over. Blocking.
 
 use std::{
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use serde_json::{Value, json};
@@ -89,6 +91,58 @@ pub(crate) struct Call {
     pub(crate) title: &'static str,
     /// What it was given, as it is shown: the path in full.
     pub(crate) shown: Value,
+    /// What it reaches may hold secrets.
+    pub(crate) secret: bool,
+}
+
+/// The names, whatever their capitals, of what holds secrets more often
+/// than not: files and folders.
+const SECRET_NAMES: &[&str] = &[
+    ".envrc",
+    ".npmrc",
+    ".pypirc",
+    ".netrc",
+    "_netrc",
+    ".pgpass",
+    ".htpasswd",
+    ".git-credentials",
+    ".ssh",
+    ".aws",
+    ".azure",
+    ".gnupg",
+    ".kube",
+    ".docker",
+    "id_rsa",
+    "id_dsa",
+    "id_ecdsa",
+    "id_ed25519",
+];
+/// What follows the last dot of the names of keys and of what keeps them.
+const SECRET_ENDINGS: &[&str] = &[
+    "env", "pem", "key", "p12", "pfx", "jks", "keystore", "kdbx", "ppk", "tfvars", "tfstate",
+];
+/// What a name that tells of secrets has in it.
+const SECRET_WORDS: &[&str] = &["secret", "credential"];
+
+/// Whether something called `name` may hold secrets, by the name alone.
+fn secret_name(name: &str) -> bool {
+    let name = name.to_lowercase();
+    name == ".env"
+        || name.starts_with(".env.")
+        || SECRET_NAMES.contains(&name.as_str())
+        || name
+            .rsplit_once('.')
+            .is_some_and(|(_, ending)| SECRET_ENDINGS.contains(&ending))
+        || SECRET_WORDS.iter().any(|word| name.contains(word))
+}
+
+/// Whether `path` may hold secrets: it, or a folder it is in, is named
+/// as what does.
+pub(crate) fn is_secret(path: &Path) -> bool {
+    path.components().any(|part| match part {
+        Component::Normal(name) => secret_name(&name.to_string_lossy()),
+        _ => false,
+    })
 }
 
 /// The use of the tool `name` with `arguments` in `folder`, or why it
@@ -128,6 +182,19 @@ pub(crate) fn prepare(folder: &Path, name: &str, arguments: &Value) -> Result<Ca
         folder.join(inside)
     };
     let path = path.to_string_lossy().into_owned();
+    // By the name it was asked for and by the one it has: a link to a
+    // secret is one, whatever it is called.
+    // What the folder itself is called, above it, says nothing.
+    let asked = Path::new(given);
+    let asked = asked
+        .strip_prefix(folder)
+        .or_else(|_| asked.strip_prefix(&root))
+        .unwrap_or(if asked.is_absolute() {
+            Path::new("")
+        } else {
+            asked
+        });
+    let secret = is_secret(inside) || is_secret(asked);
     let shown = match &kind {
         Kind::Search(pattern) => json!({"pattern": pattern, "path": path}),
         _ => json!({"path": path}),
@@ -138,10 +205,17 @@ pub(crate) fn prepare(folder: &Path, name: &str, arguments: &Value) -> Result<Ca
         root,
         title,
         shown,
+        secret,
     })
 }
 
 impl Call {
+    /// The folder it looks in, with every link followed: what the
+    /// user's leave is kept for.
+    pub(crate) fn root(&self) -> &Path {
+        &self.root
+    }
+
     /// Does it: what the model is answered, or what went wrong.
     pub(crate) fn run(&self) -> Result<String, String> {
         match &self.kind {
@@ -204,12 +278,30 @@ fn read(file: &Path) -> Result<String, String> {
 }
 
 /// The lines with `pattern` in them in `within`, a file or a folder,
-/// each named from `root` on.
+/// each named from `root` on. What may hold secrets under a folder is
+/// passed over, and counted: only `within` itself was asked about.
+/// Unless the folder is one that does, which was asked about as such.
 fn search(root: &Path, within: &Path, pattern: &str) -> String {
+    let mut passed = 0;
+    let all = is_secret(within.strip_prefix(root).unwrap_or(within));
     let files = if within.is_dir() {
         file_list::list(&[within.to_path_buf()])
             .into_iter()
             .map(|listed| listed.path)
+            .filter(|file| {
+                // A link is read as what it leads to: nothing outside
+                // the folder, and a secret whatever the link is called.
+                let Ok(real) = file.canonicalize() else {
+                    return false;
+                };
+                let Ok(real) = real.strip_prefix(root) else {
+                    return false;
+                };
+                let secret = !all
+                    && (is_secret(file.strip_prefix(within).unwrap_or(file)) || is_secret(real));
+                passed += usize::from(secret);
+                !secret
+            })
             .collect()
     } else {
         vec![within.to_path_buf()]
@@ -240,7 +332,14 @@ fn search(root: &Path, within: &Path, pattern: &str) -> String {
         }
     }
     if found.is_empty() {
-        return "Nothing was found.".to_string();
+        found.push("Nothing was found.".to_string());
+    }
+    match passed {
+        0 => {}
+        1 => found.push("(1 file that may hold secrets was not looked through.)".to_string()),
+        _ => found.push(format!(
+            "({passed} files that may hold secrets were not looked through.)"
+        )),
     }
     found.join("\n")
 }
@@ -343,10 +442,9 @@ pub(crate) mod tests {
             std::os::unix::fs::symlink(&dir, root.join("up")).unwrap();
             assert!(run(&root, "read_file", json!({"path": "link.txt"})).is_err());
             assert!(run(&root, "read_file", json!({"path": "up/secret.txt"})).is_err());
-            assert!(
-                !run(&root, "search_text", json!({"pattern": "outside"}))
-                    .unwrap()
-                    .contains("secret")
+            assert_eq!(
+                run(&root, "search_text", json!({"pattern": "outside"})).unwrap(),
+                "Nothing was found."
             );
         }
         // A path given in full is taken if it is inside.
@@ -384,6 +482,145 @@ pub(crate) mod tests {
             "Nothing was found."
         );
         assert!(run(&root, "search_text", json!({"pattern": ""})).is_err());
+    }
+
+    #[test]
+    fn what_may_hold_secrets_is_told_by_its_name() {
+        for name in [
+            ".env",
+            ".ENV",
+            ".env.local",
+            "prod.env",
+            ".envrc",
+            ".npmrc",
+            "id_ed25519",
+            "server.pem",
+            "tls.KEY",
+            "client_secret.json",
+            "Credentials.json",
+            "terraform.tfstate",
+            ".ssh/config",
+            "deploy/.aws/config",
+            "secrets/readme.md",
+        ] {
+            assert!(is_secret(Path::new(name)), "{name}");
+        }
+        for name in [
+            "README.md",
+            "src/main.rs",
+            "environment.rs",
+            "env",
+            "keys.rs",
+            "id_rsa.pub",
+            ".gitignore",
+            "",
+        ] {
+            assert!(!is_secret(Path::new(name)), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_use_that_reaches_a_secret_says_so() {
+        let dir = project("secret");
+        let root = dir.join("project");
+        fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
+        fs::create_dir_all(root.join(".ssh")).unwrap();
+        fs::write(root.join(".ssh/config"), "Host orion\n").unwrap();
+        let secret =
+            |name: &str, arguments: Value| prepare(&root, name, &arguments).unwrap().secret;
+        assert!(secret("read_file", json!({"path": ".env"})));
+        assert!(secret("read_file", json!({"path": "src/../.env"})));
+        assert!(secret(
+            "search_text",
+            json!({"pattern": "key", "path": ".env"})
+        ));
+        assert!(secret("list_folder", json!({"path": ".ssh"})));
+        assert!(secret("read_file", json!({"path": ".ssh/config"})));
+        assert!(!secret("read_file", json!({"path": "README.md"})));
+        // The names in a folder are not what is in them.
+        assert!(!secret("list_folder", json!({})));
+        assert!(!secret("search_text", json!({"pattern": "key"})));
+        // Nor is what the folder is in: `orion-files-secret-…` here.
+        let full = root.join("README.md");
+        assert!(is_secret(&full));
+        assert!(!secret(
+            "read_file",
+            json!({"path": full.to_string_lossy()})
+        ));
+        let full = root.join(".env");
+        assert!(secret("read_file", json!({"path": full.to_string_lossy()})));
+        // A link to a secret is one whatever it is called, and so is
+        // whatever is called as one.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join(".env"), root.join("notes.txt")).unwrap();
+            std::os::unix::fs::symlink(root.join("README.md"), root.join("my.pem")).unwrap();
+            assert!(secret("read_file", json!({"path": "notes.txt"})));
+            assert!(secret("read_file", json!({"path": "my.pem"})));
+        }
+    }
+
+    #[test]
+    fn a_search_of_a_folder_passes_secrets_over() {
+        let dir = project("passed");
+        let root = dir.join("project");
+        fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
+        fs::create_dir_all(root.join("deploy/.aws")).unwrap();
+        fs::write(root.join("deploy/.aws/credentials"), "orion-key\n").unwrap();
+        fs::write(
+            root.join("deploy/notes.txt"),
+            "the orion-key is elsewhere\n",
+        )
+        .unwrap();
+        assert_eq!(
+            run(&root, "search_text", json!({"pattern": "orion-key"})).unwrap(),
+            "deploy/notes.txt:1: the orion-key is elsewhere\n\
+             (2 files that may hold secrets were not looked through.)"
+        );
+        // Nor through a link called something else.
+        #[cfg(unix)]
+        {
+            std::os::unix::fs::symlink(root.join(".env"), root.join("deploy/plain.txt")).unwrap();
+            assert_eq!(
+                run(
+                    &root,
+                    "search_text",
+                    json!({"pattern": "orion-key", "path": "deploy"})
+                )
+                .unwrap(),
+                "deploy/notes.txt:1: the orion-key is elsewhere\n\
+                 (2 files that may hold secrets were not looked through.)"
+            );
+        }
+        assert_eq!(
+            run(
+                &root,
+                "search_text",
+                json!({"pattern": "zebra", "path": "src"})
+            )
+            .unwrap(),
+            "Nothing was found."
+        );
+        // Asked for by itself, a secret is looked through: that was
+        // asked of the user, as a secret.
+        assert_eq!(
+            run(
+                &root,
+                "search_text",
+                json!({"pattern": "key", "path": ".env"})
+            )
+            .unwrap(),
+            ".env:1: KEY=orion-key"
+        );
+        assert_eq!(
+            run(
+                &root,
+                "search_text",
+                json!({"pattern": "key", "path": "deploy/.aws"})
+            )
+            .unwrap(),
+            "deploy/.aws/credentials:1: orion-key"
+        );
     }
 
     #[test]

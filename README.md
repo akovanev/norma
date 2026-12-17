@@ -4,6 +4,8 @@ Orion is my personal IDE project: a small, fast code editor written in Rust, bui
 
 It keeps the feature set deliberately minimal — the essentials of an editor, nothing more — and is meant to grow into an IDE with first-class support for agent workflows.
 
+![Orion with the file tree, two panes of Rust code and a terminal](assets/screenshots/orion.png)
+
 ## Status
 
 - Runs on macOS and Windows (Windows has not been built or run yet).

@@ -166,7 +166,7 @@ impl Workspace {
                 })
                 .detach();
             }
-            Target::Name { name, owner } => {
+            Target::Name { name, owner, near } => {
                 let shown = name.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let places = cx
@@ -175,7 +175,14 @@ impl Workspace {
                                 .into_iter()
                                 .map(|file| file.path)
                                 .collect();
-                            code_link::find_name(&name, owner.as_deref(), &files, &open)
+                            let near = near.and_then(|near| code_link::find_file(&near, &roots));
+                            code_link::find_name(
+                                &name,
+                                owner.as_deref(),
+                                near.as_deref(),
+                                &files,
+                                &open,
+                            )
                         })
                         .await;
                     this.update_in(cx, |this, window, cx| {

@@ -29,8 +29,14 @@ pub enum Target {
         column: Option<usize>,
     },
     /// A name declared somewhere in the code, and the type (or module) it
-    /// was written in, as in `Type::name` or `Type.name`.
-    Name { name: String, owner: Option<String> },
+    /// was written in, as in `Type::name` or `Type.name`. `near` is the
+    /// file named before it in the same text ("`src/a.rs`, in `draw`"),
+    /// as it was written: where the name is looked for first.
+    Name {
+        name: String,
+        owner: Option<String>,
+        near: Option<String>,
+    },
 }
 
 /// Endings of files of code that the icons of the tree do not tell.
@@ -259,6 +265,7 @@ fn name(text: &str) -> Option<Target> {
     Some(Target::Name {
         name: name.to_string(),
         owner,
+        near: None,
     })
 }
 
@@ -405,33 +412,37 @@ pub fn position_in(text: &str, line: usize, column: Option<usize>) -> Position {
     Position::new(at, offset)
 }
 
-/// Where `name` is declared in `files`. Written as a member of `owner`
-/// (`Type::name`), and declared in several places, those in the files
-/// where `owner` is declared come first, and are the only ones if there
-/// are any. Blocking: reads files.
+/// Where `name` is declared in `files`. Declared in several places, and
+/// written as a member of `owner` (`Type::name`), those in the files
+/// where `owner` is declared are the only ones, if there are any; of
+/// what is left, those in the file `near`, the one named just before it,
+/// if there are any. Blocking: reads files.
 pub fn find_name(
     name: &str,
     owner: Option<&str>,
+    near: Option<&Path>,
     files: &[PathBuf],
     open: &[(PathBuf, String)],
 ) -> Vec<Place> {
-    let places = symbols::declarations(name, files, open);
-    let Some(owner) = owner else {
-        return places;
-    };
-    if places.len() < 2 {
-        return places;
+    let mut places = symbols::declarations(name, files, open);
+    if places.len() > 1
+        && let Some(owner) = owner
+    {
+        let homes: Vec<PathBuf> = symbols::declarations(owner, files, open)
+            .into_iter()
+            .map(|place| place.path)
+            .collect();
+        if places.iter().any(|place| homes.contains(&place.path)) {
+            places.retain(|place| homes.contains(&place.path));
+        }
     }
-    let homes: Vec<PathBuf> = symbols::declarations(owner, files, open)
-        .into_iter()
-        .map(|place| place.path)
-        .collect();
-    let at_home: Vec<Place> = places
-        .iter()
-        .filter(|place| homes.contains(&place.path))
-        .cloned()
-        .collect();
-    if at_home.is_empty() { places } else { at_home }
+    if places.len() > 1
+        && let Some(near) = near
+        && places.iter().any(|place| place.path == near)
+    {
+        places.retain(|place| place.path == near);
+    }
+    places
 }
 
 #[cfg(test)]
@@ -452,6 +463,7 @@ mod tests {
         Some(Target::Name {
             name: name.to_string(),
             owner: owner.map(str::to_string),
+            near: None,
         })
     }
 
@@ -663,7 +675,7 @@ mod tests {
         fs::write(&b, "class Other:\n    def go_to(self):\n        pass\n").unwrap();
         let files = [a.clone(), b.clone()];
         let found = |owner: Option<&str>| -> Vec<(PathBuf, usize)> {
-            find_name("go_to", owner, &files, &[])
+            find_name("go_to", owner, None, &files, &[])
                 .into_iter()
                 .map(|place| (place.path, place.line))
                 .collect()
@@ -675,8 +687,19 @@ mod tests {
         assert_eq!(found(Some("Nowhere")).len(), 2);
         // Unsaved text stands for the disk's.
         let open = [(b.clone(), "def go_to():\n    pass\n".to_string())];
-        let places = find_name("go_to", None, &files, &open);
+        let places = find_name("go_to", None, None, &files, &open);
         assert_eq!(places[1].line, 0);
+        // The file named just before it is where it is looked for first;
+        // not before the owner's, and not when it is not declared there.
+        let near = |owner, near: &Path| -> Vec<PathBuf> {
+            find_name("go_to", owner, Some(near), &files, &[])
+                .into_iter()
+                .map(|place| place.path)
+                .collect()
+        };
+        assert_eq!(near(None, &b), std::slice::from_ref(&b));
+        assert_eq!(near(Some("Editor"), &b), std::slice::from_ref(&a));
+        assert_eq!(near(None, &base.join("c.rs")).len(), 2);
         fs::remove_dir_all(&base).ok();
     }
 }

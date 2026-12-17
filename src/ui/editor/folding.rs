@@ -6,7 +6,7 @@ use gpui::{App, Context, Pixels, Point, Window, px};
 
 use super::{
     Content, Editor, Tab,
-    display::{FOLD_MARK_WIDTH, LINE_HEIGHT, gutter_width},
+    display::{FOLD_MARK_WIDTH, gutter_width, line_height},
     shown_in,
 };
 use crate::model::{
@@ -129,7 +129,7 @@ pub(super) fn fold_mark_at(
     if x < gutter - px(FOLD_MARK_WIDTH) || x >= gutter || y < px(0.) {
         return None;
     }
-    let row = (y / px(LINE_HEIGHT)) as usize;
+    let row = (y / px(line_height())) as usize;
     if row >= tab.rows.count(buffer) {
         return None;
     }

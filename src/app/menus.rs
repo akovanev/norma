@@ -65,6 +65,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(main("ctrl--", "alt-left"), GoBack, None),
         KeyBinding::new(main("ctrl-_", "alt-right"), GoForward, None),
         KeyBinding::new(main("cmd-p", "ctrl-p"), GoToFile, None),
+        // Cmd/Ctrl and = or + (Shift and =, which macOS reports as +).
+        KeyBinding::new(main("cmd-=", "ctrl-="), ZoomIn, None),
+        KeyBinding::new(main("cmd-+", "ctrl-+"), ZoomIn, None),
+        KeyBinding::new(main("cmd--", "ctrl--"), ZoomOut, None),
+        KeyBinding::new(main("cmd-0", "ctrl-0"), ResetZoom, None),
         KeyBinding::new("f12", GoToDefinition, None),
         KeyBinding::new(main("cmd-f12", "ctrl-f12"), GoToImplementations, None),
         KeyBinding::new("shift-f12", GoToReferences, None),
@@ -130,7 +135,17 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         // Ctrl+P is the shell's history, Alt and the arrows go by words,
         // and Ctrl+Shift+F is whatever the program running there makes of
         // it.
-        for keys in ["ctrl-p", "ctrl-shift-f", "alt-left", "alt-right"] {
+        // The keys that zoom are the shell's there too (Ctrl+- is below,
+        // for every system): Cmd zooms on macOS.
+        for keys in [
+            "ctrl-p",
+            "ctrl-shift-f",
+            "alt-left",
+            "alt-right",
+            "ctrl-=",
+            "ctrl-+",
+            "ctrl-0",
+        ] {
             bindings.push(KeyBinding::new(keys, NoAction, terminal));
         }
     }
@@ -244,6 +259,11 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::action("Source Control", ShowGit),
         MenuItem::action("Terminal", ToggleTerminal),
         MenuItem::action("Assistant", ToggleAssistant),
+        // Last, so that the items above stay where they are.
+        MenuItem::separator(),
+        MenuItem::action("Zoom In", ZoomIn),
+        MenuItem::action("Zoom Out", ZoomOut),
+        MenuItem::action("Reset Zoom", ResetZoom),
     ]);
     let go = Menu::new("Go").items([
         MenuItem::action("Back", GoBack),

@@ -32,8 +32,9 @@ use crate::{
     },
     ui::{
         editor::display::CODE_FONT,
-        icons::{self, icon},
+        icons::{self, ICON_SIZE, icon},
         theme::{syntax_color, theme},
+        zoom::scaled,
     },
 };
 
@@ -108,14 +109,27 @@ pub(super) fn prepare(text: &str) -> Prepared {
 /// A text of the answer, which is its next piece: `before` is between it
 /// and the one before it when they are copied.
 fn words(inline: Inline, before: String, pieces: &mut Vec<Piece>) -> Words {
+    // The file named last, which a name after it is looked for in first:
+    // "`src/a.rs`, in `draw`".
+    let mut file: Option<String> = None;
     let links = inline
         .spans
         .iter()
         .filter_map(|span| {
             let link = match &span.style.link {
-                Some(address) => Link::Address(address.clone()),
+                Some(address) => {
+                    if let Some(Target::File { path, .. }) = code_link::of_address(address) {
+                        file = Some(path);
+                    }
+                    Link::Address(address.clone())
+                }
                 None if span.style.code => {
-                    Link::Code(code_link::of_code(inline.text.get(span.range.clone())?)?)
+                    let mut target = code_link::of_code(inline.text.get(span.range.clone())?)?;
+                    match &mut target {
+                        Target::File { path, .. } => file = Some(path.clone()),
+                        Target::Name { near, .. } => *near = file.clone(),
+                    }
+                    Link::Code(target)
                 }
                 None => return None,
             };
@@ -285,7 +299,7 @@ fn render(
             };
             div()
                 .pt_1()
-                .text_size(px(size))
+                .text_size(scaled(size))
                 .font_weight(FontWeight::BOLD)
                 .child(text(words, ids, marker, cx))
                 .into_any_element()
@@ -322,7 +336,7 @@ fn render(
                         .child(
                             div()
                                 .flex_none()
-                                .w(px(marker_width))
+                                .w(scaled(marker_width))
                                 .flex()
                                 .justify_end()
                                 .text_color(theme.text_muted)
@@ -341,7 +355,7 @@ fn render(
             .into_any_element(),
         Shown::Rule => div()
             .my_1()
-            .h(px(1.))
+            .h(scaled(1.))
             .flex_none()
             .bg(theme.border)
             .into_any_element(),
@@ -467,8 +481,8 @@ fn code(
     let copied = text.clone();
     let copy = div()
         .id(("copy-code", next(ids)))
-        .w(px(20.))
-        .h(px(20.))
+        .w(scaled(20.))
+        .h(scaled(20.))
         .flex()
         .items_center()
         .justify_center()
@@ -478,7 +492,7 @@ fn code(
         .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
         }))
-        .child(icon(icons::COPY, theme.text_muted));
+        .child(icon(icons::COPY, theme.text_muted).size(scaled(ICON_SIZE)));
     div()
         .rounded_md()
         .bg(theme.code_block)
@@ -487,7 +501,7 @@ fn code(
         .overflow_hidden()
         .child(
             div()
-                .h(px(24.))
+                .h(scaled(24.))
                 .pl_3()
                 .pr_1()
                 .flex()
@@ -495,7 +509,7 @@ fn code(
                 .justify_between()
                 .border_b_1()
                 .border_color(theme.border)
-                .text_size(px(11.))
+                .text_size(scaled(11.))
                 .text_color(theme.text_muted)
                 .child(if language.is_empty() {
                     SharedString::from("code")
@@ -514,7 +528,7 @@ fn code(
                 .px_3()
                 .py_2()
                 .font_family(CODE_FONT)
-                .text_size(px(12.))
+                .text_size(scaled(12.))
                 .line_height(relative(1.5))
                 .whitespace_nowrap()
                 .text_color(theme.text)
@@ -665,6 +679,16 @@ mod tests {
         assert!(matches!(
             &links[0].1,
             Link::Code(Target::File { line: Some(3), .. })
+        ));
+        // A name is looked for first in the file named before it in the
+        // same text, and the one in another text in none.
+        assert!(matches!(
+            &links[1].1,
+            Link::Code(Target::Name { near: Some(near), .. }) if near == "src/файл.rs"
+        ));
+        assert!(matches!(
+            &links[3].1,
+            Link::Code(Target::Name { near: None, .. })
         ));
         // The texts are what they were: only where they lead is added.
         assert_eq!(prepare(text).pieces().len(), 4);

@@ -8,15 +8,61 @@ use gpui::{
 
 use super::{
     Content, Editor, Goal, OpenFile, PaneId, Tab,
-    display::{CHAR_WIDTH, LINE_HEIGHT, gutter_width},
+    display::{char_width, gutter_width, line_height},
     folding::fold_mark_at,
-    rows::row_top,
+    rows::{Rows, row_top},
     shown_in,
 };
 use crate::{
     app::actions::*,
     model::buffer::{Buffer, Position, Selection},
 };
+
+/// What a double click (a word) or a triple click (a line) selected, for
+/// a drag that goes on from it to take whole words or lines.
+#[derive(Clone, Copy)]
+pub(super) struct Whole {
+    lines: bool,
+    start: Position,
+    end: Position,
+}
+
+impl Whole {
+    /// The word or line at `position` in `buffer`, which `rows` shows.
+    fn at(lines: bool, rows: &Rows, buffer: &Buffer, position: Position) -> Self {
+        if !lines {
+            let (start, end) = buffer.word_at(position);
+            return Self { lines, start, end };
+        }
+        let (start, mut end) = buffer.line_at(position.line);
+        // A line takes what is folded away under it, up to the next line
+        // in view: the caret is never left in a line that is folded away.
+        if end.line != start.line {
+            end = match rows.in_view_near(end.line, true) {
+                Some(next) => Position::new(next, 0),
+                None => buffer.line_end(start.line),
+            };
+        }
+        Self { lines, start, end }
+    }
+
+    /// The selection from this one to the word or line at `position`,
+    /// which keeps this one whole whichever way the mouse went.
+    fn extended_to(self, rows: &Rows, buffer: &Buffer, position: Position) -> Selection {
+        let there = Self::at(self.lines, rows, buffer, position);
+        if there.start < self.start {
+            Selection {
+                anchor: self.end,
+                head: there.start,
+            }
+        } else {
+            Selection {
+                anchor: self.start,
+                head: there.end.max(self.end),
+            }
+        }
+    }
+}
 
 /// A way of moving the caret.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -102,7 +148,7 @@ impl Editor {
         let head = selection.head;
         let page = {
             let height = tab.scroll.0.borrow().base_handle.bounds().size.height;
-            ((height / px(LINE_HEIGHT)) as isize - 1).max(1)
+            ((height / px(line_height())) as isize - 1).max(1)
         };
         let rows_down = match motion {
             Motion::Up => Some(-1),
@@ -219,14 +265,25 @@ impl Editor {
             return self.toggle_fold(line, cx);
         }
         let position = position_at(tab, buffer, event.position, window, cx);
-        tab.selection = if event.modifiers.shift {
+        // A double click selects the word under the mouse, a triple click
+        // the line; dragging on from there takes whole words or lines.
+        self.selecting_whole = match event.click_count {
+            _ if event.modifiers.shift => None,
+            2 => Some(Whole::at(false, &tab.rows, buffer, position)),
+            count if count >= 3 => Some(Whole::at(true, &tab.rows, buffer, position)),
+            _ => None,
+        };
+        tab.selection = match self.selecting_whole {
+            Some(whole) => Selection {
+                anchor: whole.start,
+                head: whole.end,
+            },
             // Shift+click extends the selection from where it started.
-            Selection {
+            None if event.modifiers.shift => Selection {
                 anchor: tab.selection.anchor,
                 head: position,
-            }
-        } else {
-            Selection::caret(position)
+            },
+            None => Selection::caret(position),
         };
         buffer.close_undo_group();
         self.selecting = true;
@@ -256,8 +313,15 @@ impl Editor {
             return;
         };
         let position = position_at(tab, buffer, event.position, window, cx);
-        if tab.selection.head != position {
-            tab.selection.head = position;
+        let selection = match self.selecting_whole {
+            Some(whole) => whole.extended_to(&tab.rows, buffer, position),
+            None => Selection {
+                anchor: tab.selection.anchor,
+                head: position,
+            },
+        };
+        if tab.selection != selection {
+            tab.selection = selection;
             cx.notify();
         }
     }
@@ -282,7 +346,7 @@ impl Editor {
         let (row, x) = tab.rows.place_of(buffer, tab.selection.head, window, cx);
 
         let top = row_top(row);
-        let bottom = top + px(LINE_HEIGHT);
+        let bottom = top + px(line_height());
         if top < -offset.y {
             offset.y = -top;
         } else if bottom > -offset.y + view.height {
@@ -293,7 +357,7 @@ impl Editor {
         // Wrapped lines are never wider than the view.
         if !tab.rows.wraps() {
             let gutter = gutter_width(buffer.line_count());
-            let margin = px(CHAR_WIDTH * 2.);
+            let margin = px(char_width() * 2.);
             let x = gutter + x;
             if x - margin < gutter - offset.x {
                 offset.x = (gutter + margin - x).min(px(0.));
@@ -497,7 +561,7 @@ pub(super) fn position_at(
     if y < px(0.) {
         return Position::default();
     }
-    let row = (y / px(LINE_HEIGHT)) as usize;
+    let row = (y / px(line_height())) as usize;
     if row >= tab.rows.count(buffer) {
         return buffer.end();
     }

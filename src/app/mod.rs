@@ -112,6 +112,12 @@ pub fn init(cx: &mut App) {
         })
     });
 
+    // Zooming the text, in every window. Not through `in_editor`: from
+    // the Settings window too, where nothing is typed by it.
+    cx.on_action(|_: &ZoomIn, cx| in_zoom(cx, |editor, cx| editor.zoom(1, cx)));
+    cx.on_action(|_: &ZoomOut, cx| in_zoom(cx, |editor, cx| editor.zoom(-1, cx)));
+    cx.on_action(|_: &ResetZoom, cx| in_zoom(cx, |editor, cx| editor.reset_zoom(cx)));
+
     // Folding parts of the text away.
     cx.on_action(|_: &Fold, cx| in_editor(cx, |editor, window, cx| editor.fold(window, cx)));
     cx.on_action(|_: &Unfold, cx| in_editor(cx, |editor, window, cx| editor.unfold(window, cx)));
@@ -233,6 +239,17 @@ fn in_workspace(
         if let Some(workspace) = workspace {
             workspace.update(cx, update).ok();
         }
+    });
+}
+
+/// Runs `update` on the editor of the workspace window, once the current
+/// event is over, whichever window is in front.
+fn in_zoom(cx: &mut App, update: impl FnOnce(&mut Editor, &mut Context<Editor>) + 'static) {
+    in_workspace(cx, |workspace, _, cx| {
+        workspace
+            .editor()
+            .clone()
+            .update(cx, |editor, cx| update(editor, cx));
     });
 }
 

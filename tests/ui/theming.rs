@@ -9,7 +9,9 @@ use orion::{
 };
 
 use crate::{
-    harness::{SHOW_EXPLORER, SHOW_GIT, Ui, has_git, shortcut},
+    harness::{
+        SHOW_EXPLORER, SHOW_GIT, TEXT_LEFT, Ui, has_git, layout_sidebar_width, line_y, shortcut,
+    },
     terminals::SAMPLE,
 };
 
@@ -140,6 +142,7 @@ pub fn dark_and_light() {
     ui.workspace(|workspace, _, cx| {
         let settings = Settings {
             theme: ThemeChoice::Light,
+            ..Settings::default()
         };
         workspace.use_settings(None, settings, cx)
     });
@@ -152,4 +155,121 @@ pub fn dark_and_light() {
 
     // The other scenarios are drawn dark.
     ui.workspace(|workspace, _, cx| workspace.set_theme(ThemeChoice::Dark, cx));
+}
+
+pub fn font_size() {
+    let mut ui = Ui::new("font-size");
+    let root = ui.project();
+    let file = root.join("sized.txt");
+    let words = "word ".repeat(60);
+    fs::write(&file, format!("one\ntwo\nthree\nfour\n{words}\n")).unwrap();
+    ui.open_folders(&[&root]);
+    ui.click_row("sized.txt");
+    ui.key("alt-z");
+    ui.terminals(|terminals, window, cx| terminals.show_output(SAMPLE.as_bytes(), window, cx));
+    ui.draw();
+    let size = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.font_size());
+    let terminal = |ui: &mut Ui| ui.terminals(|terminals, _, _| terminals.screen_size().unwrap());
+    let rows_before = ui.row_count();
+    let terminal_before = terminal(&mut ui);
+    assert_eq!(size(&mut ui), settings::DEFAULT_FONT_SIZE);
+
+    // With a settings file, to see the size kept beside the theme.
+    let kept = ui.temp.join("settings/settings.json");
+    ui.workspace(|workspace, _, cx| {
+        workspace.use_settings(Some(kept.clone()), Settings::default(), cx)
+    });
+    ui.action(OpenSettings);
+    ui.aim_at_settings();
+    let (smaller, larger) = (
+        layout::settings_font_button(false),
+        layout::settings_font_button(true),
+    );
+    ui.click(larger.0, larger.1);
+    ui.click(larger.0, larger.1);
+    assert_eq!(size(&mut ui), 15);
+    ui.click(smaller.0, smaller.1);
+    assert_eq!(size(&mut ui), 14);
+    ui.screenshot("settings");
+    ui.wait_until("the size to be written", |_| {
+        settings::load(&kept).font_size == 14
+    });
+    // Choosing a theme keeps the size that was chosen, and the other way
+    // round.
+    let theme_row = THEMES
+        .iter()
+        .position(|(listed, ..)| *listed == ThemeChoice::Light)
+        .unwrap();
+    ui.click(100., layout::settings_row_center_y(theme_row));
+    ui.wait_until("the theme to be written", |_| {
+        settings::load(&kept)
+            == Settings {
+                theme: ThemeChoice::Light,
+                font_size: 14,
+            }
+    });
+    ui.workspace(|workspace, _, cx| workspace.set_theme(ThemeChoice::Dark, cx));
+
+    // No smaller than the smallest there is, nor larger than the largest.
+    ui.workspace(|workspace, _, cx| workspace.set_font_size(8, cx));
+    ui.click(smaller.0, smaller.1);
+    assert_eq!(size(&mut ui), 8);
+    ui.workspace(|workspace, _, cx| workspace.set_font_size(32, cx));
+    ui.click(larger.0, larger.1);
+    assert_eq!(size(&mut ui), 32);
+    ui.workspace(|workspace, _, cx| workspace.set_font_size(99, cx));
+    assert_eq!(size(&mut ui), 32);
+
+    // At twice the default, rows are twice as tall and characters twice
+    // as wide: the long line takes more rows, a click lands on the line
+    // drawn there, and the terminal holds fewer rows and columns.
+    ui.workspace(|workspace, _, cx| workspace.set_font_size(26, cx));
+    ui.screenshot("settings-26");
+    ui.key("escape");
+    ui.aim_at_main();
+    ui.draw();
+    assert!(ui.row_count() > rows_before, "{rows_before}");
+    // The gutter is wider too: a digit of 16 and its padding.
+    let text_left = layout_sidebar_width() + 16. + 28.;
+    ui.click(text_left + 1., 28. + 30. + 40. * 2. + 20.);
+    assert_eq!(ui.caret(), (2, 0));
+    let (columns, rows) = terminal(&mut ui);
+    assert!(
+        columns < terminal_before.0 && rows < terminal_before.1,
+        "{:?} then {:?}",
+        terminal_before,
+        (columns, rows)
+    );
+    ui.screenshot("26");
+
+    // The marks that fold are beside the taller rows, and what is under a
+    // folded line takes none of them.
+    fs::write(
+        root.join("fold.py"),
+        "def f():\n    a = 1\n    b = 2\nend\n",
+    )
+    .unwrap();
+    ui.disk_changed(std::slice::from_ref(&root));
+    ui.click_row("fold.py");
+    ui.click(text_left - 8., 28. + 30. + 20.);
+    assert_eq!(ui.editor(|editor, _, _| editor.folded_lines()), [0]);
+    ui.click(text_left + 1., 28. + 30. + 40. + 20.);
+    assert_eq!(ui.caret(), (3, 0));
+    ui.screenshot("26-folded");
+    ui.click_row("sized.txt");
+
+    // Back to the default, everything is where it was.
+    ui.workspace(|workspace, _, cx| workspace.set_font_size(13, cx));
+    ui.draw();
+    assert_eq!(ui.row_count(), rows_before);
+    assert_eq!(terminal(&mut ui), terminal_before);
+    ui.click(TEXT_LEFT + 1., line_y(3));
+    assert_eq!(ui.caret(), (3, 0));
+    ui.wait_until("the default size to be written", |_| {
+        settings::load(&kept)
+            == Settings {
+                theme: ThemeChoice::Dark,
+                font_size: settings::DEFAULT_FONT_SIZE,
+            }
+    });
 }

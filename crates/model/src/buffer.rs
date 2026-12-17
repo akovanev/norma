@@ -715,6 +715,44 @@ impl Buffer {
         Position::new(position.line, line.len() - rest.len())
     }
 
+    /// The run of characters of one kind around `position`, as a double
+    /// click selects it: a word (letters, digits, `_`), a run of space or
+    /// one of punctuation. The character after `position` is taken, unless
+    /// only the one before it is part of a word (a click just past the end
+    /// of a word selects the word), or there is none after it. In an empty
+    /// line both ends are `position`.
+    pub fn word_at(&self, position: Position) -> (Position, Position) {
+        let position = self.clamp(position);
+        let text = &self.lines[position.line].text;
+        let (before, after) = text.split_at(position.offset);
+        let next = after.chars().next().map(char_kind);
+        let previous = before.chars().next_back().map(char_kind);
+        let kind = match (previous, next) {
+            (Some(CharKind::Word), Some(next)) if next != CharKind::Word => CharKind::Word,
+            (_, Some(next)) => next,
+            (Some(previous), None) => previous,
+            (None, None) => return (position, position),
+        };
+        let start = before.trim_end_matches(|character| char_kind(character) == kind);
+        let end = after.trim_start_matches(|character| char_kind(character) == kind);
+        (
+            Position::new(position.line, start.len()),
+            Position::new(position.line, text.len() - end.len()),
+        )
+    }
+
+    /// The whole of `line`, as a triple click selects it: from its start to
+    /// the start of the next line, or to its end if it is the last.
+    pub fn line_at(&self, line: usize) -> (Position, Position) {
+        let line = line.min(self.lines.len() - 1);
+        let end = if line + 1 < self.lines.len() {
+            Position::new(line + 1, 0)
+        } else {
+            self.line_end(line)
+        };
+        (Position::new(line, 0), end)
+    }
+
     pub fn line_start(&self, line: usize) -> Position {
         Position::new(line, 0)
     }
@@ -1230,6 +1268,40 @@ mod tests {
         assert_eq!(buffer.word_left(at(0, 14)), at(0, 12));
         assert_eq!(buffer.word_left(at(0, 12)), at(0, 4));
         assert_eq!(buffer.word_left(at(1, 0)), at(0, 20));
+    }
+
+    #[test]
+    fn a_word_is_found_around_a_place() {
+        let buffer = Buffer::new("let héllo_wörld = ✓✓(a);  \n\nend");
+        // Inside a word, at its start and just past its end: the word,
+        // letters of several bytes and all.
+        assert_eq!(buffer.word_at(at(0, 7)), (at(0, 4), at(0, 17)));
+        assert_eq!(buffer.word_at(at(0, 4)), (at(0, 4), at(0, 17)));
+        assert_eq!(buffer.word_at(at(0, 17)), (at(0, 4), at(0, 17)));
+        // Space, and punctuation, are runs of their own kind.
+        assert_eq!(buffer.word_at(at(0, 18)), (at(0, 18), at(0, 19)));
+        assert_eq!(buffer.word_at(at(0, 19)), (at(0, 19), at(0, 20)));
+        assert_eq!(buffer.word_at(at(0, 0)), (at(0, 0), at(0, 3)));
+        // "✓✓(" is one run of punctuation, three bytes a mark.
+        assert_eq!(buffer.word_at(at(0, 23)), (at(0, 20), at(0, 27)));
+        assert_eq!(buffer.word_at(at(0, 27)), (at(0, 27), at(0, 28)));
+        // At the end of the line, the space before it.
+        assert_eq!(buffer.word_at(at(0, 32)), (at(0, 30), at(0, 32)));
+        // An empty line has nothing to select, and the last word is found
+        // at the very end of the text.
+        assert_eq!(buffer.word_at(at(1, 0)), (at(1, 0), at(1, 0)));
+        assert_eq!(buffer.word_at(at(2, 3)), (at(2, 0), at(2, 3)));
+        // A place past the text is clamped first.
+        assert_eq!(buffer.word_at(at(9, 9)), (at(2, 0), at(2, 3)));
+    }
+
+    #[test]
+    fn a_line_is_taken_with_its_ending() {
+        let buffer = Buffer::new("one\r\ntwo");
+        assert_eq!(buffer.line_at(0), (at(0, 0), at(1, 0)));
+        assert_eq!(buffer.text_between(at(0, 0), at(1, 0)), "one\r\n");
+        assert_eq!(buffer.line_at(1), (at(1, 0), at(1, 3)));
+        assert_eq!(buffer.line_at(5), (at(1, 0), at(1, 3)));
     }
 
     #[test]

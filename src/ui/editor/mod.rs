@@ -24,6 +24,9 @@
 //!   with dead keys or an input method.
 //! - `saving` writes changes to disk, by itself a moment after each one,
 //!   and closes files without losing any.
+//! - `zoom` shows the text zoomed in and out, and by how much.
+//! - `restore` is what is remembered of the panes and their tabs between
+//!   runs, and bringing them back.
 
 mod changes;
 mod commands;
@@ -36,10 +39,12 @@ mod input;
 mod navigation;
 mod panes;
 mod preview;
+mod restore;
 mod rows;
 mod saving;
 mod tabs;
 mod views;
+mod zoom;
 
 use std::{
     cell::Cell,
@@ -49,10 +54,10 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, Div, ElementInputHandler, FocusHandle, HighlightStyle,
-    ListHorizontalSizingBehavior, ListState, MouseButton, Pixels, ScrollHandle, ShapedLine,
-    SharedString, Size, Stateful, StyledText, Task, UniformListScrollHandle, Window, canvas, div,
-    prelude::*, px, uniform_list,
+    AnyElement, Context, DispatchPhase, Div, ElementInputHandler, FocusHandle, HighlightStyle,
+    HitboxBehavior, ListHorizontalSizingBehavior, MouseButton, Pixels, ScrollEvent, ScrollHandle,
+    ShapedLine, SharedString, Size, Stateful, StyledText, Task, UniformListScrollHandle, Window,
+    canvas, div, prelude::*, px, uniform_list,
 };
 
 use self::changes::Changes;
@@ -61,21 +66,25 @@ pub use self::diff_view::{DIFF_HEADER_HEIGHT, DIFF_OPEN_RIGHT, DIFF_OPEN_WIDTH, 
 pub use self::image_view::Picture;
 use self::panes::PaneResize;
 use self::preview::Preview;
+pub use self::restore::LayoutMark;
 pub(crate) use self::saving::writes_settled;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
 pub use self::tabs::Sides;
+pub use self::zoom::{ZOOM_LABEL_MARGIN, ZOOM_NOTE_TIME};
 use self::{
     display::{
-        CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, LINE_HEIGHT, NOTES_HEIGHT, RowMark,
-        display_colors, display_offset, display_text, gutter_width, shape,
+        CODE_FONT, Gutter, NOTES_HEIGHT, RowMark, char_width, display_colors, display_offset,
+        display_text, font_size, gutter_width, line_height, shape,
     },
     find::Find,
     rows::{RIGHT_MARGIN, Rows, TextArea, piece, row_top},
     saving::Write,
+    zoom::ZoomState,
 };
 use super::{
     resize::{Edge, follow},
     theme::theme,
+    zoom::ZoomedList,
 };
 use crate::model::{
     buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, Position, ReadOnly, Selection},
@@ -198,8 +207,14 @@ struct Tab {
     /// drawn: it was put there from elsewhere.
     center: bool,
     /// Where a preview is scrolled to, and the heights of its parts; made
-    /// when the tab is first drawn.
-    list: Option<ListState>,
+    /// when the tab is first drawn. Measured again when the zoom changes.
+    list: Option<ZoomedList>,
+    /// The line to scroll to the top of the view when next drawn: it was
+    /// at the top when the tab was last open (`restore`).
+    top: Option<usize>,
+    /// The lines to fold once the file has been read: they were folded
+    /// when the tab was last open (`restore`).
+    refold: Option<Vec<usize>>,
 }
 
 impl Tab {
@@ -212,6 +227,8 @@ impl Tab {
             pending: None,
             center: false,
             list: None,
+            top: None,
+            refold: None,
         }
     }
 }
@@ -276,8 +293,13 @@ pub struct Editor {
     /// the buttons at the ends of the rows of tabs that hide and show
     /// them.
     sides: Sides,
+    /// The tab whose menu is open, and where it was right-clicked.
+    tab_menu: Option<tabs::TabMenu>,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
+    /// What the double or triple click that started the drag selected,
+    /// which the drag then extends by words or by lines.
+    selecting_whole: Option<commands::Whole>,
     /// The pane with the keyboard went away: give it to the one that is
     /// active now, when next drawn.
     refocus: bool,
@@ -308,6 +330,11 @@ pub struct Editor {
     /// The places the caret was in before it went elsewhere, for going
     /// back and forward.
     history: History,
+    /// What is shown of zooming the text in and out.
+    zoom: ZoomState,
+    /// Counts the renames of open files, so that what is remembered of
+    /// the tabs is remembered again under the new names (`layout_mark`).
+    renames: u64,
 }
 
 /// The tab being shown in the pane at `pane`, and the file it shows. Takes
@@ -348,9 +375,12 @@ impl Editor {
             sides: Sides {
                 sidebar: true,
                 terminal: false,
-                assistant: false,
+                // The assistant is shown from the start.
+                assistant: true,
             },
+            tab_menu: None,
             selecting: false,
+            selecting_whole: None,
             refocus: false,
             find: Find::new(cx.focus_handle(), cx.focus_handle()),
             composing: None,
@@ -363,6 +393,8 @@ impl Editor {
             held: Vec::new(),
             asking_git: false,
             history: History::default(),
+            zoom: ZoomState::default(),
+            renames: 0,
         };
         let pane = editor.new_pane(cx);
         editor.panes.push(pane);
@@ -629,6 +661,12 @@ impl Editor {
                         {
                             tab.selection = Selection::caret(buffer.clamp(position));
                         }
+                        // What was folded when the tab was last open.
+                        if let Some(buffer) = buffer
+                            && let Some(lines) = tab.refold.take()
+                        {
+                            tab.rows.fold_only(restore::foldable(buffer, lines));
+                        }
                     }
                 }
                 // What was found in the old text is not where it was.
@@ -771,6 +809,9 @@ impl Editor {
                 moved.push(file.id);
             }
         }
+        if !moved.is_empty() {
+            self.renames += 1;
+        }
         // Git knows a file by its name: under the new one it has another
         // text, or none.
         for id in moved {
@@ -813,7 +854,7 @@ impl Editor {
             .flex_1()
             .min_h_0()
             .font_family(CODE_FONT)
-            .text_size(px(FONT_SIZE))
+            .text_size(px(font_size()))
             .cursor_text()
             .track_focus(&pane.focus)
             .key_context("Editor");
@@ -824,8 +865,21 @@ impl Editor {
             })
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
+                    // Only for the wheel: it hides nothing under it.
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        // Cmd/Ctrl and the wheel zoom, and do not also
+                        // scroll: taken before the list has it.
+                        let zooming = editor.clone();
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture
+                                && event.modifiers.secondary(cx)
+                                && hitbox.should_handle_scroll(window)
+                            {
+                                cx.stop_propagation();
+                                zooming.update(cx, |editor, cx| editor.zoom_by_wheel(event, cx));
+                            }
+                        });
                         // Typed text comes from the system through this,
                         // to whichever pane has the keyboard.
                         let focus = editor
@@ -877,16 +931,27 @@ impl Editor {
 
         let scroll = tab.scroll.0.borrow().base_handle.clone();
         let mut offset = scroll.offset();
-        let top_line = tab.rows.line_at((-offset.y / px(LINE_HEIGHT)) as usize).0;
+        // The offset is of the rows as they were last drawn, which may have
+        // been at another size (a zoom, Settings).
+        let drawn_at = tab.rows.redrawn_at(line_height());
+        let resized = drawn_at.filter(|before| *before != line_height());
+        let top_line = tab
+            .rows
+            .line_at((-offset.y / px(drawn_at.unwrap_or(line_height()))) as usize)
+            .0;
         let wrap_width = word_wrap.then(|| width - gutter_width - px(RIGHT_MARGIN));
         let rewrapped = tab.rows.set_width(wrap_width);
         let refolded = tab.rows.refolded();
+        if let Some(before) = resized {
+            // Sideways, the same characters stay at the left edge.
+            offset.x *= line_height() / before;
+        }
         tab.rows.refresh(buffer, cx);
         // The caret is never in a line that is folded away: whatever put
         // it there (another pane, undo, Select All) unfolds the line.
         tab.rows
             .reveal(buffer, buffer.clamp(tab.selection.head).line, cx);
-        if rewrapped || refolded {
+        if rewrapped || refolded || resized.is_some() {
             // The line that was at the top stays there, whichever row it is
             // on now; wrapped text does not scroll sideways.
             offset.y = -row_top(tab.rows.first_row(top_line));
@@ -895,17 +960,24 @@ impl Editor {
             }
             scroll.set_offset(offset);
         }
+        // The line that was at the top when the tab was last open is at
+        // the top again.
+        if let Some(top) = tab.top.take() {
+            let line = top.min(buffer.line_count() - 1);
+            offset.y = -row_top(tab.rows.first_row(line));
+            scroll.set_offset(offset);
+        }
         // The caret was put here from elsewhere: out of view, it is
         // brought to the middle, where the lines around it show too.
         if tab.center && tab.pending.is_none() && size.height > px(0.) {
             tab.center = false;
             let (row, x) = tab.rows.place_of(buffer, tab.selection.head, window, cx);
             let top = row_top(row);
-            if top < -offset.y || top + px(LINE_HEIGHT) > -offset.y + size.height {
+            if top < -offset.y || top + px(line_height()) > -offset.y + size.height {
                 offset.y = (size.height / 2. - top).min(px(0.));
             }
             let text_width = width - gutter_width;
-            let margin = px(CHAR_WIDTH * 2.);
+            let margin = px(char_width() * 2.);
             if !tab.rows.wraps() && (x < -offset.x || x + margin > -offset.x + text_width) {
                 offset.x = (text_width / 2. - x).min(px(0.));
             }
@@ -1161,7 +1233,7 @@ impl Editor {
                         let left = x_of(shaped, start);
                         let mut width = x_of(shaped, end) - left;
                         if line_break {
-                            width += px(CHAR_WIDTH);
+                            width += px(char_width());
                         }
                         Some(
                             div()
@@ -1196,7 +1268,7 @@ impl Editor {
             drawn.push(
                 div()
                     .relative()
-                    .h(px(LINE_HEIGHT))
+                    .h(px(line_height()))
                     // Room for the line number, which the gutter draws.
                     .pl(gutter_width)
                     .pr(px(RIGHT_MARGIN))
@@ -1365,6 +1437,7 @@ impl Render for Editor {
                 .absolute()
                 .size_full(),
             )
+            .children(self.render_zoom(cx))
             .children(self.resizing.is_some().then(|| {
                 follow(
                     cx.entity(),

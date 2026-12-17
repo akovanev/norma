@@ -1,6 +1,6 @@
 //! Selecting text and copying it.
 
-use orion::ui::layout;
+use orion::{app::actions::FocusPreviousPane, ui::layout};
 
 use crate::harness::{CHAR, TEXT_LEFT, Ui, line_y, menu_titles, shortcut};
 
@@ -69,6 +69,75 @@ pub fn with_the_mouse() {
     assert_eq!(ui.copy(), None);
     ui.click_row("README.md");
     assert_eq!(ui.copy().as_deref(), Some("# Orion\n"));
+}
+
+pub fn words_and_lines() {
+    let mut ui = Ui::new("selecting-words");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+
+    // A double click selects the word under the mouse, and Copy copies
+    // it. "with" is drawn from column 13: the tab is four columns wide.
+    ui.double_click(TEXT_LEFT + 14.5 * CHAR, line_y(2));
+    assert_eq!(ui.selected().as_deref(), Some("with"));
+    assert_eq!(ui.copy().as_deref(), Some("with"));
+    ui.screenshot("word-selected");
+
+    // Just past the end of a word is still the word.
+    ui.double_click(TEXT_LEFT + 17.1 * CHAR, line_y(2));
+    assert_eq!(ui.copy().as_deref(), Some("with"));
+
+    // On space or punctuation, the run of it: the tab, and the "#".
+    ui.double_click(TEXT_LEFT + 1. * CHAR, line_y(2));
+    assert_eq!(ui.copy().as_deref(), Some("\t"));
+    ui.double_click(TEXT_LEFT + 0.2 * CHAR, line_y(0));
+    assert_eq!(ui.copy().as_deref(), Some("#"));
+
+    // A drag that goes on from a double click takes whole words, either
+    // way: from "indented" on into "a", from "with" on into "last", and
+    // back into "Orion".
+    ui.double_click_drag(
+        (TEXT_LEFT + 6. * CHAR, line_y(2)),
+        (TEXT_LEFT + 18.3 * CHAR, line_y(2)),
+    );
+    assert_eq!(ui.copy().as_deref(), Some("indented with a"));
+    ui.double_click_drag(
+        (TEXT_LEFT + 15. * CHAR, line_y(2)),
+        (TEXT_LEFT + 2. * CHAR, line_y(3)),
+    );
+    assert_eq!(ui.copy().as_deref(), Some("with a tab\nlast"));
+    ui.double_click_drag(
+        (TEXT_LEFT + 15. * CHAR, line_y(2)),
+        (TEXT_LEFT + 2. * CHAR, line_y(0)),
+    );
+    assert_eq!(ui.copy().as_deref(), Some("Orion\n\n\tindented with"));
+
+    // A triple click selects the whole line, with its line break.
+    ui.triple_click(TEXT_LEFT + 6. * CHAR, line_y(2));
+    assert_eq!(ui.copy().as_deref(), Some("\tindented with a tab\n"));
+    ui.screenshot("line-selected-by-triple-click");
+
+    // Letters of several bytes are part of a word.
+    ui.click_row("unicode.txt");
+    ui.double_click(TEXT_LEFT + 8.5 * CHAR, line_y(0));
+    assert_eq!(ui.copy().as_deref(), Some("wörld"));
+
+    // A plain click after all that leaves only a caret.
+    ui.click(TEXT_LEFT + 2.5 * CHAR, line_y(0));
+    assert_eq!(ui.copy(), None);
+
+    // A word selected in one pane is not selected in another that shows
+    // the same file.
+    ui.click_row("README.md");
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    ui.key(shortcut('\\'));
+    let right_text_left = layout::SIDEBAR_WIDTH + 320. + 1. + 36.;
+    ui.double_click(right_text_left + 14.5 * CHAR, line_y(2));
+    assert_eq!(ui.active_pane(), 1);
+    assert_eq!(ui.selected().as_deref(), Some("with"));
+    ui.action(FocusPreviousPane);
+    assert_eq!(ui.selected(), None);
 }
 
 pub fn from_the_menu() {

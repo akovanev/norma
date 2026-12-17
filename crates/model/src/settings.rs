@@ -4,7 +4,7 @@
 //! The file is JSON:
 //!
 //! ```json
-//! { "theme": "system" }
+//! { "theme": "system", "font_size": 13 }
 //! ```
 //!
 //! A file that is missing, or that can't be understood, gives the defaults:
@@ -12,6 +12,7 @@
 
 use std::{
     env, fs, io,
+    ops::RangeInclusive,
     path::{Path, PathBuf},
 };
 
@@ -40,17 +41,51 @@ impl ThemeChoice {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+/// The size of the code font when nothing else is chosen, in points.
+pub const DEFAULT_FONT_SIZE: u32 = 13;
+/// The sizes of the code font there are to choose from.
+pub const FONT_SIZES: RangeInclusive<u32> = 8..=32;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
     /// Anything unknown in the file, such as a theme of a newer version,
     /// reads as the default.
     #[serde(default, deserialize_with = "theme_or_default")]
     pub theme: ThemeChoice,
+    /// The size of the text of files and terminals. Anything but a whole
+    /// number in [`FONT_SIZES`] reads as [`DEFAULT_FONT_SIZE`].
+    #[serde(
+        default = "default_font_size",
+        deserialize_with = "font_size_or_default"
+    )]
+    pub font_size: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::default(),
+            font_size: DEFAULT_FONT_SIZE,
+        }
+    }
 }
 
 fn theme_or_default<'de, D: serde::Deserializer<'de>>(from: D) -> Result<ThemeChoice, D::Error> {
     let value = serde_json::Value::deserialize(from)?;
     Ok(serde_json::from_value(value).unwrap_or_default())
+}
+
+fn default_font_size() -> u32 {
+    DEFAULT_FONT_SIZE
+}
+
+fn font_size_or_default<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    let value = serde_json::Value::deserialize(from)?;
+    Ok(value
+        .as_u64()
+        .and_then(|size| u32::try_from(size).ok())
+        .filter(|size| FONT_SIZES.contains(size))
+        .unwrap_or(DEFAULT_FONT_SIZE))
 }
 
 /// Where the settings are kept on this system, if it says where such
@@ -108,13 +143,15 @@ mod tests {
     fn saved_settings_are_read_back() {
         let file = temp_file("round-trip");
         for theme in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
-            let settings = Settings { theme };
-            save(&file, &settings).unwrap();
-            assert_eq!(load(&file), settings);
+            for font_size in [8, DEFAULT_FONT_SIZE, 32] {
+                let settings = Settings { theme, font_size };
+                save(&file, &settings).unwrap();
+                assert_eq!(load(&file), settings);
+            }
         }
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "{\n  \"theme\": \"light\"\n}\n"
+            "{\n  \"theme\": \"light\",\n  \"font_size\": 32\n}\n"
         );
         fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();
     }
@@ -138,6 +175,40 @@ mod tests {
         // What is understood is kept, whatever else is in the file.
         fs::write(&file, "{\"theme\": \"dark\", \"font\": \"big\"}").unwrap();
         assert_eq!(load(&file).theme, ThemeChoice::Dark);
+        assert_eq!(load(&file).font_size, DEFAULT_FONT_SIZE);
+        fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_font_size_out_of_range_is_the_default() {
+        let file = temp_file("font-size");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for (json, size) in [
+            ("{}", DEFAULT_FONT_SIZE),
+            ("{\"font_size\": 8}", 8),
+            ("{\"font_size\": 20}", 20),
+            ("{\"font_size\": 32}", 32),
+            ("{\"font_size\": 7}", DEFAULT_FONT_SIZE),
+            ("{\"font_size\": 33}", DEFAULT_FONT_SIZE),
+            ("{\"font_size\": 0}", DEFAULT_FONT_SIZE),
+            ("{\"font_size\": -14}", DEFAULT_FONT_SIZE),
+            ("{\"font_size\": 14.5}", DEFAULT_FONT_SIZE),
+            ("{\"font_size\": 99999999999}", DEFAULT_FONT_SIZE),
+            ("{\"font_size\": \"big\"}", DEFAULT_FONT_SIZE),
+            ("{\"font_size\": null}", DEFAULT_FONT_SIZE),
+        ] {
+            fs::write(&file, json).unwrap();
+            assert_eq!(load(&file).font_size, size, "{json}");
+        }
+        // A size out of range leaves the theme as it was chosen.
+        fs::write(&file, "{\"theme\": \"light\", \"font_size\": 100}").unwrap();
+        assert_eq!(
+            load(&file),
+            Settings {
+                theme: ThemeChoice::Light,
+                font_size: DEFAULT_FONT_SIZE,
+            }
+        );
         fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();
     }
 

@@ -18,6 +18,7 @@ pub mod terminal;
 pub(crate) mod theme;
 pub mod tree_actions;
 pub mod workspace;
+pub(crate) mod zoom;
 
 use gpui::{Context, PromptLevel, Window};
 

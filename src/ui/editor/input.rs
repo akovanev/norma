@@ -17,7 +17,7 @@ use gpui::{
 use super::{
     Editor, OpenFile, Tab,
     commands::position_at,
-    display::{LINE_HEIGHT, gutter_width},
+    display::{gutter_width, line_height},
     rows::row_top,
     shown_in,
 };
@@ -210,7 +210,7 @@ impl EntityInputHandler for Editor {
         let width = if end_row == row { end - start } else { px(0.) };
         Some(Bounds::new(
             point(left + start, list.top() + scrolled.y + row_top(row)),
-            size(width, px(LINE_HEIGHT)),
+            size(width, px(line_height())),
         ))
     }
 

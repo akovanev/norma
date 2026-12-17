@@ -32,8 +32,9 @@ use crate::{
     },
     ui::{
         editor::display::CODE_FONT,
-        icons::{self, icon},
+        icons::{self, ICON_SIZE, icon},
         theme::{syntax_color, theme},
+        zoom::scaled,
     },
 };
 
@@ -339,7 +340,7 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
             };
             div()
                 .pt_2()
-                .text_size(px(size))
+                .text_size(scaled(size))
                 .line_height(relative(1.3))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_color(theme.text)
@@ -382,7 +383,7 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
                         .child(
                             div()
                                 .flex_none()
-                                .w(px(marker_width))
+                                .w(scaled(marker_width))
                                 .flex()
                                 .justify_end()
                                 .text_color(theme.text_muted)
@@ -401,7 +402,7 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
             .into_any_element(),
         Shown::Rule => div()
             .my_1()
-            .h(px(2.))
+            .h(scaled(2.))
             .flex_none()
             .bg(theme.border)
             .into_any_element(),
@@ -502,8 +503,9 @@ fn text(words: &Words, ids: &mut usize, on_link: &OnLink) -> AnyElement {
         .into_any_element()
 }
 
-/// A Mermaid diagram, at its own size or the width there is, whichever
-/// is less; or, when it can't be drawn, why, over its text.
+/// A Mermaid diagram, at its own size (zoomed: larger than the pixels it
+/// was made with past 200%) or the width there is, whichever is less;
+/// or, when it can't be drawn, why, over its text.
 fn diagram(diagram: &Diagram, ids: &mut usize) -> AnyElement {
     let theme = theme();
     match &diagram.picture {
@@ -514,10 +516,10 @@ fn diagram(diagram: &Diagram, ids: &mut usize) -> AnyElement {
             .justify_center()
             .child(
                 img(picture.image.clone())
-                    .w(px(picture.width))
+                    .w(scaled(picture.width))
                     .max_w_full()
-                    .h(px(picture.height))
-                    .object_fit(ObjectFit::ScaleDown),
+                    .h(scaled(picture.height))
+                    .object_fit(ObjectFit::Contain),
             )
             .into_any_element(),
         Err(problem) => div()
@@ -527,7 +529,7 @@ fn diagram(diagram: &Diagram, ids: &mut usize) -> AnyElement {
             .gap_1()
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(scaled(12.))
                     .text_color(theme.warning)
                     .child(problem.clone()),
             )
@@ -562,8 +564,8 @@ fn code(
     let copied = text.clone();
     let copy = div()
         .id(("copy-code", next(ids)))
-        .w(px(20.))
-        .h(px(20.))
+        .w(scaled(20.))
+        .h(scaled(20.))
         .flex()
         .items_center()
         .justify_center()
@@ -573,7 +575,7 @@ fn code(
         .on_click(move |_, _, cx| {
             cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
         })
-        .child(icon(icons::COPY, theme.text_muted));
+        .child(icon(icons::COPY, theme.text_muted).size(scaled(ICON_SIZE)));
     div()
         .rounded_md()
         .bg(theme.code_block)
@@ -582,7 +584,7 @@ fn code(
         .overflow_hidden()
         .child(
             div()
-                .h(px(24.))
+                .h(scaled(24.))
                 .pl_3()
                 .pr_1()
                 .flex()
@@ -590,7 +592,7 @@ fn code(
                 .justify_between()
                 .border_b_1()
                 .border_color(theme.border)
-                .text_size(px(11.))
+                .text_size(scaled(11.))
                 .text_color(theme.text_muted)
                 .child(if language.is_empty() {
                     SharedString::from("code")
@@ -609,7 +611,7 @@ fn code(
                 .px_3()
                 .py_2()
                 .font_family(CODE_FONT)
-                .text_size(px(12.5))
+                .text_size(scaled(12.5))
                 .line_height(relative(1.5))
                 .whitespace_nowrap()
                 .text_color(theme.text)

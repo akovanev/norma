@@ -18,15 +18,25 @@ use gpui::{
 };
 
 use super::{AssistantPanel, ChatId};
-use crate::ui::theme::theme;
+use crate::ui::{theme::theme, zoom::zoomed};
 
-/// How tall a row of the message is, and the size of its letters.
-pub(super) const LINE: f32 = 20.;
+/// How tall a row of the message is, and the size of its letters, at
+/// 100%: both grow and shrink with the zoom ([`line`], [`font_size`]).
+const LINE: f32 = 20.;
 const FONT_SIZE: f32 = 13.;
 /// How many rows the field shows at the least and at the most; a longer
 /// message scrolls.
 const MIN_ROWS: f32 = 2.;
 const MAX_ROWS: f32 = 8.;
+
+/// How tall a row of the message is now, in whole pixels.
+pub(super) fn line() -> Pixels {
+    zoomed(LINE).round()
+}
+
+fn font_size() -> Pixels {
+    zoomed(FONT_SIZE)
+}
 
 /// Where the rows of a message were last drawn.
 #[derive(Default)]
@@ -45,10 +55,12 @@ pub(super) struct Layout {
     /// Where the caret was, and how long the text, when the caret was
     /// last brought into view.
     seen: Option<(usize, usize)>,
+    /// How tall a row was, at the zoom it was drawn at.
+    line: Pixels,
 }
 
-fn height_of(line: &WrappedLine) -> Pixels {
-    line.size(px(LINE)).height.max(px(LINE))
+fn height_of(line: &WrappedLine, row: Pixels) -> Pixels {
+    line.size(row).height.max(row)
 }
 
 impl Layout {
@@ -67,13 +79,13 @@ impl Layout {
             let last = start + line.len();
             if index <= last {
                 let place = line
-                    .position_for_index(index.saturating_sub(*start), px(LINE))
+                    .position_for_index(index.saturating_sub(*start), self.line)
                     .unwrap_or_default();
                 return point(place.x, top + place.y);
             }
-            top += height_of(line);
+            top += height_of(line, self.line);
         }
-        point(px(0.), (top - px(LINE)).max(px(0.)))
+        point(px(0.), (top - self.line).max(px(0.)))
     }
 
     /// The place in the text nearest to `place`, counted from the top
@@ -84,10 +96,10 @@ impl Layout {
         }
         let mut top = px(0.);
         for (line, start) in self.lines.iter().zip(&self.starts) {
-            let height = height_of(line);
+            let height = height_of(line, self.line);
             if place.y < top + height {
                 let within = point(place.x.max(px(0.)), place.y - top);
-                let index = match line.closest_index_for_position(within, px(LINE)) {
+                let index = match line.closest_index_for_position(within, self.line) {
                     Ok(index) | Err(index) => index,
                 };
                 return start + index.min(line.len());
@@ -108,16 +120,16 @@ impl Layout {
     /// The place one row above `index`, or the start of the text.
     pub(super) fn above(&self, index: usize) -> usize {
         let place = self.place_of(index);
-        if place.y < px(LINE / 2.) {
+        if place.y < self.line / 2. {
             return 0;
         }
-        self.index_at_place(point(place.x, place.y - px(LINE / 2.)))
+        self.index_at_place(point(place.x, place.y - self.line / 2.))
     }
 
     /// The place one row below `index`, or the end of the text.
     pub(super) fn below(&self, index: usize) -> usize {
         let place = self.place_of(index);
-        let below = place.y + px(LINE * 1.5);
+        let below = place.y + self.line * 1.5;
         if below >= self.content {
             return self.len();
         }
@@ -146,7 +158,7 @@ impl Layout {
                 self.origin.x + start.x,
                 self.origin.y + start.y - self.scroll,
             ),
-            size(width, px(LINE)),
+            size(width, self.line),
         )
     }
 }
@@ -183,7 +195,7 @@ fn shape(
     };
     window
         .text_system()
-        .shape_text(text.clone(), px(FONT_SIZE), &runs, Some(width), None)
+        .shape_text(text.clone(), font_size(), &runs, Some(width), None)
         .map(|lines| lines.into_iter().collect())
         .unwrap_or_default()
 }
@@ -241,11 +253,12 @@ impl Element for Input {
                 .map(|(text, ..)| text)
                 .unwrap_or_default();
             let lines = shape(&text, None, &measured, width, window);
-            let content = lines.iter().map(height_of).sum::<Pixels>();
-            size(
-                width,
-                content.clamp(px(MIN_ROWS * LINE), px(MAX_ROWS * LINE)),
-            )
+            let row = line();
+            let content = lines
+                .iter()
+                .map(|line| height_of(line, row))
+                .sum::<Pixels>();
+            size(width, content.clamp(row * MIN_ROWS, row * MAX_ROWS))
         });
         let _ = cx;
         (id, font)
@@ -275,7 +288,9 @@ impl Element for Input {
             starts.push(start);
             start += line.len() + 1;
         }
-        laid.content = lines.iter().map(height_of).sum();
+        let row = line();
+        laid.line = row;
+        laid.content = lines.iter().map(|line| height_of(line, row)).sum();
         laid.lines = lines;
         laid.starts = starts;
         laid.origin = bounds.origin;
@@ -287,8 +302,8 @@ impl Element for Input {
             laid.seen = Some((head, text.len()));
             if caret.y < laid.scroll {
                 laid.scroll = caret.y;
-            } else if caret.y + px(LINE) > laid.scroll + laid.view {
-                laid.scroll = caret.y + px(LINE) - laid.view;
+            } else if caret.y + row > laid.scroll + laid.view {
+                laid.scroll = caret.y + row - laid.view;
             }
         }
         laid.scroll_by(px(0.));
@@ -311,16 +326,16 @@ impl Element for Input {
                 if right > left {
                     selected.push(Bounds::new(
                         in_window(point(left, top), &laid),
-                        size(right - left, px(LINE)),
+                        size(right - left, row),
                     ));
                 }
-                top += px(LINE);
+                top += row;
             }
         }
         let caret = focused.then(|| {
             Bounds::new(
                 in_window(point(caret.x, caret.y + px(2.)), &laid),
-                size(px(1.5), px(LINE - 4.)),
+                size(px(1.5), row - px(4.)),
             )
         });
         drop(laid);
@@ -336,7 +351,7 @@ impl Element for Input {
             };
             window
                 .text_system()
-                .shape_text(hint, px(FONT_SIZE), &[run], Some(width), Some(1))
+                .shape_text(hint, font_size(), &[run], Some(width), Some(1))
                 .ok()
                 .and_then(|lines| lines.into_iter().next())
         });
@@ -374,13 +389,14 @@ impl Element for Input {
                 window.paint_quad(fill(*selected, theme.selection));
             }
             let layout = painted.layout.borrow();
+            let row = layout.line;
             let mut top = bounds.top() - layout.scroll;
             for line in &layout.lines {
-                let height = height_of(line);
+                let height = height_of(line, row);
                 if top + height > bounds.top() && top < bounds.bottom() {
                     line.paint(
                         point(bounds.left(), top),
-                        px(LINE),
+                        row,
                         TextAlign::Left,
                         None,
                         window,
@@ -391,7 +407,7 @@ impl Element for Input {
                 top += height;
             }
             if let Some(hint) = &painted.hint {
-                hint.paint(bounds.origin, px(LINE), TextAlign::Left, None, window, cx)
+                hint.paint(bounds.origin, row, TextAlign::Left, None, window, cx)
                     .ok();
             }
             if let Some(caret) = painted.caret {

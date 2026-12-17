@@ -105,6 +105,10 @@ actions!(
 // app wherever the keyboard focus is, as the first ones do.
 actions!(orion, [Fold, Unfold, FoldAll, UnfoldAll]);
 
+// Drawing the text larger and smaller, in every window: View → Zoom. They
+// reach the app wherever the keyboard focus is, as the first ones do.
+actions!(orion, [ZoomIn, ZoomOut, ResetZoom]);
+
 // Showing a file as a document beside it: Markdown, or an API's spec.
 actions!(orion, [OpenPreviewToSide]);
 

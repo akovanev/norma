@@ -18,7 +18,7 @@ use orion::ui::assistant::{
     ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow,
 };
 
-use orion::ui::layout::ASSISTANT_WIDTH;
+use orion::ui::layout::{ASSISTANT_WIDTH, RowButton, row_button_x};
 
 use crate::harness::{Ui, shortcut};
 
@@ -1653,8 +1653,9 @@ pub fn hiding_sides() {
     let assistant = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.is_open());
     assert!(sidebar(&mut ui) && !assistant(&mut ui));
 
-    // The third button from the right end of the row of tabs hides it.
-    let sidebar_button = (WINDOW.0 - 34. * 3. - 17., 28. + 15.);
+    // The first button after the line, at the right end of the row of
+    // tabs, hides it.
+    let sidebar_button = (row_button_x(WINDOW.0, RowButton::Sidebar), 28. + 15.);
     ui.click(sidebar_button.0, sidebar_button.1);
     assert!(!sidebar(&mut ui));
     // The text has the room, and the keyboard.
@@ -1680,12 +1681,12 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.action(orion::app::actions::ShowExplorer);
 
-    // The button before the split button shows the assistant, and,
+    // The last button of the row shows the assistant, and,
     // beside the panel now, hides it.
-    ui.click(WINDOW.0 - 34. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
     assert!(assistant(&mut ui));
     ui.screenshot("assistant");
-    ui.click(PANEL_LEFT - 34. - 17., 28. + 15.);
+    ui.click(row_button_x(PANEL_LEFT, RowButton::Assistant), 28. + 15.);
     assert!(!assistant(&mut ui));
     // The keys go back to the text.
     ui.type_text("y");
@@ -1697,10 +1698,10 @@ pub fn hiding_sides() {
     // A plain shell, never the one of whoever runs the test.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
     assert!(!terminal(&mut ui));
-    ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(terminal(&mut ui));
     ui.screenshot("terminal");
-    ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(!terminal(&mut ui));
 
     // Both hidden: the text has the whole window.
@@ -1715,14 +1716,17 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.click(sidebar_button.0, sidebar_button.1);
     assert!(!sidebar(&mut ui));
-    ui.click(WINDOW.0 - 34. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
     assert!(assistant(&mut ui));
     // With no sidebar, as wide as it starts.
-    ui.click(WINDOW.0 - ASSISTANT_WIDTH - 34. - 17., 28. + 15.);
+    ui.click(
+        row_button_x(WINDOW.0 - ASSISTANT_WIDTH, RowButton::Assistant),
+        28. + 15.,
+    );
     assert!(!assistant(&mut ui));
-    ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(terminal(&mut ui));
-    ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(!terminal(&mut ui));
     ui.click_row("README.md");
     ui.action(ToggleAssistant);
@@ -1925,6 +1929,7 @@ pub fn links() {
         "`src/gone.rs` is nowhere.",
         "[The readme](README.md#L3) and `true` and `cargo test`.",
         "`src/ui` is a folder.",
+        "`other.py`, in `draw()`.",
     ];
     ui.assistant(|assistant, _, cx| {
         let events = links
@@ -2038,6 +2043,14 @@ pub fn links() {
     assert!(ui.workspace(|workspace, _, _| workspace.sidebar_is_open()));
     assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
     ui.screenshot("followed-folder");
+    // A name after a file: where that file declares it, though another
+    // does too. The name is past the file's and the words between.
+    let (x, y) = start(&mut ui, 8);
+    ui.click(x + 100., y);
+    ui.wait_until("draw of other.py", |ui| {
+        shown(ui).as_deref() == Some("other.py") && ui.caret() == (1, 8)
+    });
+    ui.action(orion::app::actions::GoBack);
 
     // A drag along a link selects it and goes nowhere.
     let (x, y) = start(&mut ui, 0);

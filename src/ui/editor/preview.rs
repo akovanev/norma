@@ -22,8 +22,8 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Context, Div, FontWeight, Hsla, ListAlignment, ListState, SharedString,
-    Window, div, list, prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, ListAlignment, ListState, Pixels,
+    SharedString, Window, div, list, prelude::*, px, relative,
 };
 
 use super::{Editor, FileId, display::CODE_FONT};
@@ -32,6 +32,7 @@ use crate::{
     ui::{
         markdown_view::{self, Diagram, Diagrams, OnLink, Shown, TEXT_SIZE},
         theme::{is_dark, theme},
+        zoom::{ZoomedList, at_zoom, scaled, wheel_zooms},
     },
 };
 
@@ -251,6 +252,11 @@ impl Preview {
     pub(super) fn id(&self) -> FileId {
         self.id
     }
+
+    /// The open file it is a preview of.
+    pub(super) fn source(&self) -> FileId {
+        self.file
+    }
 }
 
 impl Editor {
@@ -301,27 +307,7 @@ impl Editor {
         let Some(kind) = Kind::of(&file.path) else {
             return;
         };
-        let source = file.id;
-        let id = match self.previews.iter().find(|preview| preview.file == source) {
-            Some(preview) => preview.id,
-            None => {
-                let id = FileId(self.next_id);
-                self.next_id += 1;
-                self.previews.push(Preview {
-                    id,
-                    file: source,
-                    kind,
-                    items: Vec::new(),
-                    hashes: Vec::new(),
-                    made_of: None,
-                    made_dark: false,
-                    diagrams: HashMap::new(),
-                    making: false,
-                    problem: None,
-                });
-                id
-            }
-        };
+        let id = self.preview_of(file.id, kind);
         let shown = self
             .panes
             .iter()
@@ -344,6 +330,29 @@ impl Editor {
         self.panes[target].tabs_scroll.scroll_to_item(index);
         self.refresh_preview(id, cx);
         cx.notify();
+    }
+
+    /// The preview of the open file `source`, made with no tab if it has
+    /// none yet. It is drawn once its file has been read.
+    pub(super) fn preview_of(&mut self, source: FileId, kind: Kind) -> FileId {
+        if let Some(preview) = self.previews.iter().find(|preview| preview.file == source) {
+            return preview.id;
+        }
+        let id = FileId(self.next_id);
+        self.next_id += 1;
+        self.previews.push(Preview {
+            id,
+            file: source,
+            kind,
+            items: Vec::new(),
+            hashes: Vec::new(),
+            made_of: None,
+            made_dark: false,
+            diagrams: HashMap::new(),
+            making: false,
+            problem: None,
+        });
+        id
     }
 
     /// Makes the preview `id` again if the text of its file is not the one
@@ -519,8 +528,10 @@ impl Editor {
         let tab = pane.tabs.get_mut(active)?;
         let state = tab
             .list
-            .get_or_insert_with(|| ListState::new(count, ListAlignment::Top, px(600.)))
-            .clone();
+            .get_or_insert_with(|| {
+                ZoomedList::new(ListState::new(count, ListAlignment::Top, px(600.)))
+            })
+            .at_zoom();
         if state.item_count() != count {
             state.reset(count);
         }
@@ -531,18 +542,27 @@ impl Editor {
             })
         })
         .size_full();
+        let zooming = cx.entity();
         let body = div()
             .flex_1()
             .min_h_0()
+            .relative()
             .bg(theme.background)
-            .text_size(px(TEXT_SIZE))
-            .line_height(relative(1.55))
             .text_color(theme.text)
             // The keyboard is here while the pane is the active one,
             // though no key does anything to what is shown.
             .track_focus(&pane.focus)
             .key_context("Preview")
-            .child(document);
+            .child(at_zoom(
+                div()
+                    .size_full()
+                    .text_size(scaled(TEXT_SIZE))
+                    .line_height(relative(1.55))
+                    .child(document),
+            ))
+            .child(wheel_zooms(move |event, _, cx| {
+                zooming.update(cx, |editor, cx| editor.zoom_by_wheel(event, cx));
+            }));
         let note = problem.map(|problem| {
             div()
                 .flex_none()
@@ -610,7 +630,7 @@ impl Editor {
                 .pb_1()
                 .border_b_1()
                 .border_color(theme().border)
-                .text_size(px(21.))
+                .text_size(scaled(21.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Schemas")
                 .into_any_element(),
@@ -710,6 +730,20 @@ impl Editor {
         Some(lines)
     }
 
+    /// Where item `item` of the preview of the file shown in the active
+    /// pane is drawn, if it is in view. For tests.
+    pub fn preview_item_bounds(&self, item: usize) -> Option<Bounds<Pixels>> {
+        let (_, file) = self.shown()?;
+        let preview = self
+            .previews
+            .iter()
+            .find(|preview| preview.file == file.id)?;
+        self.panes
+            .iter()
+            .filter_map(|pane| pane.tab().filter(|tab| tab.file == preview.id))
+            .find_map(|tab| tab.list.as_ref()?.bounds_for_item(item))
+    }
+
     /// Whether the preview of the file shown in the active pane was made
     /// for the dark theme; `None` when it has none or is not made yet.
     /// For tests.
@@ -763,7 +797,7 @@ fn render_head(head: &Head, ids: &mut usize, on_link: &OnLink) -> AnyElement {
             .rounded_sm()
             .border_1()
             .border_color(color.opacity(0.6))
-            .text_size(px(11.))
+            .text_size(scaled(11.))
             .text_color(color)
             .child(text)
     };
@@ -781,7 +815,7 @@ fn render_head(head: &Head, ids: &mut usize, on_link: &OnLink) -> AnyElement {
                         .child(
                             div()
                                 .font_family(CODE_FONT)
-                                .text_size(px(12.5))
+                                .text_size(scaled(12.5))
                                 .child(url.clone()),
                         )
                         .children(description.clone().map(|description| {
@@ -800,7 +834,7 @@ fn render_head(head: &Head, ids: &mut usize, on_link: &OnLink) -> AnyElement {
                 .gap_3()
                 .child(
                     div()
-                        .text_size(px(26.))
+                        .text_size(scaled(26.))
                         .line_height(relative(1.3))
                         .font_weight(FontWeight::SEMIBOLD)
                         .child(head.title.clone()),
@@ -839,7 +873,7 @@ fn render_group(
                 .pb_1()
                 .border_b_1()
                 .border_color(theme.border)
-                .text_size(px(21.))
+                .text_size(scaled(21.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .child(name.clone()),
         )
@@ -857,7 +891,7 @@ fn render_group(
 fn section_label(text: &'static str) -> Div {
     div()
         .pt_1()
-        .text_size(px(11.))
+        .text_size(scaled(11.))
         .font_weight(FontWeight::BOLD)
         .text_color(theme().text_muted)
         .child(text)
@@ -880,7 +914,7 @@ fn status_color(status: &str) -> Hsla {
 fn kind(text: &str) -> Div {
     div()
         .font_family(CODE_FONT)
-        .text_size(px(12.5))
+        .text_size(scaled(12.5))
         .text_color(theme().link)
         .child(SharedString::from(text.to_string()))
 }
@@ -903,7 +937,7 @@ fn entry(head: Vec<Div>, detail: Option<String>) -> Div {
         .children(detail.filter(|detail| !detail.is_empty()).map(|detail| {
             div()
                 .pl_3()
-                .text_size(px(12.5))
+                .text_size(scaled(12.5))
                 .text_color(theme().text_muted)
                 .child(SharedString::from(detail))
         }))
@@ -914,7 +948,7 @@ fn name(text: &str, required: bool) -> Div {
     div()
         .flex()
         .font_family(CODE_FONT)
-        .text_size(px(12.5))
+        .text_size(scaled(12.5))
         .font_weight(FontWeight::SEMIBOLD)
         .child(SharedString::from(text.to_string()))
         .when(required, |name| {
@@ -926,7 +960,7 @@ fn name(text: &str, required: bool) -> Div {
 /// goes, a media type.
 fn aside(text: &str) -> Div {
     div()
-        .text_size(px(11.5))
+        .text_size(scaled(11.5))
         .text_color(theme().text_muted)
         .child(SharedString::from(text.to_string()))
 }
@@ -935,7 +969,7 @@ fn method_badge(method: Method) -> Div {
     let color = theme().method_color(method);
     div()
         .flex_none()
-        .w(px(64.))
+        .w(scaled(64.))
         .py_0p5()
         .flex()
         .justify_center()
@@ -943,7 +977,7 @@ fn method_badge(method: Method) -> Div {
         .bg(color.opacity(0.16))
         .border_1()
         .border_color(color.opacity(0.5))
-        .text_size(px(11.5))
+        .text_size(scaled(11.5))
         .font_weight(FontWeight::BOLD)
         .text_color(color)
         .child(method.name())
@@ -967,7 +1001,7 @@ fn render_operation(item: &OperationItem, ids: &mut usize, on_link: &OnLink) -> 
             div()
                 .flex_none()
                 .font_family(CODE_FONT)
-                .text_size(px(13.))
+                .text_size(scaled(13.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when(operation.deprecated, |path| path.line_through())
                 .child(SharedString::from(operation.path.clone())),
@@ -984,7 +1018,7 @@ fn render_operation(item: &OperationItem, ids: &mut usize, on_link: &OnLink) -> 
             header.child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(scaled(11.))
                     .text_color(theme.warning)
                     .child("deprecated"),
             )
@@ -1003,7 +1037,7 @@ fn render_operation(item: &OperationItem, ids: &mut usize, on_link: &OnLink) -> 
             div()
                 .flex()
                 .gap_2()
-                .text_size(px(12.))
+                .text_size(scaled(12.))
                 .text_color(theme.text_muted)
                 .child("Operation")
                 .child(
@@ -1042,7 +1076,7 @@ fn render_operation(item: &OperationItem, ids: &mut usize, on_link: &OnLink) -> 
         if let Some(description) = &body.description {
             details = details.child(
                 div()
-                    .text_size(px(12.5))
+                    .text_size(scaled(12.5))
                     .text_color(theme.text_muted)
                     .child(SharedString::from(description.clone())),
             );
@@ -1054,11 +1088,11 @@ fn render_operation(item: &OperationItem, ids: &mut usize, on_link: &OnLink) -> 
             let mut head = vec![
                 div()
                     .font_family(CODE_FONT)
-                    .text_size(px(12.5))
+                    .text_size(scaled(12.5))
                     .font_weight(FontWeight::BOLD)
                     .text_color(status_color(&response.status))
                     .child(SharedString::from(response.status.clone())),
-                div().text_size(px(12.5)).child(SharedString::from(
+                div().text_size(scaled(12.5)).child(SharedString::from(
                     response.description.clone().unwrap_or_default(),
                 )),
             ];
@@ -1100,7 +1134,7 @@ fn render_schema(item: &SchemaItem, ids: &mut usize, on_link: &OnLink) -> AnyEle
                 .child(
                     div()
                         .font_family(CODE_FONT)
-                        .text_size(px(13.5))
+                        .text_size(scaled(13.5))
                         .font_weight(FontWeight::BOLD)
                         .child(SharedString::from(schema.name.clone())),
                 )

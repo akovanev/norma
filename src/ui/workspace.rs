@@ -21,13 +21,17 @@ use gpui::{
 use super::{
     alert,
     assistant::{AssistantEvent, AssistantPanel},
-    editor::{Editor, Sides},
+    editor::{
+        Editor, LayoutMark, Sides,
+        display::{set_font_size, set_zoom, zoom},
+    },
     layout::{
         ASSISTANT_MIN_WIDTH, ASSISTANT_WIDTH, EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT,
         PALETTE_TOP, PANEL_HEIGHT, PANEL_MIN_HEIGHT, SETTINGS_SIZE, SIDEBAR_MIN_WIDTH,
         SIDEBAR_WIDTH,
     },
     palette::{Palette, PaletteEvent},
+    recent::RecentList,
     resize::{Edge, follow, grip},
     settings::SettingsPanel,
     sidebar::{Sidebar, SidebarEvent, SidebarView},
@@ -104,6 +108,11 @@ pub struct Workspace {
     dragged: Option<(Dragged, f32)>,
     /// Which colours the user asked for.
     theme: ThemeChoice,
+    /// The size the user chose for the text of files and terminals.
+    font_size: u32,
+    /// Counts the writes of the settings asked for, so that an older one
+    /// that is late does not write over a newer (`save_settings`).
+    settings_turn: Arc<AtomicU64>,
     /// Where what the user chose is kept between runs, once
     /// [`Workspace::use_settings`] has been called.
     settings_file: Option<PathBuf>,
@@ -112,8 +121,9 @@ pub struct Workspace {
     settings_window: Option<WindowHandle<SettingsPanel>>,
     /// Whether the Settings window was asked for and is not there yet.
     opening_settings: bool,
-    /// Where the terminals of each workspace are remembered between runs,
-    /// once [`Workspace::use_sessions`] has been called.
+    /// Where what was open in each workspace (its terminals, its tabs, its
+    /// zoom) is remembered between runs, once [`Workspace::use_sessions`]
+    /// has been called.
     sessions: Option<Arc<session::Store>>,
     /// Counts what was handed over to be remembered, so that what was
     /// handed over last is what stays.
@@ -124,11 +134,18 @@ pub struct Workspace {
     /// What is remembered of what was just opened is being read: until it
     /// has been, there is nothing here to remember in its place.
     restoring: bool,
+    /// The arrangement of the editor's tabs when it was last looked at,
+    /// so that only a change of it is remembered.
+    layout_mark: LayoutMark,
+    /// Whether the editor's menu of a tab was open when it last changed.
+    tab_menu_open: bool,
     /// The box at the top of the text that a file, a line or a place is
     /// chosen in.
     pub(crate) palette: Entity<Palette>,
     /// Counts the looks for a name, so that only the newest is answered.
     pub(crate) symbol_search: u64,
+    /// What was opened lately (`recent.rs`).
+    pub(crate) recent: RecentList,
 }
 
 impl Workspace {
@@ -140,6 +157,23 @@ impl Workspace {
             if window.is_window_active() {
                 this.editor
                     .update(cx, |editor, cx| editor.reload_changed(cx));
+            }
+        })
+        .detach();
+        // What is open in it is remembered when tabs are opened, closed,
+        // moved or switched, or the zoom changes: not at every key.
+        cx.observe(&editor, |this, editor, cx| {
+            let mark = editor.read(cx).layout_mark();
+            if mark != this.layout_mark {
+                this.layout_mark = mark;
+                this.save_session(true, cx);
+            }
+            // The menu of a tab needs the rest of the window covered while
+            // it is open, which is drawn here.
+            let menu = editor.read(cx).tab_menu_is_open();
+            if menu != this.tab_menu_open {
+                this.tab_menu_open = menu;
+                cx.notify();
             }
         })
         .detach();
@@ -195,7 +229,10 @@ impl Workspace {
                 AssistantEvent::Left => this.editor.update(cx, |editor, cx| {
                     editor.focus_pane_at(editor.active_pane(), window, cx)
                 }),
-                AssistantEvent::OpenFile(path) => this.open_file(path.clone(), cx),
+                AssistantEvent::Follow(target) => this.follow_code_link(target.clone(), window, cx),
+                AssistantEvent::Zoom(steps) => {
+                    this.editor.update(cx, |editor, cx| editor.zoom(*steps, cx))
+                }
             },
         )
         .detach();
@@ -237,6 +274,8 @@ impl Workspace {
             panel_height: PANEL_HEIGHT,
             dragged: None,
             theme: ThemeChoice::default(),
+            font_size: settings::DEFAULT_FONT_SIZE,
+            settings_turn: Arc::new(AtomicU64::new(0)),
             settings_file: None,
             settings_window: None,
             opening_settings: false,
@@ -244,10 +283,18 @@ impl Workspace {
             session_turn: 0,
             session_opened: 0,
             restoring: false,
+            layout_mark: LayoutMark::default(),
+            tab_menu_open: false,
             palette,
             symbol_search: 0,
+            recent: RecentList::default(),
         };
         this.apply_theme(cx);
+        // The zoom is remembered for each workspace, and starts at none.
+        set_zoom(100);
+        this.apply_font_size(cx);
+        // The buttons say what is shown from the start: the assistant is.
+        this.tell_sides(cx);
         this
     }
 
@@ -385,37 +432,44 @@ impl Workspace {
             .update(cx, |assistant, _| assistant.use_history(folder));
     }
 
-    // ---- Remembering the terminals ----
+    // ---- Remembering what was open ----
 
-    /// Remembers the terminals of each workspace, and of each set of
-    /// folders opened without one, in a file of its own in `folder`, and
-    /// brings them back when it is opened again. Only `main.rs` calls
-    /// this with the app's own folder, so the UI test never touches what
-    /// is remembered for whoever runs it. Without it, terminals stay as
-    /// they are when something else is opened.
+    /// Remembers the terminals, the panes and tabs of the editor and the
+    /// zoom of each workspace, and of each set of folders opened without
+    /// one, in a file of its own in `folder`, and brings them back when it
+    /// is opened again. Only `main.rs` calls this with the app's own
+    /// folder, so the UI test never touches what is remembered for
+    /// whoever runs it. Without it, terminals stay as they are when
+    /// something else is opened, and the zoom too.
     pub fn use_sessions(&mut self, folder: Option<PathBuf>) {
         self.sessions = folder.map(|folder| Arc::new(session::Store::new(folder)));
     }
 
-    /// What the terminals are remembered for: the workspace file, or
-    /// else the folders that are open.
+    /// What is remembered is remembered for: the workspace file, or else
+    /// the folders that are open.
     fn session_key(&self, cx: &App) -> Option<session::Key> {
         session::Key::of(self.workspace_file.as_deref(), &self.folders(cx))
     }
 
-    /// The terminals and the panel they are in, as they are now.
+    /// The terminals and the panel they are in, the panes of the editor
+    /// and the zoom, as they are now.
     fn session(&self, cx: &App) -> Session {
+        let (panes, active_pane) = self.editor.read(cx).layout();
         Session {
             height: Some(self.panel_height),
+            panes,
+            active_pane,
+            zoom: Some(zoom()),
             ..self.terminals.read(cx).session()
         }
     }
 
     /// What to remember now and what for, if there is anything to
-    /// remember it for, with its turn. No terminals are only something
-    /// to remember if `none_counts`: when the last one was just closed,
-    /// and not when there were none to begin with, or what is remembered
-    /// of folders that were just added would be forgotten.
+    /// remember it for, with its turn. Nothing (no terminals, no tabs, no
+    /// zoom) is only something to remember if `none_counts`: when the
+    /// last terminal or tab was just closed, and not when there was
+    /// nothing to begin with, or what is remembered of folders that were
+    /// just added would be forgotten.
     fn session_to_save(
         &mut self,
         none_counts: bool,
@@ -427,15 +481,15 @@ impl Workspace {
         let store = self.sessions.clone()?;
         let key = self.session_key(cx)?;
         let session = self.session(cx);
-        if session.terminals.is_empty() && !none_counts {
+        if session.is_empty() && !none_counts {
             return None;
         }
         self.session_turn += 1;
         Some((store, self.session_turn, key, session))
     }
 
-    /// Remembers the terminals as they are now, for the next time what is
-    /// open is opened. Written on a background thread.
+    /// Remembers what is open as it is now, for the next time it is
+    /// opened. Written on a background thread.
     fn save_session(&mut self, none_counts: bool, cx: &mut Context<Self>) {
         let Some((store, turn, key, session)) = self.session_to_save(none_counts, cx) else {
             return;
@@ -457,7 +511,8 @@ impl Workspace {
     }
 
     /// What is open is about to be left for something else: gives what
-    /// to remember of its terminals, and ends them.
+    /// to remember of it (its terminals, tabs and zoom), and ends the
+    /// terminals.
     fn leave_session(&mut self, cx: &mut Context<Self>) -> Option<(u64, session::Key, Session)> {
         // The conversations with the assistant are kept, and end.
         self.assistant
@@ -479,8 +534,10 @@ impl Workspace {
     }
 
     /// Something else has been opened: remembers what was `left`, and
-    /// brings back the terminals that were there when what is open now
-    /// was last open.
+    /// brings back the terminals, the tabs and the zoom that were there
+    /// when what is open now was last open. A file of what was left that
+    /// is still being saved (and closed) is waited for first, so that its
+    /// closing does not take a tab brought back for the same file.
     fn enter_session(
         &mut self,
         left: Option<(u64, session::Key, Session)>,
@@ -496,6 +553,7 @@ impl Workspace {
         self.session_opened += 1;
         let opened = self.session_opened;
         let key = self.session_key(cx);
+        let editor = self.editor.clone();
         cx.spawn_in(window, async move |this, cx| {
             let remembered = cx
                 .background_spawn(async move {
@@ -507,18 +565,33 @@ impl Workspace {
                     key.and_then(|key| store.load(&key))
                 })
                 .await;
+            while editor.read_with(cx, |editor, _| editor.is_writing()) {
+                cx.background_executor()
+                    .timer(Duration::from_millis(10))
+                    .await;
+            }
             this.update_in(cx, |this, window, cx| {
                 // Unless something else again was opened meanwhile.
                 if this.session_opened != opened {
                     return;
                 }
                 this.restoring = false;
-                let Some(session) = remembered else {
+                // A workspace that was not zoomed is not.
+                let percent = remembered.as_ref().and_then(|session| session.zoom);
+                if set_zoom(percent.unwrap_or(100)) {
+                    cx.refresh_windows();
+                }
+                let Some(mut session) = remembered else {
                     return;
                 };
                 if let Some(height) = session.height {
                     this.panel_height = height.max(PANEL_MIN_HEIGHT);
                 }
+                let panes = std::mem::take(&mut session.panes);
+                let active_pane = session.active_pane;
+                this.editor.update(cx, |editor, cx| {
+                    editor.restore(panes, active_pane, window, cx)
+                });
                 this.terminals
                     .update(cx, |terminals, cx| terminals.restore(session, window, cx));
                 cx.notify();
@@ -605,8 +678,10 @@ impl Workspace {
                             - this.panel_height
                     }
                     Dragged::Assistant => {
+                        // From where the line is drawn, which a narrow
+                        // window may have kept short of the width.
                         f32::from(window.viewport_size().width - event.position.x)
-                            - this.assistant_width
+                            - this.assistant_width.min(this.most_assistant(window, cx))
                     }
                 };
                 this.dragged = Some((dragged, offset));
@@ -660,7 +735,9 @@ impl Workspace {
     ) {
         self.settings_file = file;
         self.theme = settings.theme;
+        self.font_size = settings.font_size;
         self.apply_theme(cx);
+        self.apply_font_size(cx);
     }
 
     /// Shows the Settings window: the one that is open, brought to the
@@ -728,14 +805,54 @@ impl Workspace {
     pub fn set_theme(&mut self, theme: ThemeChoice, cx: &mut Context<Self>) {
         self.theme = theme;
         self.apply_theme(cx);
+        self.save_settings(cx);
+    }
+
+    /// The size the user chose for the text of files and terminals.
+    pub fn font_size(&self) -> u32 {
+        self.font_size
+    }
+
+    /// Draws the text of files and terminals at `size` from now on (kept
+    /// to the sizes there are), and remembers it for the next run.
+    pub fn set_font_size(&mut self, size: u32, cx: &mut Context<Self>) {
+        let size = size.clamp(*settings::FONT_SIZES.start(), *settings::FONT_SIZES.end());
+        if size == self.font_size {
+            return;
+        }
+        self.font_size = size;
+        self.apply_font_size(cx);
+        self.save_settings(cx);
+    }
+
+    fn apply_font_size(&mut self, cx: &mut Context<Self>) {
+        set_font_size(self.font_size as f32);
+        // Every part of every window reads the size as it is drawn.
+        cx.refresh_windows();
+    }
+
+    /// Writes what the user chose to the settings file, if there is one,
+    /// on a background thread. The newest choice wins.
+    fn save_settings(&mut self, cx: &mut Context<Self>) {
         let Some(file) = self.settings_file.clone() else {
             return;
         };
-        let settings = Settings { theme };
+        let settings = Settings {
+            theme: self.theme,
+            font_size: self.font_size,
+        };
+        let turns = self.settings_turn.clone();
+        let turn = turns.fetch_add(1, Ordering::SeqCst) + 1;
+        // One write at a time, and only if no newer one was asked for
+        // since: clicks in a row would otherwise land in any order.
+        static WRITING: Mutex<()> = Mutex::new(());
         // Not being able to remember the choice is no reason to bother the
         // user: it holds until the app is closed.
         cx.background_spawn(async move {
-            settings::save(&file, &settings).ok();
+            let _writing = WRITING.lock();
+            if turns.load(Ordering::SeqCst) == turn {
+                settings::save(&file, &settings).ok();
+            }
         })
         .detach();
     }
@@ -765,6 +882,7 @@ impl Workspace {
         cx.set_menus(menus(MenuState {
             word_wrap: editor.wraps_words(),
             wrap_tabs: editor.wraps_tabs(),
+            recent: self.recent().to_vec(),
         }));
         cx.notify();
     }
@@ -1051,13 +1169,26 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         // The first folders of a window with nothing open are opened, as
-        // much as added: their terminals of last time come back.
+        // much as added: their terminals and tabs of last time come back.
         let first = !self.restoring && self.session_key(cx).is_none();
+        // Nothing open in the window now (a loose file, the zoom) is
+        // remembered for them before what was remembered has been read.
+        let holding = first && self.sessions.is_some();
+        if holding {
+            self.restoring = true;
+        }
+        // Folders added to some that are open are not something opened.
+        let opened = self.folders(cx).is_empty();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.add_folders(folders, cx));
         self.workspace_changed(window, cx);
+        if opened {
+            self.remember_opened(cx);
+        }
         if first && self.session_key(cx).is_some() {
             self.enter_session(None, window, cx);
+        } else if holding {
+            self.restoring = false;
         }
     }
 
@@ -1106,10 +1237,11 @@ impl Workspace {
         workspace_file::save(&file, &self.folders(cx))?;
         self.workspace_file = Some(file);
         self.workspace_changed(window, cx);
+        self.remember_opened(cx);
         Ok(())
     }
 
-    fn open_workspace_or_explain(
+    pub(crate) fn open_workspace_or_explain(
         &mut self,
         file: PathBuf,
         window: &mut Window,
@@ -1298,7 +1430,8 @@ impl Render for Workspace {
             || self.open_menu.is_some()
             || self.sidebar.read(cx).context_menu().is_some()
             || self.terminals.read(cx).menu_is_open()
-            || self.assistant.read(cx).menu_is_open();
+            || self.assistant.read(cx).menu_is_open()
+            || self.editor.read(cx).tab_menu_is_open();
         div()
             .size_full()
             .relative()
@@ -1347,6 +1480,9 @@ impl Render for Workspace {
                                     .min_h_0()
                                     .flex()
                                     .child(self.editor.clone())
+                                    // With nothing open, what was opened
+                                    // lately, over the text.
+                                    .children(self.render_recent(cx))
                                     .children(panel_height.map(|_| {
                                         self.render_grip(
                                             "editor-grip-bottom",
@@ -1437,6 +1573,8 @@ impl Render for Workspace {
                             .update(cx, |terminals, cx| terminals.close_menu(cx));
                         this.assistant
                             .update(cx, |assistant, cx| assistant.close_menu(cx));
+                        this.editor
+                            .update(cx, |editor, cx| editor.close_tab_menu(cx));
                         this.palette.update(cx, |palette, cx| palette.dismiss(cx));
                         cx.notify();
                     })

@@ -15,7 +15,7 @@ use gpui::{
 use super::{
     Editor, PaneId,
     display::{
-        CHAR_WIDTH, CODE_FONT, FONT_SIZE, LINE_HEIGHT, display_offset, display_text, shape,
+        CODE_FONT, char_width, display_offset, display_text, font_size, line_height, shape,
         source_offset,
     },
 };
@@ -44,9 +44,25 @@ pub(super) struct Rows {
     /// The widest line that is in view, when the widest of all is folded
     /// away.
     widest: Option<usize>,
+    /// The size of the font that the lines were wrapped at.
+    wrapped_at: f32,
+    /// The height of a row when they were last drawn; nothing before.
+    drawn_at: f32,
 }
 
 impl Rows {
+    /// The height of a row when they were last drawn, if they were, and
+    /// remembers the height they are drawn at now.
+    pub fn redrawn_at(&mut self, height: f32) -> Option<f32> {
+        let before = std::mem::replace(&mut self.drawn_at, height);
+        (before > 0.).then_some(before)
+    }
+
+    /// The height of a row when they were last drawn, if they were.
+    pub fn drawn_height(&self) -> Option<f32> {
+        (self.drawn_at > 0.).then_some(self.drawn_at)
+    }
+
     /// Whether long lines are wrapped.
     pub fn wraps(&self) -> bool {
         self.width.is_some()
@@ -56,7 +72,7 @@ impl Rows {
     /// that is a change.
     pub fn set_width(&mut self, width: Option<Pixels>) -> bool {
         // No narrower than a few characters, or nothing would fit.
-        let width = width.map(|width| width.max(px(CHAR_WIDTH * 8.)));
+        let width = width.map(|width| width.max(px(char_width() * 8.)));
         let changed = self.width != width;
         if changed {
             self.width = width;
@@ -93,9 +109,12 @@ impl Rows {
                 }
             }
         }
-        if !changed && !self.refolded {
+        // A line takes other rows at another size.
+        let resized = self.width.is_some() && self.wrapped_at != font_size();
+        if !changed && !self.refolded && !resized {
             return;
         }
+        self.wrapped_at = font_size();
         self.revision = Some(revision);
         self.refolded = false;
         self.widest = None;
@@ -307,9 +326,9 @@ impl Rows {
 }
 
 /// Whether text of `bytes` bytes is sure to fit in `width`. A character is
-/// drawn no wider than [`CHAR_WIDTH`] for each of its bytes.
+/// drawn no wider than [`char_width`] for each of its bytes.
 fn fits(bytes: usize, width: Pixels) -> bool {
-    px(bytes as f32 * CHAR_WIDTH) <= width
+    px(bytes as f32 * char_width()) <= width
 }
 
 /// Finds where `display` breaks to fit in `width`, between words where it
@@ -318,7 +337,7 @@ fn find_breaks(display: &str, width: Pixels, breaks: &mut Vec<usize>, cx: &App) 
     breaks.clear();
     let mut wrapper = cx
         .text_system()
-        .line_wrapper(font(CODE_FONT), px(FONT_SIZE));
+        .line_wrapper(font(CODE_FONT), px(font_size()));
     let fragments = [LineFragment::text(display)];
     breaks.extend(
         wrapper
@@ -339,7 +358,7 @@ pub(super) fn piece(display: &SharedString, range: &Range<usize>) -> SharedStrin
 
 /// How far down the top of row `row` is.
 pub(super) fn row_top(row: usize) -> Pixels {
-    px(LINE_HEIGHT) * row as f32
+    px(line_height()) * row as f32
 }
 
 /// The text of the file a pane shows. It is an element of its own because

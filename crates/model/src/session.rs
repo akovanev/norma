@@ -1,6 +1,7 @@
 //! What was left open in a workspace, kept between runs so that it is
-//! there again the next time: for now, its terminals. Knows nothing about
-//! the UI.
+//! there again the next time: its terminals, the panes of the editor with
+//! their tabs, and how far the text was zoomed. Knows nothing about the
+//! UI.
 //!
 //! This is the app's own memory, not the user's: it is kept in the app's
 //! folder beside the settings, never in the `.orion-workspace` file, which
@@ -18,14 +19,28 @@
 //!     { "folder": "/work/app", "number": 1 },
 //!     { "folder": "/work/app/api", "name": "server", "number": 2 }
 //!   ],
-//!   "workspace": "/work/team.orion-workspace"
+//!   "workspace": "/work/team.orion-workspace",
+//!   "panes": [
+//!     { "active": 1, "tabs": [
+//!       { "path": "/work/app/README.md", "head": [0, 0] },
+//!       { "path": "/work/app/src/main.rs", "anchor": [3, 0], "head": [4, 2],
+//!         "top": 2, "folded": [10] }
+//!     ] },
+//!     { "tabs": [ { "path": "/work/app/README.md", "preview": true } ] }
+//!   ],
+//!   "active_pane": 0,
+//!   "zoom": 120
 //! }
 //! ```
 //!
 //! With folders and no workspace file, `"folders": [...]` stands in place
-//! of `"workspace"`. A file that is missing, or that can't be understood,
-//! means there is nothing to bring back; whatever in it is understood is
-//! used, and what is not is passed over.
+//! of `"workspace"`. Paths of tabs are written whole, as they were on
+//! disk. A place in a file is a line and a byte in it, counted from 0, as
+//! `Buffer` counts them; `top` is the line at the top of the view. What
+//! is as it would be anyway is left out: so a file written before tabs
+//! were remembered is read as having none. A file that is missing, or
+//! that can't be understood, means there is nothing to bring back;
+//! whatever in it is understood is used, and what is not is passed over.
 
 use std::{
     collections::HashMap,
@@ -36,10 +51,18 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use crate::{file_ops, settings};
+use crate::{buffer::Position, file_ops, settings};
 
 /// The most terminals that are brought back, whatever the file says.
 pub const MOST_TERMINALS: usize = 32;
+/// The most panes that are brought back.
+pub const MOST_PANES: usize = 16;
+/// The most tabs of one pane that are brought back.
+pub const MOST_TABS: usize = 200;
+/// The most folded lines of one tab that are brought back.
+pub const MOST_FOLDS: usize = 2000;
+/// The zoom of text that is not zoomed, in percent.
+const NO_ZOOM: u32 = 100;
 
 /// What a session is remembered for: a workspace file, or else the folders
 /// that are open.
@@ -132,7 +155,34 @@ pub struct TerminalEntry {
     pub folder: Option<PathBuf>,
 }
 
-/// The terminals that were open, in the order of their tabs.
+/// One tab of a pane of the editor that was open.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct TabEntry {
+    /// The file it showed, or the file it was a preview of.
+    pub path: PathBuf,
+    /// It was a preview of the file, not the file.
+    pub preview: bool,
+    /// Where the selection started; the same as `head` when nothing was
+    /// selected.
+    pub anchor: Position,
+    /// Where the caret was.
+    pub head: Position,
+    /// The line at the top of the view.
+    pub top: usize,
+    /// The lines with what follows them folded away, in order.
+    pub folded: Vec<usize>,
+}
+
+/// One pane of the editor that was open, with its tabs in order.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct PaneEntry {
+    pub tabs: Vec<TabEntry>,
+    /// Index in `tabs` of the one that was shown.
+    pub active: usize,
+}
+
+/// What was open: the terminals in the order of their tabs, and the panes
+/// of the editor from left to right.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Session {
     pub terminals: Vec<TerminalEntry>,
@@ -142,9 +192,62 @@ pub struct Session {
     pub shown: bool,
     /// How tall the panel was.
     pub height: Option<f32>,
+    /// The panes of the editor that had tabs, from left to right.
+    pub panes: Vec<PaneEntry>,
+    /// Index in `panes` of the one commands went to.
+    pub active_pane: usize,
+    /// How far the text was zoomed, in percent; `None` when it was not.
+    pub zoom: Option<u32>,
 }
 
 impl Session {
+    /// Whether there is nothing in it to bring back: no terminals, no
+    /// tabs, and text that is not zoomed.
+    pub fn is_empty(&self) -> bool {
+        self.terminals.is_empty()
+            && self.panes.is_empty()
+            && self.zoom.is_none_or(|zoom| zoom == NO_ZOOM)
+    }
+
+    /// Passes over the tabs of files that are no longer there, and the
+    /// previews of files with no tab of their own; then the panes left
+    /// with no tabs. What was shown stays shown if it is still there, or
+    /// else the tab or pane nearest to it. Asks the disk.
+    fn drop_missing(&mut self) {
+        let files: Vec<PathBuf> = self
+            .panes
+            .iter()
+            .flat_map(|pane| &pane.tabs)
+            .filter(|tab| !tab.preview && tab.path.is_file())
+            .map(|tab| tab.path.clone())
+            .collect();
+        let mut active_pane = 0;
+        let mut panes = Vec::new();
+        for (index, mut pane) in std::mem::take(&mut self.panes).into_iter().enumerate() {
+            let mut active = 0;
+            let mut tabs = Vec::new();
+            for (at, tab) in pane.tabs.into_iter().enumerate() {
+                if files.contains(&tab.path) {
+                    if at <= pane.active {
+                        active = tabs.len();
+                    }
+                    tabs.push(tab);
+                }
+            }
+            if tabs.is_empty() {
+                continue;
+            }
+            if index <= self.active_pane {
+                active_pane = panes.len();
+            }
+            pane.tabs = tabs;
+            pane.active = active;
+            panes.push(pane);
+        }
+        self.panes = panes;
+        self.active_pane = active_pane;
+    }
+
     fn to_json(&self, key: &Key) -> Value {
         let mut file = Map::new();
         key.write(&mut file);
@@ -168,6 +271,22 @@ impl Session {
             Value::Object(entry)
         });
         file.insert("terminals".into(), Value::Array(terminals.collect()));
+        if !self.panes.is_empty() {
+            let panes = self.panes.iter().map(|pane| {
+                let mut entry = Map::new();
+                if pane.active > 0 {
+                    entry.insert("active".into(), pane.active.into());
+                }
+                let tabs = pane.tabs.iter().map(tab_to_json);
+                entry.insert("tabs".into(), Value::Array(tabs.collect()));
+                Value::Object(entry)
+            });
+            file.insert("panes".into(), Value::Array(panes.collect()));
+            file.insert("active_pane".into(), self.active_pane.into());
+        }
+        if let Some(zoom) = self.zoom.filter(|zoom| *zoom != NO_ZOOM) {
+            file.insert("zoom".into(), zoom.into());
+        }
         Value::Object(file)
     }
 
@@ -217,6 +336,29 @@ impl Session {
             .and_then(|active| usize::try_from(active).ok())
             .unwrap_or(0)
             .min(terminals.len().saturating_sub(1));
+        let panes: Vec<PaneEntry> = file
+            .get("panes")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_object)
+            .map(|pane| {
+                let tabs: Vec<TabEntry> = pane
+                    .get("tabs")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_object)
+                    .filter_map(tab_from_json)
+                    .take(MOST_TABS)
+                    .collect();
+                let active = index(pane.get("active")).min(tabs.len().saturating_sub(1));
+                PaneEntry { tabs, active }
+            })
+            .filter(|pane| !pane.tabs.is_empty())
+            .take(MOST_PANES)
+            .collect();
+        let active_pane = index(file.get("active_pane")).min(panes.len().saturating_sub(1));
         Session {
             terminals,
             active,
@@ -227,8 +369,88 @@ impl Session {
                 .and_then(Value::as_f64)
                 .map(|height| height as f32)
                 .filter(|height| height.is_finite() && *height > 0.),
+            panes,
+            active_pane,
+            zoom: file
+                .get("zoom")
+                .and_then(Value::as_u64)
+                .and_then(|zoom| u32::try_from(zoom).ok())
+                .filter(|zoom| *zoom > 0 && *zoom != NO_ZOOM),
         }
     }
+}
+
+/// A number counting from 0, or 0 when it is not one.
+fn index(value: Option<&Value>) -> usize {
+    value
+        .and_then(Value::as_u64)
+        .and_then(|number| usize::try_from(number).ok())
+        .unwrap_or(0)
+}
+
+fn position_to_json(position: Position) -> Value {
+    json!([position.line, position.offset])
+}
+
+/// A place written as `[line, byte]`.
+fn position_from_json(value: Option<&Value>) -> Option<Position> {
+    let [line, offset] = value?.as_array()?.as_slice() else {
+        return None;
+    };
+    let number = |value: &Value| usize::try_from(value.as_u64()?).ok();
+    Some(Position::new(number(line)?, number(offset)?))
+}
+
+fn tab_to_json(tab: &TabEntry) -> Value {
+    let mut entry = Map::new();
+    entry.insert(
+        "path".into(),
+        tab.path.to_string_lossy().into_owned().into(),
+    );
+    if tab.preview {
+        entry.insert("preview".into(), true.into());
+        return Value::Object(entry);
+    }
+    if tab.anchor != tab.head {
+        entry.insert("anchor".into(), position_to_json(tab.anchor));
+    }
+    entry.insert("head".into(), position_to_json(tab.head));
+    if tab.top > 0 {
+        entry.insert("top".into(), tab.top.into());
+    }
+    if !tab.folded.is_empty() {
+        entry.insert("folded".into(), tab.folded.clone().into());
+    }
+    Value::Object(entry)
+}
+
+/// A tab as it was written, if it names a file.
+fn tab_from_json(tab: &Map<String, Value>) -> Option<TabEntry> {
+    let path = tab
+        .get("path")
+        .and_then(Value::as_str)
+        .filter(|path| !path.is_empty())
+        .map(PathBuf::from)?;
+    let preview = tab.get("preview").and_then(Value::as_bool).unwrap_or(false);
+    let head = position_from_json(tab.get("head")).unwrap_or_default();
+    let mut folded: Vec<usize> = tab
+        .get("folded")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|line| usize::try_from(line.as_u64()?).ok())
+        .take(MOST_FOLDS)
+        .collect();
+    folded.sort_unstable();
+    folded.dedup();
+    Some(TabEntry {
+        path,
+        preview,
+        anchor: position_from_json(tab.get("anchor")).unwrap_or(head),
+        head,
+        top: index(tab.get("top")),
+        folded,
+    })
 }
 
 /// Where the sessions are kept on this system, if it says where such
@@ -259,7 +481,7 @@ impl Store {
 
     /// Remembers `session` for `key`. `turn` says how new it is: one with
     /// a lower turn than the last one written for the key is dropped. A
-    /// session with no terminals is forgotten instead.
+    /// session with nothing in it is forgotten instead.
     pub fn save(&self, turn: u64, key: &Key, session: &Session) -> io::Result<()> {
         let name = key.file_name();
         // Held while writing, so that two writes of one file are one after
@@ -269,7 +491,7 @@ impl Store {
             return Ok(());
         }
         let file = self.folder.join(&name);
-        if session.terminals.is_empty() {
+        if session.is_empty() {
             match fs::remove_file(&file) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
                 _ => {}
@@ -285,7 +507,8 @@ impl Store {
     }
 
     /// What is remembered for `key`, if anything is. A terminal whose
-    /// folder is no longer there comes back without one.
+    /// folder is no longer there comes back without one; a tab whose file
+    /// is no longer there does not come back.
     pub fn load(&self, key: &Key) -> Option<Session> {
         let file = self.folder.join(key.file_name());
         let json = {
@@ -299,11 +522,12 @@ impl Store {
             return None;
         }
         let mut session = Session::from_json(file);
-        if session.terminals.is_empty() {
-            return None;
-        }
         for terminal in &mut session.terminals {
             terminal.folder = terminal.folder.take().filter(|folder| folder.is_dir());
+        }
+        session.drop_missing();
+        if session.is_empty() {
+            return None;
         }
         Some(session)
     }
@@ -343,6 +567,7 @@ mod tests {
             active: 1,
             shown: false,
             height: Some(310.),
+            ..Session::default()
         }
     }
 
@@ -543,6 +768,7 @@ mod tests {
                 active: 2,
                 shown: true,
                 height: None,
+                ..Session::default()
             })
         );
 
@@ -561,6 +787,234 @@ mod tests {
         let session = store.load(&key).unwrap();
         assert_eq!(session.terminals.len(), MOST_TERMINALS);
         assert_eq!(session.height, None);
+        fs::remove_dir_all(temp).ok();
+    }
+
+    /// A file in `folder` with `text` in it.
+    fn file(folder: &Path, name: &str, text: &str) -> PathBuf {
+        let path = folder.join(name);
+        fs::write(&path, text).unwrap();
+        path
+    }
+
+    fn tab(path: &Path) -> TabEntry {
+        TabEntry {
+            path: path.to_path_buf(),
+            ..TabEntry::default()
+        }
+    }
+
+    #[test]
+    fn the_panes_their_tabs_and_the_zoom_are_read_back() {
+        let temp = temp_folder("panes");
+        let store = Store::new(temp.join("sessions"));
+        let key = folders_key(&[&temp]);
+        let (readme, main) = (
+            file(&temp, "README.md", "# A\n"),
+            file(&temp, "main.rs", "x"),
+        );
+        let session = Session {
+            panes: vec![
+                PaneEntry {
+                    tabs: vec![
+                        tab(&readme),
+                        TabEntry {
+                            anchor: Position::new(3, 0),
+                            head: Position::new(4, 2),
+                            top: 2,
+                            folded: vec![10, 40],
+                            ..tab(&main)
+                        },
+                    ],
+                    active: 1,
+                },
+                PaneEntry {
+                    tabs: vec![TabEntry {
+                        preview: true,
+                        ..tab(&readme)
+                    }],
+                    active: 0,
+                },
+            ],
+            active_pane: 1,
+            zoom: Some(120),
+            ..Session::default()
+        };
+        // With no terminals, tabs are something to remember.
+        assert!(!session.is_empty());
+        store.save(1, &key, &session).unwrap();
+        assert_eq!(store.load(&key), Some(session.clone()));
+
+        let written = temp.join("sessions").join(key.file_name());
+        let written: Value = serde_json::from_str(&fs::read_to_string(written).unwrap()).unwrap();
+        let (readme, main) = (readme.to_string_lossy(), main.to_string_lossy());
+        assert_eq!(
+            written,
+            json!({
+                "folders": [temp.to_string_lossy()],
+                "shown": false,
+                "active": 0,
+                "terminals": [],
+                "panes": [
+                    { "active": 1, "tabs": [
+                        { "path": readme, "head": [0, 0] },
+                        { "path": main, "anchor": [3, 0], "head": [4, 2], "top": 2,
+                          "folded": [10, 40] }
+                    ] },
+                    { "tabs": [ { "path": readme, "preview": true } ] }
+                ],
+                "active_pane": 1,
+                "zoom": 120
+            })
+        );
+
+        // A zoom alone is something to remember too; none is not.
+        let zoomed = Session {
+            zoom: Some(80),
+            ..Session::default()
+        };
+        store.save(2, &key, &zoomed).unwrap();
+        assert_eq!(store.load(&key), Some(zoomed));
+        let unzoomed = Session {
+            zoom: Some(100),
+            ..Session::default()
+        };
+        assert!(unzoomed.is_empty());
+        store.save(3, &key, &unzoomed).unwrap();
+        assert_eq!(store.load(&key), None);
+        fs::remove_dir_all(temp).ok();
+    }
+
+    #[test]
+    fn a_file_written_before_tabs_were_remembered_has_none() {
+        let temp = temp_folder("old");
+        let store = Store::new(temp.clone());
+        let key = folders_key(&[&temp]);
+        let folder = serde_json::to_string(&temp.to_string_lossy()).unwrap();
+        fs::write(
+            temp.join(key.file_name()),
+            format!(
+                "{{\"folders\": [{folder}], \"shown\": false, \"height\": 250.0,
+                  \"active\": 0, \"terminals\": [{{\"number\": 1}}]}}"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            store.load(&key),
+            Some(Session {
+                terminals: vec![TerminalEntry {
+                    number: 1,
+                    ..TerminalEntry::default()
+                }],
+                height: Some(250.),
+                ..Session::default()
+            })
+        );
+        fs::remove_dir_all(temp).ok();
+    }
+
+    #[test]
+    fn tabs_of_files_that_are_gone_do_not_come_back() {
+        let temp = temp_folder("gone");
+        let store = Store::new(temp.join("sessions"));
+        let key = folders_key(&[&temp]);
+        let (a, b, c) = (
+            file(&temp, "a.md", "a"),
+            file(&temp, "b.rs", "b"),
+            file(&temp, "c.rs", "c"),
+        );
+        let gone = temp.join("gone.md");
+        let preview = |path: &Path| TabEntry {
+            preview: true,
+            ..tab(path)
+        };
+        let session = Session {
+            panes: vec![
+                // The tab shown is gone: the one before it is shown.
+                PaneEntry {
+                    tabs: vec![tab(&a), tab(&b), tab(&gone), tab(&c)],
+                    active: 2,
+                },
+                // Nothing left of it but a preview of a file that is gone.
+                PaneEntry {
+                    tabs: vec![tab(&gone), preview(&gone)],
+                    active: 0,
+                },
+                // A preview stays while its file has a tab.
+                PaneEntry {
+                    tabs: vec![tab(&gone), preview(&a)],
+                    active: 0,
+                },
+            ],
+            active_pane: 1,
+            ..Session::default()
+        };
+        store.save(1, &key, &session).unwrap();
+        assert_eq!(
+            store.load(&key),
+            Some(Session {
+                panes: vec![
+                    PaneEntry {
+                        tabs: vec![tab(&a), tab(&b), tab(&c)],
+                        active: 1,
+                    },
+                    PaneEntry {
+                        tabs: vec![preview(&a)],
+                        active: 0,
+                    },
+                ],
+                // The pane before the one that went.
+                active_pane: 0,
+                ..Session::default()
+            })
+        );
+        // With every file gone, there is nothing to bring back.
+        for path in [&a, &b, &c] {
+            fs::remove_file(path).unwrap();
+        }
+        assert_eq!(store.load(&key), None);
+        fs::remove_dir_all(temp).ok();
+    }
+
+    #[test]
+    fn tabs_are_read_leniently_and_within_bounds() {
+        let temp = temp_folder("lenient-tabs");
+        let store = Store::new(temp.clone());
+        let key = folders_key(&[&temp]);
+        let path = file(&temp, "a.rs", "a");
+        let folder = serde_json::to_string(&temp.to_string_lossy()).unwrap();
+        let name = serde_json::to_string(&path.to_string_lossy()).unwrap();
+        fs::write(
+            temp.join(key.file_name()),
+            format!(
+                "{{\"folders\": [{folder}], \"zoom\": \"big\", \"active_pane\": 9,
+                  \"panes\": [
+                    7,
+                    {{\"tabs\": []}},
+                    {{\"active\": 5, \"tabs\": [
+                      {{\"path\": {name}, \"head\": [2], \"anchor\": \"x\",
+                        \"top\": -1, \"folded\": [9, 3, 3, \"x\"]}},
+                      {{\"head\": [0, 0]}},
+                      {{\"path\": \"\"}}
+                    ]}}
+                  ]}}"
+            ),
+        )
+        .unwrap();
+        assert_eq!(
+            store.load(&key),
+            Some(Session {
+                panes: vec![PaneEntry {
+                    tabs: vec![TabEntry {
+                        folded: vec![3, 9],
+                        ..tab(&path)
+                    }],
+                    active: 0,
+                }],
+                shown: true,
+                ..Session::default()
+            })
+        );
         fs::remove_dir_all(temp).ok();
     }
 }

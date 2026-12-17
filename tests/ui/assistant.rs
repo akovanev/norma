@@ -13,16 +13,21 @@ use std::{
 use orion::app::actions::{
     NewChat, Paste, SelectAll, ShowChatHistory, ToggleAssistant, ToggleSidebar, Undo,
 };
-use orion::model::agent::{Event, Model, Provider, Tool};
+use orion::model::agent::{Asks, Event, Model, Provider, Tool};
 use orion::ui::assistant::{
     ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow,
 };
 
+use orion::ui::layout::{ASSISTANT_WIDTH, RowButton, row_button_x};
+
 use crate::harness::{Ui, shortcut};
 
-/// The window, and the panel in it until it is dragged.
+/// The window, and the panel in it until it is dragged: as wide as it
+/// starts, but no wider than the text's 200 leave beside the sidebar's
+/// 260.
 const WINDOW: (f32, f32) = (900., 560.);
-const PANEL_LEFT: f32 = WINDOW.0 - 380.;
+const PANEL_WIDTH: f32 = 440.;
+const PANEL_LEFT: f32 = WINDOW.0 - PANEL_WIDTH;
 /// The row of tabs: under the menu bar.
 const TABS_Y: f32 = 28. + 15.;
 const FIRST_TAB: (f32, f32) = (PANEL_LEFT + 30., TABS_Y);
@@ -166,11 +171,19 @@ fn answer(mut stream: TcpStream) {
     // Asked to read, it uses the tool it was given for that; answered
     // by the tool (the last message is its), it says something.
     let last = body.rfind("\"role\":\"").map_or("", |at| &body[at + 8..]);
-    if body.contains("read the readme") && body.contains("\"tools\"") && !last.starts_with("tool") {
-        chunk(
-            "{\"message\":{\"content\":\"\",\"tool_calls\":[{\"id\":\"c1\",\"function\":\
-             {\"name\":\"read_file\",\"arguments\":{\"path\":\"README.md\"}}}]},\"done\":true}\n",
-        );
+    // Which file is what was said last.
+    let reads = if last.contains("read the env") {
+        Some(".env")
+    } else if body.contains("read the readme") {
+        Some("README.md")
+    } else {
+        None
+    };
+    if let Some(path) = reads.filter(|_| body.contains("\"tools\"") && !last.starts_with("tool")) {
+        chunk(&format!(
+            "{{\"message\":{{\"content\":\"\",\"tool_calls\":[{{\"id\":\"c1\",\"function\":\
+             {{\"name\":\"read_file\",\"arguments\":{{\"path\":\"{path}\"}}}}}}]}},\"done\":true}}\n"
+        ));
         chunk("");
         return;
     }
@@ -278,6 +291,7 @@ pub fn drawing() {
                 Event::Asked {
                     request: "r1".to_string(),
                     tool: edit(),
+                    leave: Asks::Once,
                 },
             ],
             cx,
@@ -353,6 +367,7 @@ pub fn drawing() {
             vec![Event::Asked {
                 request: "r2".to_string(),
                 tool: edit(),
+                leave: Asks::Once,
             }],
             cx,
         )
@@ -385,6 +400,7 @@ pub fn drawing() {
             vec![Event::Asked {
                 request: "r3".to_string(),
                 tool: write,
+                leave: Asks::Once,
             }],
             cx,
         )
@@ -715,12 +731,13 @@ pub fn layout() {
     assert!(transcript(&mut ui)[1].starts_with("error: Claude Code is not installed"));
     assert!(!is_busy(&mut ui));
 
-    // The line between the text and the panel is dragged.
-    assert_eq!(width(&mut ui), 380.);
-    ui.drag((PANEL_LEFT + 1., 300.), (PANEL_LEFT - 39., 300.));
-    assert_eq!(width(&mut ui), 420.);
+    // The panel starts wider than the window has room for: it is drawn
+    // as wide as there is, and dragged from there.
+    assert_eq!(width(&mut ui), ASSISTANT_WIDTH);
+    ui.drag((PANEL_LEFT + 1., 300.), (PANEL_LEFT + 41., 300.));
+    assert_eq!(width(&mut ui), 400.);
     // The text keeps some room (200 beside the sidebar's 260).
-    ui.drag((WINDOW.0 - 420. - 1., 300.), (300., 300.));
+    ui.drag((WINDOW.0 - 400. - 1., 300.), (300., 300.));
     assert_eq!(width(&mut ui), 440.);
     ui.drag((WINDOW.0 - 440. + 1., 300.), (WINDOW.0 - 50., 300.));
     assert_eq!(width(&mut ui), 280.);
@@ -730,7 +747,7 @@ pub fn layout() {
     ui.drag((421., 300.), (261., 300.));
     assert_eq!(sidebar(&mut ui), 260.);
     ui.drag((WINDOW.0 - 280. - 1., 300.), (PANEL_LEFT - 1., 300.));
-    assert_eq!(width(&mut ui), 380.);
+    assert_eq!(width(&mut ui), PANEL_WIDTH);
 
     // The terminals are under the text, beside the panel.
     ui.terminals(|terminals, window, cx| terminals.show_output(b"$ cargo test", window, cx));
@@ -1066,33 +1083,39 @@ pub fn no_providers() {
 }
 
 /// A model of Ollama's reads a file of the open folder, once the user
-/// allows it.
+/// allows it: asked once for the folder, and each time for what may
+/// hold secrets.
 pub fn reading() {
     let mut ui = Ui::new("assistant-reading");
     let root = ui.project();
+    std::fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
     ui.open_folders(&[&root]);
     let address = ollama();
     ui.assistant(|assistant, _, _| assistant.set_ollama_host(&address));
     ui.action(ToggleAssistant);
-    ui.assistant(|assistant, window, cx| {
-        assistant.choose_model(
-            Model {
-                provider: Provider::Ollama,
-                id: "qwen:latest".to_string(),
-                name: "qwen".to_string(),
-                note: String::new(),
-                resolved: String::new(),
-                more: false,
-            },
-            window,
-            cx,
-        )
-    });
+    let choose = |ui: &mut Ui| {
+        ui.assistant(|assistant, window, cx| {
+            assistant.choose_model(
+                Model {
+                    provider: Provider::Ollama,
+                    id: "qwen:latest".to_string(),
+                    name: "qwen".to_string(),
+                    note: String::new(),
+                    resolved: String::new(),
+                    more: false,
+                },
+                window,
+                cx,
+            )
+        });
+    };
+    choose(&mut ui);
     let asking = |ui: &mut Ui| {
         transcript(ui)
             .last()
             .is_some_and(|last| last.ends_with("[Waiting]"))
     };
+    let deny_of = |ui: &mut Ui, index: usize| card_button(ui, index, 53. + 8. + 28.);
     ui.click(MESSAGE.0, MESSAGE.1);
     ui.type_text("read the readme");
     ui.key("enter");
@@ -1104,44 +1127,95 @@ pub fn reading() {
     );
     assert!(is_busy(&mut ui));
     ui.screenshot("asking");
-    let allow = card_button(&mut ui, 1, 26.);
-    ui.click(allow.0, allow.1);
+    // Refused, the model is told so and the turn goes on.
+    let deny = deny_of(&mut ui, 1);
+    ui.click(deny.0, deny.1);
     ui.wait_until("the answer", |ui| transcript(ui).len() == 3 && !is_busy(ui));
-    // Told what was asked, that it called the tool, and what it read.
     assert_eq!(
         transcript(&mut ui)[1..],
         [
-            "tool: Read README.md [Done]",
+            "tool: Read README.md [Denied]",
             "answer: Hi from `qwen`, told 3."
+        ]
+    );
+
+    // What was refused is asked again, and allowed this time.
+    ui.type_text("read the readme again");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
+    let allow = card_button(&mut ui, 4, 26.);
+    ui.click(allow.0, allow.1);
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 6 && !is_busy(ui));
+    // Told what was asked, that it called the tool, and what it read.
+    assert_eq!(
+        transcript(&mut ui)[4..],
+        [
+            "tool: Read README.md [Done]",
+            "answer: Hi from `qwen`, told 7."
         ]
     );
     ui.screenshot("read");
 
-    // Refused, the model is told so and the turn goes on.
-    ui.type_text("read the readme again");
+    // Allowed in the folder, reading is not asked about again.
+    ui.type_text("read the readme once more");
     ui.key("enter");
-    ui.wait_until("the question", asking);
-    let deny = card_button(&mut ui, 4, 53. + 8. + 28.);
-    ui.click(deny.0, deny.1);
-    ui.wait_until("the answer", |ui| transcript(ui).len() == 6 && !is_busy(ui));
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 9 && !is_busy(ui));
     assert_eq!(
-        transcript(&mut ui)[4..],
+        transcript(&mut ui)[7..],
         [
-            "tool: Read README.md [Denied]",
-            "answer: Hi from `qwen`, told 7."
+            "tool: Read README.md [Done]",
+            "answer: Hi from `qwen`, told 11."
         ]
     );
 
+    // What may hold secrets is: with a warning, each time, whatever
+    // was answered before.
+    ui.type_text("read the env");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
+    assert_eq!(transcript(&mut ui)[10], "tool: Read .env [Waiting]");
+    ui.screenshot("secret");
+    let allow = card_button(&mut ui, 10, 26.);
+    ui.click(allow.0, allow.1);
+    ui.wait_until("the answer", |ui| {
+        transcript(ui).len() == 12 && !is_busy(ui)
+    });
+    assert_eq!(transcript(&mut ui)[10], "tool: Read .env [Done]");
+    ui.type_text("read the env again");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
+    let deny = deny_of(&mut ui, 13);
+    ui.click(deny.0, deny.1);
+    ui.wait_until("the answer", |ui| {
+        transcript(ui).len() == 15 && !is_busy(ui)
+    });
+    assert_eq!(transcript(&mut ui)[13], "tool: Read .env [Denied]");
+
     // Stop while it asks ends the turn at once.
-    ui.type_text("read the readme once more");
+    ui.type_text("read the env once more");
     ui.key("enter");
     ui.wait_until("the question", asking);
     ui.click(SEND.0, SEND.1);
     ui.wait_until("the stop", |ui| !is_busy(ui));
     assert_eq!(
-        transcript(&mut ui)[7..],
-        ["tool: Read README.md [Not answered]", "note: Stopped."]
+        transcript(&mut ui)[16..],
+        ["tool: Read .env [Not answered]", "note: Stopped."]
     );
+
+    // Another conversation of the same folder reads without asking.
+    ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    ui.type_text("read the readme");
+    ui.key("enter");
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 3 && !is_busy(ui));
+    assert_eq!(transcript(&mut ui)[1], "tool: Read README.md [Done]");
+
+    // Opened again, the folder is asked about again.
+    ui.open_folders(&[&root]);
+    choose(&mut ui);
+    ui.click(MESSAGE.0, MESSAGE.1);
+    ui.type_text("read the readme");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
 }
 
 /// The middle of the row at `index` of the list of kept chats.
@@ -1579,8 +1653,9 @@ pub fn hiding_sides() {
     let assistant = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.is_open());
     assert!(sidebar(&mut ui) && !assistant(&mut ui));
 
-    // The third button from the right end of the row of tabs hides it.
-    let sidebar_button = (WINDOW.0 - 34. * 3. - 17., 28. + 15.);
+    // The first button after the line, at the right end of the row of
+    // tabs, hides it.
+    let sidebar_button = (row_button_x(WINDOW.0, RowButton::Sidebar), 28. + 15.);
     ui.click(sidebar_button.0, sidebar_button.1);
     assert!(!sidebar(&mut ui));
     // The text has the room, and the keyboard.
@@ -1606,12 +1681,12 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.action(orion::app::actions::ShowExplorer);
 
-    // The button before the split button shows the assistant, and,
+    // The last button of the row shows the assistant, and,
     // beside the panel now, hides it.
-    ui.click(WINDOW.0 - 34. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
     assert!(assistant(&mut ui));
     ui.screenshot("assistant");
-    ui.click(WINDOW.0 - 380. - 34. - 17., 28. + 15.);
+    ui.click(row_button_x(PANEL_LEFT, RowButton::Assistant), 28. + 15.);
     assert!(!assistant(&mut ui));
     // The keys go back to the text.
     ui.type_text("y");
@@ -1623,10 +1698,10 @@ pub fn hiding_sides() {
     // A plain shell, never the one of whoever runs the test.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
     assert!(!terminal(&mut ui));
-    ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(terminal(&mut ui));
     ui.screenshot("terminal");
-    ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(!terminal(&mut ui));
 
     // Both hidden: the text has the whole window.
@@ -1641,13 +1716,17 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.click(sidebar_button.0, sidebar_button.1);
     assert!(!sidebar(&mut ui));
-    ui.click(WINDOW.0 - 34. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
     assert!(assistant(&mut ui));
-    ui.click(WINDOW.0 - 380. - 34. - 17., 28. + 15.);
+    // With no sidebar, as wide as it starts.
+    ui.click(
+        row_button_x(WINDOW.0 - ASSISTANT_WIDTH, RowButton::Assistant),
+        28. + 15.,
+    );
     assert!(!assistant(&mut ui));
-    ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(terminal(&mut ui));
-    ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
+    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(!terminal(&mut ui));
     ui.click_row("README.md");
     ui.action(ToggleAssistant);
@@ -1655,7 +1734,7 @@ pub fn hiding_sides() {
     // The assistant is no wider for the sidebar being hidden.
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
-        380.
+        ASSISTANT_WIDTH
     );
     ui.screenshot("sidebar-hidden");
 }
@@ -1819,4 +1898,169 @@ pub fn history_tab() {
     ui.click(HISTORY.0, HISTORY.1);
     assert!(!open(&mut ui) && !tab(&mut ui));
     assert_eq!(active(&mut ui), 0);
+}
+
+/// Code in an answer that names a file, a line or a name is a link to
+/// that place in the open folders; so is a Markdown link to a file.
+pub fn links() {
+    let mut ui = Ui::new("assistant-links");
+    let root = ui.project();
+    let code = ui.code();
+    std::fs::write(
+        root.join("src/ui/view.rs"),
+        "struct View;\n\nimpl View {\n    fn draw(&self) {}\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        code.join("other.py"),
+        "class Other:\n    def draw(self):\n        pass\n",
+    )
+    .unwrap();
+    ui.open_folders(&[&root, &code]);
+    ui.click_row("README.md");
+    ui.action(ToggleAssistant);
+    // Each in an answer of its own, so that each starts a part.
+    let links = [
+        "`notes.txt:3` has the third note.",
+        "`lib.rs:13:9` is in the other folder.",
+        "`View::draw` draws it.",
+        "`greet()` says hello.",
+        "`draw()` is in two places.",
+        "`src/gone.rs` is nowhere.",
+        "[The readme](README.md#L3) and `true` and `cargo test`.",
+        "`src/ui` is a folder.",
+        "`other.py`, in `draw()`.",
+    ];
+    ui.assistant(|assistant, _, cx| {
+        let events = links
+            .iter()
+            .enumerate()
+            .map(|(index, text)| said(&format!("m{index}/0"), text))
+            .collect();
+        assistant.hear(events, cx)
+    });
+    // Back to the start.
+    ui.scroll(PANEL_LEFT + 100., 200., 0., 5000.);
+    ui.screenshot("links");
+    // A little way into the first words of part `index`.
+    let start = |ui: &mut Ui, index: usize| {
+        let bounds = ui
+            .assistant(|assistant, _, _| assistant.part_bounds(index))
+            .expect("the part is in view");
+        (
+            f32::from(bounds.left()) + 20.,
+            f32::from(bounds.top()) + 12. + 9.,
+        )
+    };
+    let shown = |ui: &mut Ui| {
+        ui.editor(|editor, _, _| {
+            editor.file().map(|file| {
+                file.path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        })
+    };
+    let palette = |ui: &mut Ui| {
+        ui.workspace(|workspace, _, cx| {
+            let palette = workspace.palette().read(cx);
+            palette
+                .is_open()
+                .then(|| (palette.title().to_string(), palette.rows()))
+        })
+    };
+
+    // A path and a line: the file, at the line.
+    let (x, y) = start(&mut ui, 0);
+    ui.click(x, y);
+    ui.wait_until("notes.txt to be shown", |ui| {
+        shown(ui).as_deref() == Some("notes.txt") && ui.caret() == (2, 0)
+    });
+    // A file of the other folder, by its name, at a line and a column.
+    let (x, y) = start(&mut ui, 1);
+    ui.click(x, y);
+    ui.wait_until("lib.rs to be shown", |ui| {
+        shown(ui).as_deref() == Some("lib.rs") && ui.caret() == (12, 8)
+    });
+    ui.screenshot("followed-path");
+    // A member of a type: where the type is, though another is declared
+    // with that name too.
+    let (x, y) = start(&mut ui, 2);
+    ui.click(x, y);
+    ui.wait_until("view.rs to be shown", |ui| {
+        shown(ui).as_deref() == Some("view.rs") && ui.caret() == (3, 7)
+    });
+    // And Back goes back to where the caret was.
+    ui.action(orion::app::actions::GoBack);
+    assert_eq!(shown(&mut ui).as_deref(), Some("lib.rs"));
+    assert_eq!(ui.caret(), (12, 8));
+    // A function, declared once.
+    let (x, y) = start(&mut ui, 3);
+    ui.click(x, y);
+    ui.wait_until("app.py to be shown", |ui| {
+        shown(ui).as_deref() == Some("app.py") && ui.caret() == (13, 8)
+    });
+    // Declared twice: the places to choose from.
+    let (x, y) = start(&mut ui, 4);
+    ui.click(x, y);
+    ui.wait_until("the places of draw", |ui| palette(ui).is_some());
+    let (title, rows) = palette(&mut ui).unwrap();
+    assert_eq!(title, "2 definitions of ‘draw’");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    ui.screenshot("followed-name");
+    ui.key("escape");
+    // A file that is nowhere says so.
+    let (x, y) = start(&mut ui, 5);
+    ui.click(x, y);
+    ui.wait_until("no file", |ui| palette(ui).is_some());
+    assert_eq!(
+        palette(&mut ui).unwrap().0,
+        "No file or folder ‘src/gone.rs’ in the open folders"
+    );
+    ui.key("escape");
+    // A Markdown link with a line.
+    let (x, y) = start(&mut ui, 6);
+    ui.click(x, y);
+    ui.wait_until("README.md at line 3", |ui| {
+        shown(ui).as_deref() == Some("README.md") && ui.caret() == (2, 1)
+    });
+    // A folder: selected and opened in the tree, the sidebar shown for it.
+    ui.action(orion::app::actions::ToggleSidebar);
+    let (x, y) = start(&mut ui, 7);
+    ui.click(x, y);
+    ui.wait_until("src/ui to be opened in the tree", |ui| {
+        ui.selected_row().as_deref() == Some("ui")
+            && ui.sidebar(|sidebar, _, _| {
+                sidebar
+                    .tree()
+                    .rows()
+                    .iter()
+                    .any(|row| row.name.as_ref() == "view.rs")
+            })
+    });
+    assert!(ui.workspace(|workspace, _, _| workspace.sidebar_is_open()));
+    assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
+    ui.screenshot("followed-folder");
+    // A name after a file: where that file declares it, though another
+    // does too. The name is past the file's and the words between.
+    let (x, y) = start(&mut ui, 8);
+    ui.click(x + 100., y);
+    ui.wait_until("draw of other.py", |ui| {
+        shown(ui).as_deref() == Some("other.py") && ui.caret() == (1, 8)
+    });
+    ui.action(orion::app::actions::GoBack);
+
+    // A drag along a link selects it and goes nowhere.
+    let (x, y) = start(&mut ui, 0);
+    ui.drag((x, y), (x + 30., y));
+    assert!(
+        !ui.assistant(|assistant, _, _| assistant.selected_said())
+            .is_empty()
+    );
+    for _ in 0..5 {
+        ui.draw();
+    }
+    assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
 }

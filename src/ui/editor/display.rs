@@ -2,7 +2,10 @@
 //! overlong lines cut off, and converting between places in the text and
 //! places on screen.
 
-use std::ops::Range;
+use std::{
+    ops::{Range, RangeInclusive},
+    sync::atomic::{AtomicU32, Ordering},
+};
 
 use gpui::{
     AnyElement, App, Bounds, Entity, HighlightStyle, Pixels, Point, ShapedLine, SharedString,
@@ -14,6 +17,7 @@ use super::{Editor, PaneId};
 use crate::{
     model::{
         buffer::{MAX_LINE_CHARS, TAB_WIDTH},
+        settings::{DEFAULT_FONT_SIZE, FONT_SIZES},
         syntax::Token,
     },
     ui::theme::{syntax_color, theme},
@@ -23,8 +27,6 @@ use crate::{
 pub(super) const HEADER_HEIGHT: f32 = 30.;
 /// Height of the strip of notes under the text.
 pub(super) const NOTES_HEIGHT: f32 = 22.;
-pub(crate) const LINE_HEIGHT: f32 = 20.;
-pub(crate) const FONT_SIZE: f32 = 13.;
 /// Width of the strip at the right of the gutter, between the line numbers
 /// and the text, where the mark that folds a line is drawn and clicked.
 pub(super) const FOLD_MARK_WIDTH: f32 = 16.;
@@ -35,8 +37,104 @@ const CHANGE_MARK_WIDTH: f32 = 3.;
 /// The nick that marks where lines are gone.
 const DELETED_MARK_WIDTH: f32 = 7.;
 const DELETED_MARK_HEIGHT: f32 = 4.;
-/// Width of one character of the code font at [`FONT_SIZE`], rounded up.
-pub(super) const CHAR_WIDTH: f32 = 8.;
+
+/// The size of the code font the user chose (Settings), as the bits of an
+/// `f32`. One for the whole app, read as things are drawn, as the colours
+/// are: drawing the windows again after a change is all it takes.
+static CHOSEN_FONT_SIZE: AtomicU32 = AtomicU32::new((DEFAULT_FONT_SIZE as f32).to_bits());
+
+/// Sets the size the code font is chosen to be. The windows have to be
+/// drawn again to show it. Kept to the sizes there are to choose from.
+pub(crate) fn set_font_size(size: f32) {
+    let size = size.clamp(*FONT_SIZES.start() as f32, *FONT_SIZES.end() as f32);
+    CHOSEN_FONT_SIZE.store(size.to_bits(), Ordering::Relaxed);
+}
+
+/// How much larger than chosen the code font is drawn, in percent: View →
+/// Zoom In and Zoom Out, Cmd/Ctrl and the wheel. For the whole app, as the
+/// size is, and only while it runs: it is not written to the settings.
+static ZOOM: AtomicU32 = AtomicU32::new(100);
+/// What one step of zooming changes, in percent.
+pub(crate) const ZOOM_STEP: u32 = 10;
+/// How far the zoom goes either way, in percent.
+pub(crate) const ZOOM_RANGE: RangeInclusive<u32> = 50..=300;
+/// No zoom makes the text smaller than this, whatever size was chosen.
+const MIN_ZOOMED_SIZE: f32 = 6.;
+
+/// The zoom in use, in percent; 100 is the size chosen.
+pub(crate) fn zoom() -> u32 {
+    ZOOM.load(Ordering::Relaxed)
+}
+
+/// Zooms by `steps` steps (fewer than none makes the text smaller), within
+/// [`ZOOM_RANGE`], and never so far out that the text is smaller than
+/// [`MIN_ZOOMED_SIZE`]. Returns whether that changed anything; the
+/// windows have to be drawn again to show it.
+pub(crate) fn zoom_by(steps: i32) -> bool {
+    let chosen = chosen_font_size();
+    let mut zoom = zoom();
+    for _ in 0..steps.unsigned_abs() {
+        let next = if steps > 0 {
+            zoom + ZOOM_STEP
+        } else {
+            zoom.saturating_sub(ZOOM_STEP)
+        };
+        let readable = steps > 0 || chosen * next as f32 / 100. >= MIN_ZOOMED_SIZE;
+        if !ZOOM_RANGE.contains(&next) || !readable {
+            break;
+        }
+        zoom = next;
+    }
+    set_zoom(zoom)
+}
+
+/// Sets the zoom to `percent`, within [`ZOOM_RANGE`]. Returns whether
+/// that changed it.
+pub(crate) fn set_zoom(percent: u32) -> bool {
+    let percent = percent.clamp(*ZOOM_RANGE.start(), *ZOOM_RANGE.end());
+    ZOOM.swap(percent, Ordering::Relaxed) != percent
+}
+
+fn chosen_font_size() -> f32 {
+    f32::from_bits(CHOSEN_FONT_SIZE.load(Ordering::Relaxed))
+}
+
+/// The size the text of files, comparisons and terminals is drawn at: the
+/// size chosen, zoomed. Everything that depends on it goes through here,
+/// [`line_height`] and [`char_width`].
+pub(crate) fn font_size() -> f32 {
+    let chosen = chosen_font_size();
+    let zoomed = chosen * zoom() as f32 / 100.;
+    // A size chosen smaller after zooming out may go under the least.
+    if zoom() < 100 {
+        zoomed.max(MIN_ZOOMED_SIZE.min(chosen))
+    } else {
+        zoomed
+    }
+}
+
+/// Height of a row of text at the size in use.
+pub(crate) fn line_height() -> f32 {
+    line_height_at(font_size())
+}
+
+/// Width of one character of the code font at the size in use, rounded
+/// up: no character is drawn wider for each of its bytes.
+pub(crate) fn char_width() -> f32 {
+    char_width_at(font_size())
+}
+
+/// 20 at 13, which is what the rows were before the size could change.
+fn line_height_at(size: f32) -> f32 {
+    // Multiplied first, so that 13 gives 20 exactly.
+    (size * 20. / 13.).round()
+}
+
+/// 8 at 13: Menlo's characters are 0.602 of the size wide, Consolas's
+/// 0.55, and 8/13 is more than either.
+fn char_width_at(size: f32) -> f32 {
+    (size * 8. / 13.).ceil()
+}
 
 pub(crate) const CODE_FONT: &str = if cfg!(target_os = "macos") {
     "Menlo"
@@ -49,7 +147,7 @@ pub(crate) const CODE_FONT: &str = if cfg!(target_os = "macos") {
 /// Width of the line-number gutter for a file of `line_count` lines.
 pub(super) fn gutter_width(line_count: usize) -> Pixels {
     let digits = line_count.to_string().len();
-    px(digits as f32 * CHAR_WIDTH + 28.)
+    px(digits as f32 * char_width() + 28.)
 }
 
 /// Lays out a line as it is drawn, to convert between characters and
@@ -65,7 +163,7 @@ pub(super) fn shape(text: SharedString, window: &mut Window) -> ShapedLine {
     };
     window
         .text_system()
-        .shape_line(text, px(FONT_SIZE), &[run], None)
+        .shape_line(text, px(font_size()), &[run], None)
 }
 
 /// What the gutter shows beside a row.
@@ -122,7 +220,7 @@ impl UniformListDecoration for Gutter {
             .overflow_hidden()
             .bg(theme.background)
             .font_family(CODE_FONT)
-            .text_size(px(FONT_SIZE))
+            .text_size(px(font_size()))
             .text_color(theme.text_muted)
             .children(visible_range.zip(marks).map(|(row, mark)| {
                 // What follows the line can be folded away under it, or
@@ -364,6 +462,20 @@ mod tests {
             .map(|(range, _)| range)
             .collect();
         assert_eq!(ranges, vec![0..cut]);
+    }
+
+    #[test]
+    fn the_default_size_keeps_the_rows_as_they_were() {
+        assert_eq!(line_height_at(13.), 20.);
+        assert_eq!(char_width_at(13.), 8.);
+        // Larger, and never narrower than Menlo's characters.
+        for size in FONT_SIZES {
+            let size = size as f32;
+            assert!(char_width_at(size) >= size * 0.602, "{size}");
+            assert!(line_height_at(size) > size, "{size}");
+        }
+        assert_eq!(line_height_at(26.), 40.);
+        assert_eq!(char_width_at(26.), 16.);
     }
 
     #[test]

@@ -50,6 +50,11 @@ impl Changes {
         &self.marks
     }
 
+    /// Counts the texts the file has held; see `generation`.
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+
     /// The file was read again: what is being worked out is for the text
     /// it held before. The marks stay until there are new ones, since most
     /// of the time they will be the same.

@@ -36,8 +36,10 @@ both (`default-members`).
   `gpui`** (`grep -rn gpui crates/model` stays empty), so all of it is
   unit-tested without a window. The app reaches it as `crate::model`.
   - `buffer.rs` — text of a file: lines, edits, undo/redo, caret movement,
-    loading, exact contents for saving. Counts its changes (`revision`) and
-    remembers the first line changed (`take_changed_from`).
+    the word or line a double or triple click selects (`word_at`,
+    `line_at`), loading, exact contents for saving. Counts its changes
+    (`revision`) and remembers the first line changed
+    (`take_changed_from`).
   - `syntax.rs` — colouring: a hand-written lexer per language (Python,
     JavaScript, TypeScript, JSON, HTML, Markdown; Rust, C# and Go in
     `syntax/`) that reads one line and hands on what the next line starts
@@ -53,7 +55,9 @@ both (`default-members`).
     are indented), and which lines are folded.
   - `watch.rs` — hears of changes other programs make in the open folders
     (the `notify` crate), on a thread of its own.
-  - `file_tree.rs` — the tree of open folders, as a flat list of visible rows.
+  - `file_tree.rs` — the tree of open folders, as a flat list of visible
+    rows. The root folders are in the order of their names, capitals
+    aside (`root_order`), however and whenever they were added.
   - `file_list.rs` — every file in the open folders, expanded in the tree
     or not, for Go to File and the name search: skips `.git`,
     `node_modules` and folders with a `CACHEDIR.TAG` (Cargo's `target`),
@@ -63,7 +67,16 @@ both (`default-members`).
   - `symbols.rs` (and `symbols/tests.rs`) — where a name is declared,
     implemented and used, by name alone (no language server), from the
     lexers' tokens: `word_at`, `scan` for one text, `search` through the
-    files of the same languages. Blocking.
+    files of the same languages; `declarations` is every non-local
+    declaration of a name in files of any of those languages, for a name
+    with no file to ask in. Blocking.
+  - `text_search.rs` — Find in Files: every place some text is in the
+    files of the open folders (those `file_list` lists), with or without
+    regard to capitals and whole words (`find::Needle`, which `find.rs`
+    uses too), the unsaved texts of open files in place of the disk's.
+    Lines are counted as `Buffer` counts them. Each place keeps its range
+    in the line and a short piece of the line to show. Stops at 10,000
+    places, and between two files when told to (`cancelled`). Blocking.
   - `history.rs` — the places left behind, for Back and Forward: a path
     and a position each, following renames.
   - `file_icon.rs` — which icon a name gets (`FileIcon::of`): whole names
@@ -72,8 +85,9 @@ both (`default-members`).
   - `file_ops.rs` — create, rename, trash, safe write, and write only if
     the file is unchanged on disk. Blocking.
   - `workspace_file.rs` — `.orion-workspace` files (JSON).
-  - `settings.rs` — what the user chose for the whole app (the theme), kept
-    in a JSON file between runs.
+  - `settings.rs` — what the user chose for the whole app (the theme and
+    the size of the code font, 8 to 32, 13 when unset or out of range),
+    kept in a JSON file between runs.
   - `git.rs` — what git says of a folder: runs the `git` program
     (`status --porcelain=v2`), and stages, unstages, discards, commits
     and pushes; and the text git keeps of a file, staged or committed
@@ -81,8 +95,19 @@ both (`default-members`).
     (`working_text`). Blocking.
   - `session.rs` — what was left open in a workspace, kept between runs:
     its terminals (number, name, folder, which is shown, whether the panel
-    is, its height). One JSON file per workspace file or set of folders,
-    in `sessions/` beside the settings; `Store` writes them, newest turn
+    is, its height), the editor's panes (each with its tabs in order, the
+    one shown, and for a tab of a file its path, written whole, its
+    selection, the line at the top of its view and its folds; a preview
+    as the path of its file) and which pane was active, and the zoom.
+    One JSON file per workspace file or set of folders, in `sessions/`
+    beside the settings; `Store` writes them, newest turn wins. What is
+    as it would be anyway is left out, so an older file reads as having
+    no tabs; tabs of files no longer there are dropped as it is read
+    (`drop_missing`), with the panes they leave empty. Blocking.
+  - `recent.rs` — what was opened lately, newest first, at most 10:
+    sets of folders (in the order opened) and workspace files, each
+    once (the same folders in another order are the same). Kept in
+    `recent.json` beside the settings; `Store` writes it, newest turn
     wins. Blocking.
   - `terminal.rs` and `terminal/` — a shell and the screen it draws on
     (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
@@ -104,16 +129,49 @@ both (`default-members`).
     `chats/<hash of the key>/<id>.json` beside the settings, a file each,
     naming the key it was kept for. `Store` writes them, newest turn
     wins; times are in milliseconds. Blocking.
+  - `code_link.rs` — what a place in the code named in an answer of the
+    assistant is: a path (with `:line`, `:line:column` or `#Lline`) or a
+    name (`name()`, `Type::name`), told from the text alone (`of_code`
+    for code, `of_address` for a link's address); and, blocking, the
+    file or the folder it means in the open folders (`find_file`,
+    `find_folder`), where in its text a
+    line and column are (`position_in`) and where a name is declared
+    (`find_name`, through `symbols::declarations`).
   - `markdown.rs` — Markdown as an answer is written in it, read into
-    blocks, each with its text and where in it the text is styled.
+    blocks, each with its text and where in it the text is styled; for
+    a preview, each block of the top with the line it starts at
+    (`parse_with_lines`).
+  - `mermaid.rs` — a Mermaid diagram (a block of code in the language
+    `mermaid`) drawn as SVG in the dark or the light colours, with its
+    size, by the `mermaid-rs-renderer` crate (its lenient reading, not
+    its strict one, which refuses what Mermaid draws); or what is wrong
+    with it. Blocking.
+  - `openapi.rs` (and `openapi/tests.rs`) — an OpenAPI or Swagger
+    document, JSON or YAML (the `serde_yaml_ng` crate), read for showing:
+    its title and servers, its operations by tag with their parameters,
+    body and responses, and its schemas. Keys stay in the order written;
+    a `$ref` is followed for a parameter, body or response, and a schema
+    is named, never expanded. `Lines` is where its keys are written (the
+    line of `paths`/`/pets`/`get`, at most three keys deep), read again
+    from the text loosely (JSON by brackets and quotes, YAML by indent,
+    passing over block scalars). Whatever the text, an answer, not a
+    panic.
+  - `follow.rs` — which part of a document made from a text shows a line
+    of it, and how far into it (`part_at`), from the line each part
+    starts at, in any order: for a preview that follows its text.
   - `text_area.rs` — the text of an input of several lines, the caret,
     the selection, undo: the message typed to the assistant.
   - `text_field.rs`, `paths.rs` — small helpers.
 - `src/ui/` — the window.
   - `workspace.rs` — root view: the workspace file, pickers, the title,
     watching the disk, quitting. `menu_bar.rs` is its in-window menu bar.
+  - `recent.rs` — what was opened lately, for the workspace: reading and
+    keeping the list (`use_recent`, `remember_opened`), opening an entry
+    again (`open_recent`), and, with nothing open, the list drawn where
+    the text would be (`render_recent`): Open Folder…, Open Workspace…
+    and the entries.
   - `sidebar.rs` — the `Sidebar` view: the row that switches between
-    Explorer and Git, the tree, its selection (which follows the file
+    Explorer, Git and Search, the tree, its selection (which follows the file
     being shown), reading folders, the New File and New Folder buttons
     above the tree and the icon beside each name. `tree_actions.rs` is its context menu
     and what the items do. `git_view.rs` is the colours git gives the
@@ -121,6 +179,10 @@ both (`default-members`).
     items of that menu, and the message and buttons that commit and push;
     a click on a row shows what changed in its file (`open_git_row`), a
     double click or the menu shows the file.
+  - `search_view.rs` — the sidebar's third view, Search (Find in Files):
+    the field, the Aa and W toggles, what was found, the list of it
+    grouped by file; a click on a place goes there (`Editor::go_to`), on a
+    file hides or shows its places. `Workspace::find_in_files` is here.
   - `icons.rs` — the icons: SVG files in `assets/icons/`, kept inside the
     program (`Assets`, GPUI's `AssetSource`), the file each kind is drawn
     from (`icon_path`), and `icon()` which draws one.
@@ -145,27 +207,52 @@ both (`default-members`).
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
     `PaletteEvent`. `navigate.rs` is what the workspace does for the Go
-    menu: opening the palette and running the name search.
+    menu: opening the palette and running the name search, and going
+    where a link in an answer of the assistant leads (`follow_code_link`).
   - `resize.rs` — the strips along the lines between parts of the window
     (`grip`) and hearing the mouse while one is dragged (`follow`).
   - `theme.rs` — the dark and the light colours, and which is in use.
+  - `zoom.rs` — the zoom outside the text of files: the element that
+    draws a preview or a conversation at it (`Zoomed`, `at_zoom`), the
+    sizes written for it (`scaled`, `zoomed`), a `list` measured again
+    when it changes (`ZoomedList`), and Cmd/Ctrl with the wheel
+    (`WheelSteps`, `wheel_zooms`), which the editor shares.
+  - `markdown_view.rs` — Markdown drawn as a document for a preview:
+    prepared off the UI thread (`prepare`), a block at a time, with what
+    stands for each block to tell one that changed; and its Mermaid
+    diagrams made into pictures (`Diagrams`). The assistant still
+    draws its answers its own way (`assistant/markdown.rs`), with a
+    selection; nothing here is selectable.
   - `settings.rs` — the `SettingsPanel` view, the root of the Settings
     window (Orion → Settings… on macOS, File → Settings… elsewhere): the
-    list of themes.
+    list of themes, and under it the font size with − and + buttons.
   - `editor/` — the `Editor` view: `mod.rs` (the open files, the panes
     and their tabs, opening, drawing), `panes.rs` (splitting, going from
     pane to pane, moving tabs between them), `tabs.rs` (the row of tabs
-    above the text, and dragging them), `rows.rs` (the rows the text is
+    above the text, dragging them, and the menu of a tab: Close, Close
+    Others, Close All), `rows.rs` (the rows the text is
     drawn in, wrapped or not, and places on screen), `saving.rs`
     (auto-save, Save, closing, quitting), `commands.rs` (keys, mouse,
-    clipboard), `find.rs` (the find and replace bar), `folding.rs`
-    (folding from the gutter, the menu and the keyboard), `input.rs`
+    clipboard; a double click selects a word, a triple click a line, and
+    a drag on from either takes whole words or lines), `find.rs` (the
+    find and replace bar), `folding.rs` (folding from the gutter, the
+    menu and the keyboard), `input.rs`
     (typed text from the system), `display.rs` (how a line is drawn and
-    measured, and the gutter), `changes.rs` (the staged text of each open
+    measured, the gutter, and the size of the code font: `font_size`,
+    `line_height`, `char_width`, and the zoom: `zoom_by`, `set_zoom`),
+    `zoom.rs` (zooming from the keys, the menu and Cmd/Ctrl with the
+    wheel over the text, a preview or a conversation, and the percentage
+    shown over the text), `changes.rs` (the staged text of each open
     file, the marks beside the lines that differ from it, and the one
     queue git is asked through), `diff_view.rs` (the tab that shows what
-    changed in a file), `navigation.rs` (going to a line or a place,
-    Back and Forward).
+    changed in a file), `views.rs` (what a tab that shows no file is: a comparison or a
+    preview, and what closes and draws them), `preview.rs` (Markdown or
+    a spec drawn beside its text, following it as it is typed, scrolled
+    and its caret moved),
+    `image_view.rs` (a picture file read and drawn), `navigation.rs` (going to a line or a place,
+    Back and Forward), `restore.rs` (the panes and tabs as they are
+    remembered, `layout` and `layout_mark`, and bringing them back,
+    `restore`).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
   `system_menu.rs` keeps macOS from adding AutoFill and Start Dictation to
   the Edit menu; `icon.rs` shows the app's icon in the Dock (the two uses
@@ -233,8 +320,10 @@ both (`default-members`).
   (`FileTree::shows`), or the tree would be rebuilt at every auto-save. A
   file with unsaved changes is never read again from disk.
 - **Root folders are identified by `RootId`, not by position.** Positions
-  shift when a folder is removed, and late directory reads would land in the
-  wrong place.
+  shift when a folder is added (it goes where its name puts it, not at the
+  end) or removed, and late directory reads would land in the wrong place.
+  "The first folder" (where Claude Code and a new terminal start) is the
+  first by name, and a workspace file is saved in that order.
 - **Global actions are handled in `app/mod.rs` through `in_workspace`, which
   defers.** An action can arrive while the window is mid-update; updating it
   again right then fails silently.
@@ -264,6 +353,60 @@ both (`default-members`).
   `theme()` as it is drawn, so a change of theme is `set_dark` and
   `window.refresh()`; a colour kept in a field would stay as it was. A
   new colour needs a dark and a light value.
+- **The size of the code font is read as it is drawn, as the colours
+  are**: `display::font_size()`, and `line_height()` and `char_width()`
+  derived from it (20 and 8 at 13), never a number written where it is
+  used. The workspace sets it (`set_font_size`, `refresh_windows`). It
+  is the text of files, comparisons and terminals; the rest of the
+  window keeps its sizes. The zoom multiplies what was chosen inside
+  `font_size()`, the one place. `Rows` wraps again when the size is not
+  the one it wrapped at. At 13 everything is where it was, so the
+  places the tests click stay put; a scenario that changes the size
+  sets it back, and a new `Workspace` starts at its own (13 in tests).
+- **The zoom is remembered for each workspace, and is for the whole
+  app** (View → Zoom
+  In, Zoom Out, Reset Zoom; Cmd/Ctrl and =, +, -, 0; Cmd/Ctrl and the
+  wheel over the text): a percentage in `display` beside the size, 50 to
+  300 in steps of 10, never making the text smaller than 6. It is not
+  written to the settings but with what is open (`session.rs`), and set
+  as a workspace is entered (`enter_session`: 100 when nothing is
+  remembered); a new `Workspace` sets it back to 100, which is what
+  keeps the scenarios of the UI test apart. Its actions
+  go through `in_workspace`, not `in_editor`, so they work from the
+  Settings window too. The wheel is taken in the capture phase by the
+  canvas over the text (`render_text`), before the list scrolls; a
+  wheel's notch is one step whatever lines it says, a trackpad's pixels
+  add up to 40 a step. A change of size keeps the line at the top
+  (`Rows::redrawn_at`, in `render_rows`). The percentage is shown over
+  the text for `ZOOM_NOTE_TIME` after a change (an executor timer, which
+  the UI test advances), and while not 100 in the editor's bottom right
+  corner, clicked by position in `tests/ui/zooming.rs`
+  (`ZOOM_LABEL_MARGIN`): a click there sets it back. Where the main
+  modifier is Ctrl, the keys are `NoAction` in `Terminal` (Ctrl+- was
+  already), so the shell gets them; on macOS Cmd zooms there too.
+- **Previews and what is said to the assistant are drawn at the zoom,
+  not at the size chosen in Settings** (`ui::zoom`): inside `Zoomed`
+  (`at_zoom`), a rem is 16 times the zoom's factor for laying out,
+  placing and painting, so their sizes are written in rems (`scaled(14.)`
+  is 14 pixels at 100%) and GPUI's own spacing (`gap_3`, `px_2`) follows
+  too; a size in `px` inside stays as it is (borders, underlines). At
+  100% a rem is 16 as everywhere, so nothing clicked by position moves.
+  What is zoomed: the preview's document (not the note under it), and
+  of the assistant the conversation (answers, cards with their buttons,
+  pictures said) and the message's text, rows and caret, which are
+  shaped by hand (`zoomed`, `composer::line`, kept in `Layout::line` as
+  drawn). Not zoomed: the tabs, the buttons and menu under the message,
+  the thumbnails over it, the welcome, the list of chats. A `list`
+  inside is a `ZoomedList`, which is measured again (`remeasure`, the
+  place scrolled to kept in proportion) when drawn at another zoom than
+  it was measured at, however the zoom changed. Cmd/Ctrl and the wheel
+  over a preview or a conversation zoom it, through a canvas over it
+  that takes the wheel in the capture phase (`wheel_zooms`); the
+  conversation says so with `AssistantEvent::Zoom`, which the
+  workspace hands to the editor. A diagram or a picture is drawn larger
+  from the same pixels (twice its size for a diagram), not made again.
+  Settings are written whole, theme and size together (`save_settings`),
+  the newest choice winning.
 - **Only `main.rs` gives the workspace a settings file** (`use_settings`),
   so the UI test never reads or writes the settings of whoever runs it;
   the harness sets the dark theme whatever the system is.
@@ -296,9 +439,12 @@ both (`default-members`).
   the last child of a `relative` element, and is `occlude`d so that the
   press does not also select text under it.
 - The buttons of the terminal panel, the sidebar's switch, the git rows,
-  the buttons at the right end of a row of tabs (the sidebar's, the
-  terminal's, the assistant's and the split button, each
-  `TAB_BUTTON_WIDTH` wide) and the rows of the Settings window are
+  the buttons at the right end of a row of tabs (the preview button, the split button, then
+  in the last pane a line and the sidebar's, the terminal's and the
+  assistant's, each `TAB_BUTTON_WIDTH` wide; `layout::row_button_x`),
+  the items of the menu of a tab (as the terminal's, `click_context_item`)
+  and the rows and buttons of the Settings window
+  (`settings_row_center_y`, `settings_font_button`) are
   clicked by position in `tests/ui/`; moving them moves those.
 - **There are two kinds of window.** The main one is found by its root,
   `Workspace` (`in_workspace`); the Settings window holds nothing of its
@@ -313,14 +459,80 @@ both (`default-members`).
   events are sent to.
 - **The split button is beside the row of tabs, not in it**: the row
   scrolls, and `pane_tab_bounds` counts its children.
+- **The menu of a tab (a right click) closes through the paths the ×
+  takes** (`run_tab_command`): Close is `close_tab`, Close Others
+  `close_tab` on each other tab of that pane (after showing the one
+  clicked), Close All `close_all`; so a file closes only with its last
+  tab, is saved first, and stays open if it can't be. The menu is the
+  editor's (`tab_menu`, named by pane and `FileId`, drawn `deferred` in
+  that pane's row); the workspace draws the cover that swallows the
+  clicks around it (`tab_menu_is_open`, heard through its observer of
+  the editor) and closes it. A tab shows the pointing hand.
 
-- **A tab may show a comparison, not a file.** Its `Tab::file` is then the
-  id of a `DiffView` in `Editor::diffs`, which no `OpenFile` has, so
-  everything that walks `files` skips it. Anything that walks `pane.tabs`
-  or takes a tab's id must handle both (`is_diff`); `shown()` and `file()`
-  are `None` on such a tab. A comparison is never saved or dirty, and
-  nothing typed reaches it: its body has the key context `Diff`, not
-  `Editor`.
+- **A tab may show a view, not a file: a comparison (`diff_view`) or a
+  preview (`preview`).** Its `Tab::file` is then the id of a `DiffView`
+  in `Editor::diffs` or a `Preview` in `Editor::previews`, which no
+  `OpenFile` has, so everything that walks `files` skips it. Anything
+  that walks `pane.tabs` or takes a tab's id must handle both: ask
+  `views.rs` (`is_view`, `view_title`, `close_view_tab`, `close_views`,
+  `render_view`), not each kind. `shown()` and `file()` are `None` on
+  such a tab. A view is never saved or dirty, and nothing typed reaches
+  it: its body has the key context `Diff` or `Preview`, not `Editor`.
+- **A picture is a file, not a view.** `Editor::load` sends a name that
+  ends in png, jpg, jpeg, gif, webp, bmp, ico, tif or tiff to
+  `load_picture`, which makes `Content::Image` on a background thread;
+  so it is open once, follows renames, closes when deleted and is read
+  again when it changes on disk. What is kept is a copy at most 2048
+  pixels a side; `forget_picture` takes it out of the windows' store
+  (`cx.drop_image`) when the file is closed or read again, or it stays
+  there. One that can't be decoded is read as text (`load_text`). An
+  SVG is text. A picture's body has the key context `Picture` and no
+  input handler.
+- **A preview follows the text of its file, not the disk.** It names
+  the file by `FileId` and is made again on a background thread when
+  the file's generation and revision are not the ones it was made of
+  (`refresh_preview`, called as it is drawn), one at a time, the newest
+  text winning. It closes with the file (`remove`). It opens in the
+  pane to the right and leaves the keyboard in the file. A text that
+  can't be read keeps what was shown, with a note under it.
+- **A diagram is made into a picture on the preview's background thread**
+  (`Diagrams::draw`, in `make`): the SVG from `model::mermaid`, then
+  pixels by GPUI's own renderer (`cx.svg_renderer()`, which knows the
+  system's fonts), at twice its size, at most 8 million pixels. A
+  diagram that is the same, in the same theme, is taken from the last
+  text, not made again, so typing elsewhere costs nothing; those no
+  longer shown, and all of a preview's when it closes, are taken out of
+  the windows' store (`cx.drop_image`). A preview made for the other
+  theme is made again when drawn (`made_dark`). The renderer is fed
+  every start of a diagram as it is typed, and a release build ends on
+  a panic: `every_start_of_a_diagram_is_read` is to be kept passing.
+- **A preview is a `list`, one per tab (`Tab::list`)**, so each pane
+  scrolls by itself. When it is made again, the lists are told only
+  which items changed (`remeasure_items`, or `splice` when the count
+  changed), never `reset`, which would scroll back to the top at every
+  key; except for the first text, where a splice at the top would push
+  the list to its end.
+- **A preview follows its text's tab, not its own scroll**
+  (`follow_previews`, called at the top of `Editor::render`). The tab
+  of the file looked at (the active pane's, or the first that shows it)
+  keeps the caret's line and the top line its previews last followed
+  (`Tab::followed`); when the caret's line changes, the previews go to
+  it, and when only the top line changes (a scroll), to that. A caret
+  followed leaves the top line to be taken as it is in the next frame,
+  or the text scrolling to show the caret would be followed instead.
+  Each tab of the preview gets a `Follow` and scrolls its list as it is
+  drawn (`scroll_to_followed`): the item the line is in (each item
+  knows the line it starts at, `Preview::starts`, made with the items
+  off the UI thread, never part of their hashes) to the top, then, once
+  measured, a frame later (it draws itself again), as far into it as
+  the line is into the item's lines. Nothing happens while neither line
+  changes, so the preview can be scrolled by hand in between. Opening
+  a preview follows the top line at once.
+- **The Open Preview button is always there**, after the tabs, left of
+  the split button, in every pane (`RowButton::Preview`); where the shown
+  file can't be previewed (`can_preview`), or nothing is shown, it is
+  greyed out, with no hover, and a click does nothing. The row of tabs is
+  one button narrower for it in every pane.
 - **The marks beside the lines are against what is staged, and against the
   buffer, not the file on disk.** They are worked out on a background
   thread when a shown file's `revision` is not the one they are for
@@ -359,23 +571,48 @@ both (`default-members`).
 - Remove Folder from Workspace on the empty part of the sidebar takes out
   the folder of the selected row, or the only one (`folder_to_remove`);
   with several and nothing selected the item is not there.
-- **The terminals of a workspace are remembered in the app's own folder,
-  never in the `.orion-workspace` file.** Only `main.rs` says where
-  (`use_sessions`), so the UI test never reads or writes what is
-  remembered for whoever runs it; without it, terminals stay when
-  something else is opened.
+- **The terminals, tabs and zoom of a workspace are remembered in the
+  app's own folder, never in the `.orion-workspace` file.** Only
+  `main.rs` says where (`use_sessions`), so the UI test never reads or
+  writes what is remembered for whoever runs it; without it, terminals
+  stay when something else is opened, and so does the zoom (the tabs
+  close).
 - **Opening something else (`open_folders`, `open_workspace`, the first
   folders of an empty window) leaves one session and enters another**:
-  `leave_session` ends the terminals, `enter_session` saves the old and
-  reads the new on one background task. Adding or removing a folder and
-  saving the workspace keep the terminals and only re-save. While
-  `restoring`, nothing is saved, and only `TerminalEvent::Changed` may
-  save "no terminals", or a remembered session is erased before it is
-  read.
+  `leave_session` takes what to remember (before `close_folders` closes
+  the tabs) and ends the terminals, `enter_session` saves the old and
+  reads the new on one background task, waits for the editor's writes
+  to be done (a file of the old one still closing would otherwise take
+  a tab brought back for the same path), then sets the zoom and brings
+  back the tabs and the terminals. Adding or removing a folder and
+  saving the workspace keep what is open and only re-save, under the
+  new key. While `restoring`, nothing is saved, and only a change (a
+  terminal or tab closed, `none_counts`) may save "nothing", or a
+  remembered session is erased before it is read; `add_folders` sets
+  `restoring` before the first folders of a window are added, so a
+  loose file or zoom there is not saved for them first.
 - **What is remembered is saved on `TerminalEvent::Changed`, not on the
-  panel's `notify`**, which fires on every byte a shell writes. The quit
-  hook and `may_close` save synchronously; the panel keeps what it had
-  (`at_quit`) because its shells are dropped in its own quit hook.
+  panel's `notify`**, which fires on every byte a shell writes; and
+  when the editor's `layout_mark` (panes, tabs, the one shown, the
+  active pane, the zoom) is not what it was when the editor last
+  notified, not at every key: a caret or scroll position is taken only
+  when something is saved for another reason, or left, or quit. The
+  quit hook and `may_close` save synchronously; the panel keeps what it
+  had (`at_quit`) because its shells are dropped in its own quit hook.
+- **Tabs are brought back by path, through the editor's own opening**
+  (`Editor::restore`): each file is open once (one already open is
+  used as it is), read on a background thread by `load`; panes with no
+  tabs are used again first, so the one with the keyboard keeps its
+  focus handle; tabs still open (a file that could not be saved) stay,
+  in panes after those brought back. The selection is set at once and
+  brought inside the text when it is read (`clamp_selections`); the
+  folds wait in `Tab::refold` until then (only lines that can still be
+  folded), and the top line in `Tab::top` until the tab is next drawn
+  (`render_rows`, by `Rows`, at the height of now). What is remembered
+  of a tab not read or drawn yet is what waits in it. Nothing of it is
+  a place for Back, and the keyboard goes to the active pane only if
+  it was in the text. A preview is made again for the file
+  (`preview_of`); a comparison is not remembered.
 - **Restoring does not go through `show`**: it keeps numbers, sets
   `active` and `open` once, and takes no keyboard. A panel that was hidden
   keeps its terminals `waiting` until first shown.
@@ -403,8 +640,22 @@ both (`default-members`).
   is refused with an error, or Claude Code waits on it for ever. Allow
   hands back the input as it was asked (`updatedInput`).
 - **A model of Ollama's looks at the open folder only through
-  `agent/files.rs`, and each use is asked first**, even though it
-  changes nothing: what is in the folder is sent to a model. The path
+  `agent/files.rs`, and each of its tools is asked about first, once
+  for the folder**, even though it changes nothing: what is in the
+  folder is sent to a model. Allow lets that tool (List, Read or
+  Search) be used in that folder by every conversation without asking
+  again (`agent::Leave`, the panel's, given to each session in its
+  `Options`), until something else is opened (`leave` forgets it) or
+  the app is quit; it is written nowhere. A Deny is for the one use.
+  **What may hold secrets is asked about each time, whatever was
+  answered before** (`Asks::Secret`): told by name alone
+  (`files::is_secret`: `.env` and its kin, keys, `.ssh`, names with
+  "secret" or "credential" in them), of the path as it was asked for
+  and as it is with its links followed. Its card warns against
+  allowing, and Deny is the button that stands out; the warning is on a
+  line of its own, so the buttons stay where they are clicked. A search
+  of a folder passes such files over and says how many, or one leave
+  to search would send them all. The path
   is followed through its links before it is asked (`files::prepare`),
   so what is shown, in full, is what is read; one that ends outside the
   folder is refused without asking. Every call the model makes is
@@ -461,6 +712,19 @@ both (`default-members`).
 - **An answer is prepared once for each change of its text**
   (`markdown::prepare`), with nothing in it that depends on the colours:
   those are read as it is drawn.
+- **Whether code in an answer is a link is told from its text alone**,
+  as the answer is prepared (`code_link::of_code`, in `words`): never
+  the disk. A link is kept beside the spans (`Words::links`); the texts
+  and the pieces are as they were. Where it leads is found only when it
+  is clicked, by the workspace, on a background thread
+  (`follow_code_link`, which shares `symbol_search` with the name search,
+  so only the newest question is answered). The panel says only
+  `AssistantEvent::Follow`. A click that ends a selection (a drag, a
+  double click, Shift) follows nothing.
+- The assistant starts `ASSISTANT_WIDTH` (520) wide but is drawn no wider
+  than the window leaves beside the sidebar and the text: 440 in the UI
+  test's window. The tests click from `PANEL_WIDTH`, the width as drawn,
+  and dragging is measured from it too.
 - The buttons of the assistant (send and stop, the models; history
   and + at the end of its tabs), the rows of its menu and of its
   history, and the buttons of a card are clicked by position in
@@ -504,10 +768,20 @@ both (`default-members`).
   Claude Code by its session (`--resume`, which it keeps per folder, so
   in the folder it began in); Ollama, which keeps nothing, is sent all
   that was said before (`Options::history`, from `Chat::said_before`).
+- **The assistant is shown as the app starts**, and in a new window
+  (`AssistantPanel::open`, the editor's `Sides`, and `tell_sides` at
+  the end of `Workspace::new`), without the keyboard and without
+  starting anything: Claude Code and Ollama are still started by the
+  first message, and the models asked only when their menu opens.
+  Whether it is shown is not remembered. **The UI test's harness hides
+  it** (`Ui::new`), since most scenarios were written for the text as
+  wide as it was without it; `Ui::as_started` leaves it shown.
 - **The sidebar, the panel under the text and the assistant are each
   hidden and shown by a button that is always there**, side by side
-  before the split button of the editor's last pane: the sidebar's, the
-  terminal's, the assistant's. Their icon is filled while the part is shown and outlined
+  at the right end of the editor's last pane's row of tabs, after its
+  split button and a thin line (`TAB_DIVIDER_MARGIN` each side): the
+  sidebar's, the terminal's, the assistant's. The other panes end with
+  their split button alone. Their icon is filled while the part is shown and outlined
   while it is hidden (`Editor::set_sides`, which the workspace keeps up
   to date from its observers; the terminals' fires at every byte, so
   only a change is news). They dispatch `ToggleSidebar`,
@@ -572,6 +846,52 @@ both (`default-members`).
 - The rows of the palette are clicked by position in
   `tests/ui/navigating.rs` (`palette_row`): its header and the gap under
   it decide where they are.
+- **Find in Files reads the disk on a background thread, at each
+  question**: no index is kept. It starts when typing pauses
+  (`SEARCH_DELAY`; the UI test advances the clock past it), or at once on
+  Enter, a toggle or a change of folders. Only the newest question is
+  answered (`asked`), and a newer one stops the older between two files
+  (`cancel`). The unsaved texts are taken once typing has paused.
+  Closing the folders forgets what was found; adding or removing one
+  asks again.
+- **The search field is typed in the sidebar, outside `Editor`**, in the
+  key context `SearchInput` (undo, cut, copy, select all bound to
+  `NoAction`; Paste goes into it), and swallows what acts on the file
+  (Find, Replace, the Go to actions, Close File). Cmd/Ctrl+Shift+F is
+  `NoAction` in `Terminal` where the main modifier is Ctrl.
+- The SEARCH button is the third of the sidebar's switch, after GIT,
+  whose label grows with the count of changes; the toggles and the
+  rows of the results are clicked by position in `tests/ui/searching.rs`
+  (`SEARCH_HEADER_PADDING`, `SEARCH_FIELD_HEIGHT`,
+  `SEARCH_STATUS_HEIGHT`, `SEARCH_ROW_HEIGHT`).
+- **What was opened lately is kept in the app's own folder** (`recent.json`
+  beside the settings). Only `main.rs` says where (`use_recent`), so the
+  UI test never reads or writes the list of whoever runs it; without it
+  the list is only kept while the app runs. Nothing is written until the
+  kept list has been read and what was opened meanwhile laid over it, or
+  a list of one would replace it.
+- **An entry is recorded when something is opened, not when it changes**:
+  the first folders of a window with nothing open (`add_folders`, which
+  Open Folder, the command line and the list go through), a workspace
+  file opened, and Save Workspace. Adding a folder to some that are open
+  is not. A list that did not change is not written and the menus are
+  not made again.
+- **Opening an entry looks at the disk first, on a background thread**,
+  before anything is closed: what is gone is taken out of the list and
+  what is open stays open; of a set of folders, those still there are
+  opened. Missing entries are not marked while listed.
+- **The menus are made in one place, `Workspace::update_menus`**, which
+  passes the list (`MenuState::recent`). Open Recent is the last item of
+  File, so the items above stay where `tests/ui/menus.rs` clicks them;
+  its items carry the entry itself (`OpenRecent`, an action with data,
+  `no_json`), not its place in the list. The in-window menu draws a
+  submenu in place, under its name.
+- The list shown with nothing open is drawn by the workspace over the
+  editor, under the row of tabs, so the buttons at its end stay there. It
+  is shown only with no folder, no workspace file and no tab. Its rows
+  are clicked by position in `tests/ui/recent.rs`
+  (`recent_row_center_y`), and so are the items of Open Recent in the
+  in-window menu.
 
 ## Checking UI work
 
@@ -664,11 +984,13 @@ platform behaviour.
   their scrollback or what ran in them. The folder is where the shell was
   at the last save or at quitting, on macOS; elsewhere, where it was
   started. Opening another folder or workspace ends the running terminals
-  without asking. Session files are never removed. Cmd/Ctrl+V does not
+  without asking. Session files are never removed, unless what they
+  remember is nothing. Cmd/Ctrl+V does not
   paste into the name field (Edit → Paste does). Restoring at start, the
   real login shell and Dock → Quit were not tried by hand.
-- Theme: one dark and one light set, after VS Code's; the choice is the
-  only setting, in `~/Library/Application Support/Orion/settings.json`
+- Theme: one dark and one light set, after VS Code's; the choice and the
+  font size are the only settings, in
+  `~/Library/Application Support/Orion/settings.json`
   (`%APPDATA%\Orion` on Windows). Following the system while the app
   runs depends on GPUI's appearance observer, which the headless test
   can't fire; on Windows the frame of the window keeps the system's
@@ -680,7 +1002,7 @@ platform behaviour.
   and a line that starts at the left edge inside a part (a raw string
   carried on, a `#if`) ends it. The marks in the gutter are always shown,
   not only under the mouse. Which lines are folded is per tab and not
-  remembered when the file is closed; a file read again after something
+  remembered when the file is closed, only with the workspace; a file read again after something
   else changed it keeps the folds at the same line numbers. With lines
   folded, every line is looked at again after each change, as with Word
   Wrap. After more than 256 changes to the lines between two frames
@@ -689,13 +1011,24 @@ platform behaviour.
   (the first one, of several); Ollama is a chat that is told the path of
   the folder (a system message, kept up to date when the first folder
   changes) and, if the model uses tools, can list, read and search it,
-  asked each time (no "always allow"); it changes nothing and runs
-  nothing. A search is of the text as it is (no regular expression), a
+  each of the three asked about once for the folder and then not again
+  until something else is opened or the app is quit (there is no way
+  to take a leave back before that, no "allow once" for what is not a
+  secret, and a question already waiting in another conversation is
+  not answered by allowing the same in this one); it changes nothing
+  and runs nothing. What may hold secrets is asked about every time,
+  but is told by its name alone: a key pasted into a file called
+  anything else is read like any other, and a source file with
+  "secret" in its name is asked about each time and passed over by a
+  search of its folder. A search is of the text as it is (no regular expression), a
   file is read to its first 100,000 bytes, and one over 2 MB or not
   UTF-8 not at all. A chat opened again from the list is sent what was
   said, not what the tools answered, so the model has forgotten what it
-  read. After 25 rounds of tools with no answer the turn ends with an
-  error. Ollama is not started by the app: its server has
+  read. After 99 rounds of tools in one turn the model is asked once
+  more with no tools and told to answer from what it found (it is not
+  asked whether to go on). How much of what it read still fits in what
+  the model is given at once is Ollama's own setting, not looked at
+  here. Ollama is not started by the app: its server has
   to be running. No other provider yet (see the next steps). Nothing of
   a conversation's provider outlives it: closing its tab, opening
   another folder or quitting ends it, without asking, even while it
@@ -725,7 +1058,7 @@ platform behaviour.
   the system's (a real screenshot, a TIFF from Preview, a bitmap on
   Windows). No slash
   commands, no `@` files, no plan mode or questions from the model (those
-  tools are turned off), no "always allow". Once a tool has been
+  tools are turned off), no "always allow" for Claude Code. Once a tool has been
   answered, what its card shows is cut at 60 lines, with the rest
   counted. What the model thinks is not shown, only "Working…", which
   does not move. A wide block of code moves sideways only by a sideways
@@ -738,10 +1071,25 @@ platform behaviour.
   language are not selectable. A line break
   inside a paragraph is kept, not joined as Markdown has it; no nested
   styles across links, no footnotes, no HTML, a table's columns are all
-  as wide. A link to a file opens it, wherever in it; one that is not
-  there opens a tab that says so. The model chosen, the panel's width,
+  as wide. A link to a file, and code that looks like a path or a name, goes there:
+the file from any of the open folders (or by the end of its path), at
+its line and column if they are written, or where the name is declared,
+as Go to Definition goes (no language server; `Type::name` prefers the
+files where `Type` is declared). A path that is a folder is selected and
+opened in the tree, the sidebar shown for it (`code_link::find_folder`,
+`Sidebar::reveal_folder`); found by the end of its path only if a listed
+file is in it. A name is looked for first in the file named before it
+in the same text ("`src/a.rs`, in `draw()`": `Target::Name::near`, set
+in `words`), after the files of its owner; a file named in another
+paragraph does not count. What is not found is said in the palette. Several files that end as written: the shortest path is taken,
+without asking. Whether code is a link is guessed from its text: any
+`CamelCase`, `snake_case` or `name()` is drawn as one, though it may be
+declared nowhere, and a plain word (`render`) is not, though it may be.
+Range ends (`#L10-L20`) are dropped. The first click of a double click
+follows the link. The model chosen, the panel's width,
   whether it or the sidebar is shown, and which chats were open are not
-  remembered. Up and Down in the message go
+  remembered. Shown as the app starts, at 520 beside the sidebar's 260,
+  it leaves the text about 320 wide in the window's first 1100. Up and Down in the message go
   by the rows as drawn; Home and End by the line, not the row. Tried with
   the real Claude Code 2.1 (a streamed answer, a tool allowed by a click,
   Stop, a change of model) and the real Ollama (at the model's layer
@@ -749,6 +1097,53 @@ platform behaviour.
   with qwen3.6, from a probe), in the headless window and from a probe; never by hand in the
   real window, nor an input method in the message, nor on Windows, where
   ending Claude Code relies on closing what it reads from.
+- Find in Files: no regular expressions, no replace, no include or
+  exclude patterns, no `.gitignore` (it skips what Go to File skips).
+  Files that are not UTF-8 are passed over, though the editor opens
+  them; so are files over 2 MB. Listing the files is not stopped by a
+  newer question, only the reading of them. What was found is not
+  looked for again when files change on disk or are edited, only when
+  something is typed, a toggle or Enter is pressed, or the folders
+  change. Going to a place puts the caret at its start; the text found
+  is not selected. No keys move through the results (no F4, no arrows),
+  and they have no line numbers. In a narrow sidebar the switch cuts
+  SEARCH off. Only seen in the headless window: the native Edit menu
+  item, the real key chord and the light theme were never seen.
+- Recent: at most 10, never pruned of what is gone until it is opened.
+  The native Open Recent submenu on macOS was only compile-checked, never
+  seen; the in-window one draws the submenu inline and cuts long items
+  (no scrolling: ten entries make File about 700 px tall). `~` for the
+  home folder was checked by unit test only, not seen. A Clear chosen
+  before the kept list has been read at start is undone by it. Adding a
+  folder to an open set does not update its entry.
+- Pictures and previews: a picture is shown whole and fitted, with no
+  zoom or pan; a GIF or WebP shows its first frame only; a picture is
+  never edited. Previews are of Markdown and of OpenAPI/Swagger specs
+  only (no SVG or HTML). Mermaid diagrams are drawn by a crate of
+  Rust, not by Mermaid itself: what it lays out differently, or reads
+  differently, shows so (the kinds it knows, its fonts, its colours, not
+  the theme a diagram names in `%%{init}%%`); a diagram that can't be
+  read shows why, over its text. A diagram is a picture: its text can't
+  be selected, and it is not made larger when the pane is, only smaller.
+  The Markdown is read as the
+  assistant's answers are (a line break in a paragraph is kept, no
+  HTML, no pictures, no footnotes, a table's columns all as wide), and
+  drawn by a copy of the assistant's drawing (`markdown_view`), not the
+  same one. Nothing in a preview can be selected or copied but a block
+  of code. A link to `#a-heading` is not followed. A preview follows
+  its text one way only (scrolling the preview does not scroll the
+  text), puts the part of the line at its top (never in the middle),
+  and goes by the parts of the top of a document: a line inside a long
+  list or quote is placed in proportion to its lines, not by its
+  items; a tag's heading in a spec has no line, nor do a spec's
+  servers, which go with the head; a spec in YAML written in flow
+  style (braces) over several lines, or with keys in a multi-line
+  quoted text, may be placed wrongly. Its kind is the one its file had
+  when it was opened. Operations can't be folded; an external `$ref` (another
+  file) is shown by name. Ctrl+K V in a terminal on Windows opens a
+  preview instead of reaching the shell. Only seen in the headless
+  window; the button's tooltip and a link clicked with the mouse were
+  never tried.
 - The sizes dragged out (sidebar, panes) are not remembered.
 - Icons in the tree: one colour each, told from the name alone; none in
   tabs or the git list. The New File and New Folder buttons have no
@@ -775,17 +1170,58 @@ platform behaviour.
   missing when it was opened is not watched once it appears. If the
   system refuses to watch, nothing says so. Every save of the editor's
   own makes one more reading of that folder.
+- Font size: whole sizes from 8 to 32, one for files, comparisons and
+  terminals together (no size of the terminal's own) and no font family.
+  The preview's and the assistant's code blocks, the assistant's message
+  and the rest of the window keep their own sizes (previews and the
+  assistant's conversation and message zoom, from their own). Characters are
+  reckoned 8/13 of the size wide, rounded up (what Menlo and Consolas
+  fit in), not measured: a font with wider characters would wrap late.
+  A change made in Settings keeps the line at the top, as a zoom does.
+  Only seen in the headless window.
+- Zoom: remembered for each workspace (or set of folders), not for an
+  empty window, and one for files, comparisons and terminals together;
+  one changed in a window with nothing open is replaced by the
+  workspace's as folders are opened. Previews and the assistant's
+  conversation and message zoom from their own sizes, not from the size
+  chosen; the assistant's tabs, buttons, menu, welcome and list of
+  chats do not, nor the rest of the window, nor a picture in its tab. A
+  diagram or a picture said to the assistant is drawn larger from the
+  pixels it was made with, so past 200% a diagram blurs. The wheel zooms over the text of a file, a
+  preview and a conversation (not a comparison, a terminal or the
+  message). A pinch on a trackpad does nothing. The
+  keys were sent by the headless test, not typed on a real keyboard
+  (Cmd+Shift+= arrives as Cmd++ on macOS, read in GPUI's source); the
+  wheel and trackpad were simulated; the native View menu was not seen.
 - Auto-save is always on; there is no setting for it or for its delay.
 - A file with unsaved changes that was changed on disk can only be
   overwritten or discarded; there is no way to compare or merge.
 - Ctrl+Tab goes round the tabs in order, not by most recently used as in
   VS Code. A dragged tab can't be dropped between two tabs, only onto one,
-  and the row does not scroll while dragging.
+  and the row does not scroll while dragging. The menu of a tab has
+  only Close, Close Others and Close All: no Close to the Right, Close
+  Saved, Copy Path or Reveal, no keys and no items in the File menu.
+  Close Others asks about each file that can't be saved (several such
+  files at once was never tried: one prompt each is started together);
+  Close All, as when other folders are opened, leaves such a file
+  open, marked, without asking. Closing a file closes its previews, so
+  Close Others on a preview whose file is in the same pane closes the
+  preview too. The pointing hand over a tab was never seen.
 - The row of tabs builds every tab, not only the ones in view (GPUI's
   `uniform_list` is vertical only), and has no scrollbar.
 - Panes split to the right only. A tab can be dragged to another pane's row of tabs but not onto
   its text to make a new pane. Word Wrap and Wrap Tabs are for the whole
-  window, start off, and are not remembered; neither are the panes.
+  window, start off, and are not remembered. The panes come back with
+  their workspace (tabs, the one shown, the active pane, each tab's
+  selection, top line and folds), but not how wide each was, nor what
+  was typed and not yet saved (it is saved before leaving), nor a
+  comparison. A file deleted meanwhile is passed over without a word;
+  one that is there but can't be read comes back as a tab saying so. A
+  file outside the folders comes back too. A file renamed by another
+  program while closed is gone. Where the caret was is what it was at
+  the last change of tabs, at leaving or at quitting: a crash keeps the
+  last change of tabs. Restoring at start from `main.rs` and
+  the real quit were not tried by hand.
 - Two panes showing one file: a change made in one leaves the other's
   caret at the same line and offset, not on the same text, when it was
   after the change.
@@ -842,16 +1278,23 @@ platform behaviour.
   keyboard, and Ctrl+Shift+- on macOS is bound as `ctrl-_` from reading
   GPUI's source; the native Go menu was not seen.
 - Idle memory is about 98 MB in release and has not been profiled.
-- Not built yet: Shift+Tab, word delete, double-click word select, drag
-  auto-scroll, file cut/copy/paste.
+- Not built yet: Shift+Tab, word delete, drag auto-scroll, file
+  cut/copy/paste.
+- A word, for a double click, is a run of letters, digits and `_` (any
+  script), as for Alt+arrows: `camelCase` is one word and `a.b` three.
+  A triple click on a folded line takes what is folded under it too.
+  Shift with a double click extends by characters, not words. Double and
+  triple clicks were only sent by the headless test, never made with a
+  real mouse.
 
 ## Likely next steps
 
 1. Build and run on Windows (never done; it needs a Windows machine or
    `llvm-rc` for cross-checking). The watcher, the key bindings and the
    in-window menu are the parts most likely to differ there.
-2. Remember the layout: panes, open files, the sizes dragged out, Word
-   Wrap and Wrap Tabs, in the workspace file or beside it.
+2. Remember the rest of the layout: the sizes dragged out (sidebar,
+   panes, assistant), Word Wrap and Wrap Tabs, beside the workspace as
+   the tabs are (`session.rs`).
 3. More languages for the colouring; the search, the first lexing and the
    wrapping of a large file off the UI thread.
 4. Git: pull and fetch, a message of several lines, selection and find in

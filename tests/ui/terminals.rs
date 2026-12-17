@@ -507,11 +507,12 @@ pub fn remembering() {
     ui.workspace(|workspace, window, cx| workspace.add_folders(vec![docs.clone()], window, cx));
     assert_eq!(names(&mut ui), ["1: sh", "server", "3: sh"]);
     // The other folder by itself has the one it had; with that closed,
-    // adding the first to it, with no terminal open, forgets nothing of
-    // the two together.
+    // and its file, adding the first to it, with nothing open, forgets
+    // nothing of the two together.
     ui.open_folders(&[&docs]);
     ui.wait_until("the other folder's terminal", |ui| count(ui) == 1);
     ui.terminals(|terminals, window, cx| terminals.close(0, window, cx));
+    ui.editor(|editor, window, cx| editor.close_all(window, cx));
     ui.workspace(|workspace, window, cx| workspace.add_folders(vec![root.clone()], window, cx));
     assert_eq!(count(&mut ui), 0);
     ui.open_folders(&[&root]);

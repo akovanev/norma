@@ -1,0 +1,203 @@
+//! The zoom outside the text of files: the previews and what is said to
+//! the assistant are drawn larger and smaller with it. The zoom itself is
+//! the editor's (`editor::display::zoom`), one for the whole app; the
+//! sizes chosen in Settings are for the code font, and are not used here.
+//!
+//! What is zoomed is drawn inside [`Zoomed`], which makes a rem as much
+//! larger as the zoom is: its sizes are written in rems ([`scaled`]),
+//! the spacing of GPUI's own (`gap_3`, `px_2`…) is in rems already. At
+//! 100% a rem is 16 pixels, as everywhere else, so nothing moves. What
+//! is shaped by hand takes [`zoomed`] pixels instead.
+
+use std::{cell::Cell, ops::Deref};
+
+use gpui::{
+    AnyElement, App, Bounds, DispatchPhase, Element, ElementId, GlobalElementId, HitboxBehavior,
+    InspectorElementId, IntoElement, LayoutId, ListState, Pixels, Rems, ScrollDelta, ScrollEvent,
+    TouchPhase, Window, canvas, prelude::*, px, rems,
+};
+
+use super::editor::display::zoom;
+
+/// How many pixels a rem is, unzoomed.
+const REM: f32 = 16.;
+/// How far a trackpad has to scroll, with Cmd/Ctrl held, for one step.
+const PIXELS_PER_STEP: f32 = 40.;
+
+/// How much larger than at 100% things are drawn: 1 at 100%.
+pub fn factor() -> f32 {
+    zoom() as f32 / 100.
+}
+
+/// `size` pixels at 100%, zoomed: for what is measured and shaped by
+/// hand, outside any [`Zoomed`].
+pub fn zoomed(size: f32) -> Pixels {
+    px(size * factor())
+}
+
+/// A length that is `size` pixels at 100%, inside [`Zoomed`]: a text size,
+/// or the size of something that holds text.
+pub fn scaled(size: f32) -> Rems {
+    rems(size / REM)
+}
+
+/// `child`, drawn at the zoom.
+pub fn at_zoom(child: impl IntoElement) -> Zoomed {
+    Zoomed {
+        child: child.into_any_element(),
+    }
+}
+
+/// An element whose rems are zoomed, for laying out, placing and painting
+/// what is in it. Sizes in pixels inside it stay as they are.
+pub struct Zoomed {
+    child: AnyElement,
+}
+
+fn rem() -> Pixels {
+    zoomed(REM)
+}
+
+impl Element for Zoomed {
+    type RequestLayoutState = ();
+    type PrepaintState = ();
+
+    fn id(&self) -> Option<ElementId> {
+        None
+    }
+
+    fn source_location(&self) -> Option<&'static std::panic::Location<'static>> {
+        None
+    }
+
+    fn request_layout(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> (LayoutId, ()) {
+        let id = window.with_rem_size(Some(rem()), |window| self.child.request_layout(window, cx));
+        (id, ())
+    }
+
+    fn prepaint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_rem_size(Some(rem()), |window| {
+            self.child.prepaint(window, cx);
+        });
+    }
+
+    fn paint(
+        &mut self,
+        _: Option<&GlobalElementId>,
+        _: Option<&InspectorElementId>,
+        _: Bounds<Pixels>,
+        _: &mut (),
+        _: &mut (),
+        window: &mut Window,
+        cx: &mut App,
+    ) {
+        window.with_rem_size(Some(rem()), |window| self.child.paint(window, cx));
+    }
+}
+
+/// The state of a `list` drawn at the zoom: the heights it measured are
+/// measured again when the zoom has changed since, keeping the place
+/// scrolled to in proportion. Asked for as it is drawn ([`Self::at_zoom`]),
+/// so that however the zoom changed (a key, the wheel, a workspace opened
+/// again), and whether the list was shown then or not, it is seen to.
+pub struct ZoomedList {
+    state: ListState,
+    measured_at: Cell<u32>,
+}
+
+impl ZoomedList {
+    pub fn new(state: ListState) -> Self {
+        Self {
+            state,
+            measured_at: Cell::new(zoom()),
+        }
+    }
+
+    /// The state, its items measured again if the zoom changed.
+    pub fn at_zoom(&self) -> ListState {
+        let now = zoom();
+        if self.measured_at.replace(now) != now {
+            self.state.remeasure();
+        }
+        self.state.clone()
+    }
+}
+
+impl Deref for ZoomedList {
+    type Target = ListState;
+
+    fn deref(&self) -> &ListState {
+        &self.state
+    }
+}
+
+/// How far Cmd/Ctrl and the wheel have gone towards the next step of
+/// zooming.
+#[derive(Default)]
+pub struct WheelSteps {
+    scrolled: f32,
+}
+
+impl WheelSteps {
+    /// The steps `event` makes: a notch of a wheel is a step, and so is
+    /// every [`PIXELS_PER_STEP`] a trackpad scrolls. Up zooms in.
+    pub fn of(&mut self, event: &ScrollEvent) -> i32 {
+        match event.delta {
+            ScrollDelta::Lines(lines) if lines.y != 0. => lines.y.signum() as i32,
+            ScrollDelta::Lines(_) => 0,
+            ScrollDelta::Pixels(pixels) => {
+                let moved = f32::from(pixels.y);
+                // A new gesture, or the other way, starts counting again.
+                if event.touch_phase == TouchPhase::Started
+                    || moved.signum() != self.scrolled.signum()
+                {
+                    self.scrolled = 0.;
+                }
+                self.scrolled += moved;
+                let steps = (self.scrolled / PIXELS_PER_STEP).trunc();
+                self.scrolled -= steps * PIXELS_PER_STEP;
+                steps as i32
+            }
+        }
+    }
+}
+
+/// Over all of its parent, which has to be `relative`: Cmd/Ctrl and the
+/// wheel there are given to `zoom`, and do not also scroll (they are
+/// taken before what is under it has them). Hides nothing under it.
+pub fn wheel_zooms(
+    zoom: impl Fn(&ScrollEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    canvas(
+        |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+        move |_, hitbox, window, _| {
+            window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture
+                    && event.modifiers.secondary(cx)
+                    && hitbox.should_handle_scroll(window)
+                {
+                    cx.stop_propagation();
+                    zoom(event, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}

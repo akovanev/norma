@@ -20,7 +20,12 @@ mod harness;
 mod highlighting;
 mod menus;
 mod navigating;
+mod preview_scroll;
+mod previewing;
+mod recent;
+mod reopening;
 mod resizing;
+mod searching;
 mod selecting;
 mod source_control;
 mod splitting;
@@ -31,6 +36,7 @@ mod tree;
 mod viewing;
 mod workspaces;
 mod wrapping;
+mod zooming;
 
 fn main() {
     let scenarios: Vec<(&str, fn())> = vec![
@@ -63,6 +69,10 @@ fn main() {
         ("viewing: scrolling", viewing::scrolling),
         ("selecting: with the mouse", selecting::with_the_mouse),
         (
+            "selecting: words and lines with double and triple clicks",
+            selecting::words_and_lines,
+        ),
+        (
             "selecting: copy from the menu, select all",
             selecting::from_the_menu,
         ),
@@ -92,8 +102,25 @@ fn main() {
             "tabs: the tree follows, and tabs are dragged",
             tabs::following_and_dragging,
         ),
+        (
+            "tabs: the buttons at the end of the row, the menu of a tab",
+            tabs::the_menu_of_a_tab,
+        ),
         ("wrapping: long lines on several rows", wrapping::word_wrap),
         ("wrapping: deep in a long file", wrapping::deep_in_a_file),
+        (
+            "zooming: keys, menu and wheel, and the percentage",
+            zooming::zooming,
+        ),
+        ("zooming: a preview beside its text", zooming::previews),
+        (
+            "zooming: the assistant's conversation and message",
+            zooming::assistant,
+        ),
+        (
+            "zooming: the assistant is shown as the app starts",
+            zooming::assistant_at_start,
+        ),
         ("folding: parts of the text under a line", folding::folding),
         (
             "navigating: go to file and line, back and forward",
@@ -110,6 +137,11 @@ fn main() {
             workspaces::save_and_open,
         ),
         (
+            "recent: listed, opened again, forgotten",
+            recent::opened_again,
+        ),
+        ("recent: kept between runs", recent::kept_between_runs),
+        (
             "context menu: copy path, rename, new, delete",
             context_menu::file_operations,
         ),
@@ -120,6 +152,10 @@ fn main() {
         (
             "resizing: the sidebar and the panes are dragged",
             resizing::dragging_the_lines,
+        ),
+        (
+            "searching: find in files, in every open folder",
+            searching::in_all_folders,
         ),
         (
             "source control: colours in the tree, the list of changes",
@@ -159,6 +195,10 @@ fn main() {
         (
             "theming: dark, light and the system's",
             theming::dark_and_light,
+        ),
+        (
+            "theming: the size of the text of files, chosen in Settings",
+            theming::font_size,
         ),
         (
             "assistant: a conversation drawn as Markdown, with tools",
@@ -211,6 +251,34 @@ fn main() {
         (
             "assistant: hiding and showing the sidebar and the assistant",
             assistant::hiding_sides,
+        ),
+        ("previewing: a picture in its tab", previewing::pictures),
+        ("previewing: Markdown beside its text", previewing::markdown),
+        ("previewing: the Open Preview button", previewing::button),
+        (
+            "previewing: Mermaid diagrams in Markdown",
+            previewing::diagrams,
+        ),
+        (
+            "previewing: OpenAPI specs beside their text",
+            previewing::specs,
+        ),
+        (
+            "preview scrolling: Markdown follows its text",
+            preview_scroll::markdown,
+        ),
+        (
+            "preview scrolling: a spec follows its text",
+            preview_scroll::spec_follows,
+        ),
+        (
+            "assistant: links to files, lines and names in the code",
+            assistant::links,
+        ),
+        #[cfg(unix)]
+        (
+            "reopening: the tabs and the zoom of a workspace come back",
+            reopening::tabs_come_back,
         ),
     ];
     let only = std::env::var("ORION_UI_ONLY").ok();

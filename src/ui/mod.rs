@@ -5,16 +5,20 @@ pub mod editor;
 pub mod git_view;
 pub mod icons;
 pub mod layout;
+mod markdown_view;
 mod menu_bar;
 mod navigate;
 pub mod palette;
+pub mod recent;
 mod resize;
+pub mod search_view;
 pub mod settings;
 pub mod sidebar;
 pub mod terminal;
 pub(crate) mod theme;
 pub mod tree_actions;
 pub mod workspace;
+pub(crate) mod zoom;
 
 use gpui::{Context, PromptLevel, Window};
 

@@ -36,6 +36,8 @@ const TERMINAL_TOOLS: &str = "AskUserQuestion,EnterPlanMode,ExitPlanMode";
 const INITIALIZE: &str = "orion-initialize";
 /// How many of its last lines of errors an ending that failed says.
 const ERROR_LINES: usize = 8;
+/// How long, at most, an ending waits for the last of its errors to be read.
+const ERRORS_WAIT: Duration = Duration::from_secs(1);
 /// How long the models are waited for when only they are asked for.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
 
@@ -625,6 +627,9 @@ fn run(
     };
     let last_errors = Arc::new(Mutex::new(VecDeque::new()));
     let keeping = last_errors.clone();
+    // Says when all the program wrote to its errors has been kept, so its
+    // end is not said before the reason for it is read.
+    let (errors_read, errors_done) = mpsc::channel::<()>();
     thread::spawn(move || {
         for line in BufReader::new(errors).lines().map_while(Result::ok) {
             let mut kept = locked(&keeping);
@@ -633,9 +638,19 @@ fn run(
                 kept.pop_front();
             }
         }
+        drop(errors_read);
     });
     let hearing = shared.clone();
-    thread::spawn(move || hear(child, output, &hearing, &replies, &last_errors));
+    thread::spawn(move || {
+        hear(
+            child,
+            output,
+            &hearing,
+            &replies,
+            &last_errors,
+            &errors_done,
+        )
+    });
     for out in written {
         let line = match out {
             Out::Line(line) => line,
@@ -661,6 +676,7 @@ fn hear(
     shared: &Shared,
     replies: &mpsc::Sender<Out>,
     last_errors: &Mutex<VecDeque<String>>,
+    errors_done: &mpsc::Receiver<()>,
 ) {
     let mut wire = Wire::default();
     let reply = |line: String| {
@@ -687,7 +703,11 @@ fn hear(
                 } => {
                     let tool = tool(&id, &name, &input);
                     locked(&shared.asks).insert(request.clone(), input);
-                    shared.inbox.push(Event::Asked { request, tool });
+                    shared.inbox.push(Event::Asked {
+                        request,
+                        tool,
+                        leave: super::Asks::Once,
+                    });
                 }
             }
         }
@@ -695,6 +715,10 @@ fn hear(
     child.wait().ok();
     shared.exited.store(true, Ordering::SeqCst);
     replies.send(Out::Close).ok();
+    // The errors are read on a thread of their own, which may not have
+    // caught up yet; something the program started may keep them open
+    // after it ended, so not for long.
+    errors_done.recv_timeout(ERRORS_WAIT).ok();
     let why = locked(last_errors)
         .iter()
         .map(String::as_str)
@@ -1151,7 +1175,7 @@ echo 'bye' >&2
         });
         assert!(matches!(&heard[0], Event::Started { model, conversation }
             if model == "stand-in-1" && conversation.as_deref() == Some("s-1")));
-        let Some(Event::Asked { request, tool }) = heard
+        let Some(Event::Asked { request, tool, .. }) = heard
             .iter()
             .find(|event| matches!(event, Event::Asked { .. }))
         else {

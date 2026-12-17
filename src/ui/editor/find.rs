@@ -9,7 +9,7 @@ use gpui::{
     Window, div, prelude::*, px,
 };
 
-use super::{Content, Editor, FileId, Pane, display::LINE_HEIGHT, rows::row_top, shown_in};
+use super::{Content, Editor, FileId, Pane, display::line_height, rows::row_top, shown_in};
 use crate::{
     model::{
         buffer::{Position, Selection},
@@ -269,7 +269,7 @@ impl Editor {
         let (row, _) = tab.rows.place_of(buffer, found.start(), window, cx);
         let top = row_top(row);
         let bar = px(self.find.height());
-        let hidden = top < -offset.y + bar || top + px(LINE_HEIGHT) > -offset.y + height;
+        let hidden = top < -offset.y + bar || top + px(line_height()) > -offset.y + height;
         if hidden && height > px(0.) {
             offset.y = (height / 2. - top).min(px(0.));
             scroll.set_offset(offset);

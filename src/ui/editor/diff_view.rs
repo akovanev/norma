@@ -22,7 +22,7 @@ use gpui::{
 use super::{
     Editor, FileId, PaneId,
     display::{
-        CHAR_WIDTH, CODE_FONT, FONT_SIZE, LINE_HEIGHT, NOTES_HEIGHT, display_colors, display_text,
+        CODE_FONT, NOTES_HEIGHT, char_width, display_colors, display_text, font_size, line_height,
     },
     rows::RIGHT_MARGIN,
 };
@@ -381,16 +381,9 @@ impl Editor {
     }
 
     /// What the tabs of the active pane are called, in order: a file by
-    /// its name, a comparison by its title. For tests.
+    /// its name, a view by its title. For tests.
     pub fn tab_titles(&self) -> Vec<String> {
-        self.panes[self.active_pane]
-            .tabs
-            .iter()
-            .filter_map(|tab| match self.file_by_id(tab.file) {
-                Some(file) => Some(display_name(&file.path)),
-                None => self.diff_title(tab.file),
-            })
-            .collect()
+        self.pane_tab_titles(self.active_pane)
     }
 
     /// The rows of the comparison shown in the active pane, each with `-`
@@ -533,7 +526,7 @@ impl Editor {
                 .size_full();
                 // As with a file: the font is set on the parent of the list.
                 body.font_family(CODE_FONT)
-                    .text_size(px(FONT_SIZE))
+                    .text_size(px(font_size()))
                     .child(list)
             }
         };
@@ -580,13 +573,13 @@ impl Editor {
                         (&compared.old, &mut compared.old_colors, line)
                     }
                     (_, _, Some(line)) => (&compared.new, &mut compared.new_colors, line),
-                    _ => return div().h(px(LINE_HEIGHT)),
+                    _ => return div().h(px(line_height())),
                 };
                 let text = buffer.line(line);
                 colors.tokens(buffer, line, &mut tokens);
                 let highlights: Vec<(Range<usize>, HighlightStyle)> = display_colors(text, &tokens);
                 div()
-                    .h(px(LINE_HEIGHT))
+                    .h(px(line_height()))
                     // The colour behind a row goes all the way across,
                     // however short its line.
                     .min_w_full()
@@ -740,7 +733,7 @@ fn row_color(kind: RowKind) -> Option<Hsla> {
 /// together, for texts of at most `lines` lines.
 fn diff_gutter_width(lines: usize) -> Pixels {
     let digits = lines.max(1).to_string().len() as f32;
-    px(2. * (digits * CHAR_WIDTH + NUMBER_GAP) + SIGN_WIDTH)
+    px(2. * (digits * char_width() + NUMBER_GAP) + SIGN_WIDTH)
 }
 
 /// Room to the left of each column of line numbers.
@@ -791,7 +784,7 @@ impl UniformListDecoration for DiffGutter {
             .overflow_hidden()
             .bg(theme.background)
             .font_family(CODE_FONT)
-            .text_size(px(FONT_SIZE))
+            .text_size(px(font_size()))
             .text_color(theme.text_muted)
             .children(visible_range.zip(marks).map(|(row, mark)| {
                 let sign = match mark.kind {

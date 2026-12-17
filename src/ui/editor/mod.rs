@@ -13,7 +13,10 @@
 //! - `display` is how a line is drawn and measured.
 //! - `commands` is what the keyboard, mouse and menus do to the text.
 //! - `changes` marks the lines that differ from what git has staged.
-//! - `diff_view` shows what changed in a file, in a tab of its own.
+//! - `views` is what a tab that shows no file is: `diff_view` shows what
+//!   changed in a file, `preview` shows Markdown or an API's spec as a
+//!   document.
+//! - `image_view` reads and draws a picture file.
 //! - `find` is the bar for finding and replacing text in the file.
 //! - `folding` folds parts of the text away under their first line.
 //! - `navigation` goes to a line or a place, and back and forward.
@@ -21,6 +24,9 @@
 //!   with dead keys or an input method.
 //! - `saving` writes changes to disk, by itself a moment after each one,
 //!   and closes files without losing any.
+//! - `zoom` shows the text zoomed in and out, and by how much.
+//! - `restore` is what is remembered of the panes and their tabs between
+//!   runs, and bringing them back.
 
 mod changes;
 mod commands;
@@ -28,12 +34,17 @@ mod diff_view;
 pub(crate) mod display;
 mod find;
 mod folding;
+mod image_view;
 mod input;
 mod navigation;
 mod panes;
+mod preview;
+mod restore;
 mod rows;
 mod saving;
 mod tabs;
+mod views;
+mod zoom;
 
 use std::{
     cell::Cell,
@@ -43,31 +54,37 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, Context, Div, ElementInputHandler, FocusHandle, HighlightStyle,
-    ListHorizontalSizingBehavior, MouseButton, Pixels, ScrollHandle, ShapedLine, SharedString,
-    Size, Stateful, StyledText, Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
-    uniform_list,
+    AnyElement, Context, DispatchPhase, Div, ElementInputHandler, FocusHandle, HighlightStyle,
+    HitboxBehavior, ListHorizontalSizingBehavior, MouseButton, Pixels, ScrollEvent, ScrollHandle,
+    ShapedLine, SharedString, Size, Stateful, StyledText, Task, UniformListScrollHandle, Window,
+    canvas, div, prelude::*, px, uniform_list,
 };
 
 use self::changes::Changes;
 use self::diff_view::DiffView;
 pub use self::diff_view::{DIFF_HEADER_HEIGHT, DIFF_OPEN_RIGHT, DIFF_OPEN_WIDTH, DiffSource};
+pub use self::image_view::Picture;
 use self::panes::PaneResize;
+use self::preview::Preview;
+pub use self::restore::LayoutMark;
 pub(crate) use self::saving::writes_settled;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
 pub use self::tabs::Sides;
+pub use self::zoom::{ZOOM_LABEL_MARGIN, ZOOM_NOTE_TIME};
 use self::{
     display::{
-        CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, LINE_HEIGHT, NOTES_HEIGHT, RowMark,
-        display_colors, display_offset, display_text, gutter_width, shape,
+        CODE_FONT, Gutter, NOTES_HEIGHT, RowMark, char_width, display_colors, display_offset,
+        display_text, font_size, gutter_width, line_height, shape,
     },
     find::Find,
     rows::{RIGHT_MARGIN, Rows, TextArea, piece, row_top},
     saving::Write,
+    zoom::ZoomState,
 };
 use super::{
     resize::{Edge, follow},
     theme::theme,
+    zoom::ZoomedList,
 };
 use crate::model::{
     buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, Position, ReadOnly, Selection},
@@ -119,6 +136,8 @@ pub enum Content {
     /// Still being read from disk.
     Loading,
     Text(Buffer),
+    /// A picture, which is shown and never edited.
+    Image(Picture),
     /// Not text, so there is nothing to show.
     Binary,
     /// Too large to load; holds the size in bytes.
@@ -187,6 +206,24 @@ struct Tab {
     /// The caret is to be brought into view, to the middle, when next
     /// drawn: it was put there from elsewhere.
     center: bool,
+    /// Where a preview is scrolled to, and the heights of its parts; made
+    /// when the tab is first drawn. Measured again when the zoom changes.
+    list: Option<ZoomedList>,
+    /// The line to scroll to the top of the view when next drawn: it was
+    /// at the top when the tab was last open (`restore`).
+    top: Option<usize>,
+    /// The lines to fold once the file has been read: they were folded
+    /// when the tab was last open (`restore`).
+    refold: Option<Vec<usize>>,
+    /// Of a tab of a file: its caret's line and the line at the top of
+    /// its view when its preview last followed it (`follow_previews`); no
+    /// line at the top yet when the caret was followed in the frame
+    /// before.
+    followed: Option<(usize, Option<usize>)>,
+    /// Of a tab of a preview: the line of its file to scroll to when next
+    /// drawn, and how many frames it has waited for the item of that line
+    /// to be measured (`preview::Follow`).
+    follow: Option<preview::Follow>,
 }
 
 impl Tab {
@@ -198,7 +235,26 @@ impl Tab {
             rows: Rows::default(),
             pending: None,
             center: false,
+            list: None,
+            top: None,
+            refold: None,
+            followed: None,
+            follow: None,
         }
+    }
+
+    /// The line at the top of the view as it was last drawn: rows of the
+    /// height they were drawn at, the line on the top one; or the one to
+    /// be put there.
+    fn top_line(&self) -> usize {
+        self.top.unwrap_or_else(|| {
+            let Some(height) = self.rows.drawn_height() else {
+                return 0;
+            };
+            let scrolled = -self.scroll.0.borrow().base_handle.offset().y;
+            let row = (scrolled / px(height)).max(0.) as usize;
+            self.rows.line_at(row).0
+        })
     }
 }
 
@@ -245,6 +301,8 @@ pub struct Editor {
     /// What is being shown of how files changed, each in a tab or several.
     /// Not open files: nothing here is ever saved.
     diffs: Vec<DiffView>,
+    /// The previews of open files, each in a tab or several.
+    previews: Vec<Preview>,
     /// The panes, from left to right. There is always one, even with
     /// nothing open.
     panes: Vec<Pane>,
@@ -260,8 +318,13 @@ pub struct Editor {
     /// the buttons at the ends of the rows of tabs that hide and show
     /// them.
     sides: Sides,
+    /// The tab whose menu is open, and where it was right-clicked.
+    tab_menu: Option<tabs::TabMenu>,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
+    /// What the double or triple click that started the drag selected,
+    /// which the drag then extends by words or by lines.
+    selecting_whole: Option<commands::Whole>,
     /// The pane with the keyboard went away: give it to the one that is
     /// active now, when next drawn.
     refocus: bool,
@@ -292,6 +355,11 @@ pub struct Editor {
     /// The places the caret was in before it went elsewhere, for going
     /// back and forward.
     history: History,
+    /// What is shown of zooming the text in and out.
+    zoom: ZoomState,
+    /// Counts the renames of open files, so that what is remembered of
+    /// the tabs is remembered again under the new names (`layout_mark`).
+    renames: u64,
 }
 
 /// The tab being shown in the pane at `pane`, and the file it shows. Takes
@@ -323,6 +391,7 @@ impl Editor {
         let mut editor = Self {
             files: Vec::new(),
             diffs: Vec::new(),
+            previews: Vec::new(),
             panes: Vec::new(),
             active_pane: 0,
             next_id: 0,
@@ -331,9 +400,12 @@ impl Editor {
             sides: Sides {
                 sidebar: true,
                 terminal: false,
-                assistant: false,
+                // The assistant is shown from the start.
+                assistant: true,
             },
+            tab_menu: None,
             selecting: false,
+            selecting_whole: None,
             refocus: false,
             find: Find::new(cx.focus_handle(), cx.focus_handle()),
             composing: None,
@@ -346,6 +418,8 @@ impl Editor {
             held: Vec::new(),
             asking_git: false,
             history: History::default(),
+            zoom: ZoomState::default(),
+            renames: 0,
         };
         let pane = editor.new_pane(cx);
         editor.panes.push(pane);
@@ -551,6 +625,15 @@ impl Editor {
         let Some(path) = self.file_by_id(id).map(|file| file.path.clone()) else {
             return;
         };
+        // A picture is shown, not read as text.
+        if image_view::is_picture(&path) {
+            return self.load_picture(id, cx);
+        }
+        self.load_text(id, path, cx);
+    }
+
+    /// Reads the file `id`, which is at `path`, as text, as `load` does.
+    fn load_text(&mut self, id: FileId, path: PathBuf, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn({
@@ -573,12 +656,17 @@ impl Editor {
                 let (loaded, stamp) = read;
                 file.stamp = stamp;
                 file.problem = None;
-                file.content = match loaded {
-                    Ok(Loaded::Text(buffer)) => Content::Text(buffer),
-                    Ok(Loaded::Binary) => Content::Binary,
-                    Ok(Loaded::TooLarge(size)) => Content::TooLarge(size),
-                    Err(error) => Content::Failed(error.to_string()),
-                };
+                let old = std::mem::replace(
+                    &mut file.content,
+                    match loaded {
+                        Ok(Loaded::Text(buffer)) => Content::Text(buffer),
+                        Ok(Loaded::Binary) => Content::Binary,
+                        Ok(Loaded::TooLarge(size)) => Content::TooLarge(size),
+                        Err(error) => Content::Failed(error.to_string()),
+                    },
+                );
+                // It was a picture before it was renamed.
+                image_view::forget_picture(old, cx);
                 file.highlighter = Highlighter::default();
                 file.changes.reloaded();
                 // The text may be shorter than what was shown before, and
@@ -597,6 +685,12 @@ impl Editor {
                             && let Some(position) = tab.pending.take()
                         {
                             tab.selection = Selection::caret(buffer.clamp(position));
+                        }
+                        // What was folded when the tab was last open.
+                        if let Some(buffer) = buffer
+                            && let Some(lines) = tab.refold.take()
+                        {
+                            tab.rows.fold_only(restore::foldable(buffer, lines));
                         }
                     }
                 }
@@ -686,7 +780,9 @@ impl Editor {
         let Some(index) = self.index_of(id) else {
             return;
         };
-        self.files.remove(index);
+        let file = self.files.remove(index);
+        image_view::forget_picture(file.content, cx);
+        self.close_previews_of(id, cx);
         // From the right, so that a pane that goes does not shift the ones
         // still to be looked at.
         for pane in (0..self.panes.len()).rev() {
@@ -738,6 +834,9 @@ impl Editor {
                 moved.push(file.id);
             }
         }
+        if !moved.is_empty() {
+            self.renames += 1;
+        }
         // Git knows a file by its name: under the new one it has another
         // text, or none.
         for id in moved {
@@ -780,7 +879,7 @@ impl Editor {
             .flex_1()
             .min_h_0()
             .font_family(CODE_FONT)
-            .text_size(px(FONT_SIZE))
+            .text_size(px(font_size()))
             .cursor_text()
             .track_focus(&pane.focus)
             .key_context("Editor");
@@ -791,8 +890,21 @@ impl Editor {
             })
             .child(
                 canvas(
-                    |_, _, _| (),
-                    move |bounds, _, window, cx| {
+                    // Only for the wheel: it hides nothing under it.
+                    |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+                    move |bounds, hitbox, window, cx| {
+                        // Cmd/Ctrl and the wheel zoom, and do not also
+                        // scroll: taken before the list has it.
+                        let zooming = editor.clone();
+                        window.on_mouse_event(move |event: &ScrollEvent, phase, window, cx| {
+                            if phase == DispatchPhase::Capture
+                                && event.modifiers.secondary(cx)
+                                && hitbox.should_handle_scroll(window)
+                            {
+                                cx.stop_propagation();
+                                zooming.update(cx, |editor, cx| editor.zoom_by_wheel(event, cx));
+                            }
+                        });
                         // Typed text comes from the system through this,
                         // to whichever pane has the keyboard.
                         let focus = editor
@@ -844,16 +956,27 @@ impl Editor {
 
         let scroll = tab.scroll.0.borrow().base_handle.clone();
         let mut offset = scroll.offset();
-        let top_line = tab.rows.line_at((-offset.y / px(LINE_HEIGHT)) as usize).0;
+        // The offset is of the rows as they were last drawn, which may have
+        // been at another size (a zoom, Settings).
+        let drawn_at = tab.rows.redrawn_at(line_height());
+        let resized = drawn_at.filter(|before| *before != line_height());
+        let top_line = tab
+            .rows
+            .line_at((-offset.y / px(drawn_at.unwrap_or(line_height()))) as usize)
+            .0;
         let wrap_width = word_wrap.then(|| width - gutter_width - px(RIGHT_MARGIN));
         let rewrapped = tab.rows.set_width(wrap_width);
         let refolded = tab.rows.refolded();
+        if let Some(before) = resized {
+            // Sideways, the same characters stay at the left edge.
+            offset.x *= line_height() / before;
+        }
         tab.rows.refresh(buffer, cx);
         // The caret is never in a line that is folded away: whatever put
         // it there (another pane, undo, Select All) unfolds the line.
         tab.rows
             .reveal(buffer, buffer.clamp(tab.selection.head).line, cx);
-        if rewrapped || refolded {
+        if rewrapped || refolded || resized.is_some() {
             // The line that was at the top stays there, whichever row it is
             // on now; wrapped text does not scroll sideways.
             offset.y = -row_top(tab.rows.first_row(top_line));
@@ -862,17 +985,24 @@ impl Editor {
             }
             scroll.set_offset(offset);
         }
+        // The line that was at the top when the tab was last open is at
+        // the top again.
+        if let Some(top) = tab.top.take() {
+            let line = top.min(buffer.line_count() - 1);
+            offset.y = -row_top(tab.rows.first_row(line));
+            scroll.set_offset(offset);
+        }
         // The caret was put here from elsewhere: out of view, it is
         // brought to the middle, where the lines around it show too.
         if tab.center && tab.pending.is_none() && size.height > px(0.) {
             tab.center = false;
             let (row, x) = tab.rows.place_of(buffer, tab.selection.head, window, cx);
             let top = row_top(row);
-            if top < -offset.y || top + px(LINE_HEIGHT) > -offset.y + size.height {
+            if top < -offset.y || top + px(line_height()) > -offset.y + size.height {
                 offset.y = (size.height / 2. - top).min(px(0.));
             }
             let text_width = width - gutter_width;
-            let margin = px(CHAR_WIDTH * 2.);
+            let margin = px(char_width() * 2.);
             if !tab.rows.wraps() && (x < -offset.x || x + margin > -offset.x + text_width) {
                 offset.x = (text_width / 2. - x).min(px(0.));
             }
@@ -1128,7 +1258,7 @@ impl Editor {
                         let left = x_of(shaped, start);
                         let mut width = x_of(shaped, end) - left;
                         if line_break {
-                            width += px(CHAR_WIDTH);
+                            width += px(char_width());
                         }
                         Some(
                             div()
@@ -1163,7 +1293,7 @@ impl Editor {
             drawn.push(
                 div()
                     .relative()
-                    .h(px(LINE_HEIGHT))
+                    .h(px(line_height()))
                     // Room for the line number, which the gutter draws.
                     .pl(gutter_width)
                     .pr(px(RIGHT_MARGIN))
@@ -1219,9 +1349,10 @@ impl Editor {
             .shown_at(index)
             .is_some_and(|(_, file)| file.buffer().is_some());
         let find_bar = (active && self.find.open && has_text).then(|| self.render_find(window, cx));
-        // A tab that shows what changed in a file, not a file.
-        if let Some(diff) = self.render_diff(index, cx) {
-            return area.child(self.render_tab_row(index, cx)).child(diff);
+        // A tab that shows a view (what changed in a file, a preview),
+        // not a file.
+        if let Some(view) = self.render_view(index, cx) {
+            return area.child(self.render_tab_row(index, cx)).child(view);
         }
         let Some((_, file)) = self.shown_at(index) else {
             // Nothing is open in it: the row is there all the same, for
@@ -1232,6 +1363,7 @@ impl Editor {
         let body = match &file.content {
             Content::Loading => div().flex_1(),
             Content::Text(_) => self.render_text(index, cx),
+            Content::Image(_) => self.render_picture(index).unwrap_or_else(|| div().flex_1()),
             Content::Binary => render_note("This file is binary, so it can't be shown.".into()),
             Content::TooLarge(size) => render_note(format!(
                 "This file is too large to show ({}; the limit is {}).",
@@ -1298,6 +1430,7 @@ impl Render for Editor {
             // Nothing is marked in the text while the bar is hidden.
             self.forget_matches();
         }
+        self.follow_previews();
         let count = self.panes.len();
         let panes: Vec<Stateful<Div>> = (0..count)
             .map(|index| {
@@ -1330,6 +1463,7 @@ impl Render for Editor {
                 .absolute()
                 .size_full(),
             )
+            .children(self.render_zoom(cx))
             .children(self.resizing.is_some().then(|| {
                 follow(
                     cx.entity(),

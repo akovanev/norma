@@ -39,8 +39,20 @@ pub struct Ui {
 
 impl Ui {
     /// A window with nothing open, as the app starts, for the scenario
-    /// called `name`.
+    /// called `name`, but with the assistant hidden: most scenarios were
+    /// written for the text as wide as that leaves it, and those of the
+    /// assistant show it.
     pub fn new(name: &'static str) -> Self {
+        Self::open(name, false)
+    }
+
+    /// A window with nothing open, exactly as the app starts: the
+    /// assistant shown.
+    pub fn as_started(name: &'static str) -> Self {
+        Self::open(name, true)
+    }
+
+    fn open(name: &'static str, with_assistant: bool) -> Self {
         let temp = std::env::temp_dir().join(format!("orion-ui-{name}-{}", std::process::id()));
         fs::create_dir_all(&temp).unwrap();
         // Symbolic links in the path would make it differ from what the app
@@ -62,6 +74,11 @@ impl Ui {
                     workspace.set_in_window_menu(true, cx);
                     // The same colours whatever the system is set to.
                     workspace.set_theme(ThemeChoice::Dark, cx);
+                    if !with_assistant {
+                        workspace
+                            .assistant()
+                            .update(cx, |assistant, cx| assistant.hide(window, cx));
+                    }
                     // Delete for real instead of filling the Trash with test
                     // files.
                     workspace.sidebar().update(cx, |sidebar, _| {
@@ -345,9 +362,8 @@ impl Ui {
 
     /// Drags the tab at index `from` onto the one at index `to`.
     pub fn drag_tab(&mut self, from: usize, to: usize) {
-        let (left, _, y) = self.tab(from);
-        let (to_left, _, _) = self.tab(to);
-        let (x, to_x) = (left + 10., to_left + 10.);
+        let (x, y) = self.tab_grip(from);
+        let (to_x, _) = self.tab_grip(to);
         self.mouse_down(x, y, false);
         self.mouse_move(x + 20., y);
         self.mouse_move(to_x, y);
@@ -361,20 +377,48 @@ impl Ui {
 
     /// Clicks twice in the same place, the second click counted as such.
     pub fn double_click(&mut self, x: f32, y: f32) {
-        self.click(x, y);
-        let position = point(px(x), px(y));
+        self.clicks(x, y, 2);
+    }
+
+    /// Clicks three times in the same place, each click counted as such.
+    pub fn triple_click(&mut self, x: f32, y: f32) {
+        self.clicks(x, y, 3);
+    }
+
+    /// Clicks `count` times in the same place, as quickly as the system
+    /// counts them as one double or triple click.
+    fn clicks(&mut self, x: f32, y: f32, count: usize) {
+        for click_count in 1..=count {
+            self.press(x, y, click_count);
+            self.release(x, y, click_count);
+        }
+    }
+
+    /// Double clicks at `from`, and with the second press held, moves the
+    /// mouse to `to` and releases it there.
+    pub fn double_click_drag(&mut self, from: (f32, f32), to: (f32, f32)) {
+        self.click(from.0, from.1);
+        self.press(from.0, from.1, 2);
+        self.mouse_move(to.0, to.1);
+        self.release(to.0, to.1, 2);
+    }
+
+    fn press(&mut self, x: f32, y: f32, click_count: usize) {
         self.send(PlatformInput::MouseDown(MouseDownEvent {
             button: MouseButton::Left,
-            position,
+            position: point(px(x), px(y)),
             modifiers: Modifiers::default(),
-            click_count: 2,
+            click_count,
             first_mouse: false,
         }));
+    }
+
+    fn release(&mut self, x: f32, y: f32, click_count: usize) {
         self.send(PlatformInput::MouseUp(MouseUpEvent {
             button: MouseButton::Left,
-            position,
+            position: point(px(x), px(y)),
             modifiers: Modifiers::default(),
-            click_count: 2,
+            click_count,
         }));
     }
 
@@ -510,13 +554,24 @@ impl Ui {
     }
 
     pub fn scroll(&mut self, x: f32, y: f32, delta_x: f32, delta_y: f32) {
+        self.scroll_with(
+            x,
+            y,
+            ScrollDelta::Pixels(point(px(delta_x), px(delta_y))),
+            Modifiers::default(),
+        );
+    }
+
+    /// Scrolls by `delta` at (`x`, `y`) with `modifiers` held.
+    pub fn scroll_with(&mut self, x: f32, y: f32, delta: ScrollDelta, modifiers: Modifiers) {
         self.draw();
         self.cx
             .update_window(self.window.into(), |_, window, cx| {
                 window.dispatch_event(
                     PlatformInput::Scroll(ScrollEvent {
                         position: point(px(x), px(y)),
-                        delta: ScrollDelta::Pixels(point(px(delta_x), px(delta_y))),
+                        delta,
+                        modifiers,
                         ..Default::default()
                     }),
                     cx,
@@ -537,6 +592,7 @@ impl Ui {
                     .map(|index| buffer.line(index))
                     .collect::<Vec<_>>()
                     .join("|"),
+                Content::Image(picture) => format!("picture {}", picture.label()),
                 Content::Binary => "binary".to_string(),
                 Content::TooLarge(_) => "too large".to_string(),
                 Content::Failed(reason) => format!("failed: {reason}"),
@@ -618,6 +674,18 @@ impl Ui {
     }
 
     /// Left, right and vertical centre of the tab at `index`, in the window.
+    /// A place inside the tab at `index` that is in view: near its left
+    /// end, or near its right end when the row is scrolled past its left.
+    pub fn tab_grip(&mut self, index: usize) -> (f32, f32) {
+        let (left, right, y) = self.tab(index);
+        let x = if left + 10. < layout::SIDEBAR_WIDTH + 10. {
+            right - 20.
+        } else {
+            left + 10.
+        };
+        (x, y)
+    }
+
     pub fn tab(&mut self, index: usize) -> (f32, f32, f32) {
         self.editor(|editor, _, _| {
             let bounds = editor.tab_bounds(index).expect("no such tab");

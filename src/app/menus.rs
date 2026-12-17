@@ -3,12 +3,15 @@
 use gpui::{KeyBinding, Menu, MenuItem, NoAction, OsAction};
 
 use super::actions::*;
+use crate::model::recent::Entry;
 
-/// What the menus show with a tick.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+/// What the menus show with a tick, and what was opened lately.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct MenuState {
     pub word_wrap: bool,
     pub wrap_tabs: bool,
+    /// File → Open Recent, newest first.
+    pub recent: Vec<Entry>,
 }
 
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -49,10 +52,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(main("cmd-k cmd-0", "ctrl-k ctrl-0"), FoldAll, None),
         KeyBinding::new(main("cmd-k cmd-j", "ctrl-k ctrl-j"), UnfoldAll, None),
         KeyBinding::new(main("cmd-\\", "ctrl-\\"), SplitEditor, None),
+        KeyBinding::new(main("cmd-k v", "ctrl-k v"), OpenPreviewToSide, None),
         KeyBinding::new("ctrl-`", ToggleTerminal, None),
         KeyBinding::new("ctrl-shift-`", NewTerminal, None),
         KeyBinding::new(main("cmd-shift-e", "ctrl-shift-e"), ShowExplorer, None),
         KeyBinding::new("ctrl-shift-g", ShowGit, None),
+        KeyBinding::new(main("cmd-shift-f", "ctrl-shift-f"), FindInFiles, None),
         KeyBinding::new(main("cmd-,", "ctrl-,"), OpenSettings, None),
         KeyBinding::new(main("cmd-alt-b", "ctrl-alt-b"), ToggleAssistant, None),
         KeyBinding::new(main("cmd-b", "ctrl-b"), ToggleSidebar, None),
@@ -60,6 +65,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(main("ctrl--", "alt-left"), GoBack, None),
         KeyBinding::new(main("ctrl-_", "alt-right"), GoForward, None),
         KeyBinding::new(main("cmd-p", "ctrl-p"), GoToFile, None),
+        // Cmd/Ctrl and = or + (Shift and =, which macOS reports as +).
+        KeyBinding::new(main("cmd-=", "ctrl-="), ZoomIn, None),
+        KeyBinding::new(main("cmd-+", "ctrl-+"), ZoomIn, None),
+        KeyBinding::new(main("cmd--", "ctrl--"), ZoomOut, None),
+        KeyBinding::new(main("cmd-0", "ctrl-0"), ResetZoom, None),
         KeyBinding::new("f12", GoToDefinition, None),
         KeyBinding::new(main("cmd-f12", "ctrl-f12"), GoToImplementations, None),
         KeyBinding::new("shift-f12", GoToReferences, None),
@@ -104,6 +114,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     for keys in [undo, redo, cut, copy, select_all] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("CommitMessage")));
     }
+    // And in the field of Find in Files, where pasting goes into the field.
+    for keys in [undo, redo, cut, copy, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, Some("SearchInput")));
+    }
 
     // In a terminal the keys are the shell's. Where the main modifier is
     // Ctrl, that is all of the shortcuts above: Ctrl+C there stops a
@@ -118,8 +132,20 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         }
         bindings.push(KeyBinding::new("ctrl-shift-c", Copy, terminal));
         bindings.push(KeyBinding::new("ctrl-shift-v", Paste, terminal));
-        // Ctrl+P is the shell's history, Alt and the arrows go by words.
-        for keys in ["ctrl-p", "alt-left", "alt-right"] {
+        // Ctrl+P is the shell's history, Alt and the arrows go by words,
+        // and Ctrl+Shift+F is whatever the program running there makes of
+        // it.
+        // The keys that zoom are the shell's there too (Ctrl+- is below,
+        // for every system): Cmd zooms on macOS.
+        for keys in [
+            "ctrl-p",
+            "ctrl-shift-f",
+            "alt-left",
+            "alt-right",
+            "ctrl-=",
+            "ctrl-+",
+            "ctrl-0",
+        ] {
             bindings.push(KeyBinding::new(keys, NoAction, terminal));
         }
     }
@@ -196,6 +222,9 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::action("Open Workspace…", OpenWorkspace),
         MenuItem::action("Save Workspace", SaveWorkspace),
         MenuItem::action("Save Workspace As…", SaveWorkspaceAs),
+        // Last, so that the items above stay where they are.
+        MenuItem::separator(),
+        MenuItem::submenu(Menu::new("Open Recent").items(recent_items(&state.recent))),
     ];
     let edit = Menu::new("Edit").items([
         MenuItem::os_action("Undo", Undo, OsAction::Undo),
@@ -210,6 +239,8 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::action("Replace…", Replace),
         MenuItem::action("Find Next", FindNext),
         MenuItem::action("Find Previous", FindPrevious),
+        MenuItem::separator(),
+        MenuItem::action("Find in Files", FindInFiles),
     ]);
     let view = Menu::new("View").items([
         MenuItem::action("Word Wrap", ToggleWordWrap).checked(state.word_wrap),
@@ -221,12 +252,18 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::action("Unfold All", UnfoldAll),
         MenuItem::separator(),
         MenuItem::action("Split Editor Right", SplitEditor),
+        MenuItem::action("Open Preview to the Side", OpenPreviewToSide),
         MenuItem::separator(),
         MenuItem::action("Sidebar", ToggleSidebar),
         MenuItem::action("Explorer", ShowExplorer),
         MenuItem::action("Source Control", ShowGit),
         MenuItem::action("Terminal", ToggleTerminal),
         MenuItem::action("Assistant", ToggleAssistant),
+        // Last, so that the items above stay where they are.
+        MenuItem::separator(),
+        MenuItem::action("Zoom In", ZoomIn),
+        MenuItem::action("Zoom Out", ZoomOut),
+        MenuItem::action("Reset Zoom", ResetZoom),
     ]);
     let go = Menu::new("Go").items([
         MenuItem::action("Back", GoBack),
@@ -265,6 +302,28 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         ]);
         vec![Menu::new("File").items(file), edit, view, go]
     }
+}
+
+/// The items of File → Open Recent: what was opened lately, each by
+/// its name and where it is, then the item that forgets them.
+fn recent_items(recent: &[Entry]) -> Vec<MenuItem> {
+    let home = std::env::home_dir();
+    let mut items: Vec<MenuItem> = recent
+        .iter()
+        .map(|entry| {
+            let open = OpenRecent {
+                entry: entry.clone(),
+            };
+            // The name first: a long path is cut at its end.
+            let label = format!("{} — {}", entry.name(), entry.location(home.as_deref()));
+            MenuItem::action(label, open)
+        })
+        .collect();
+    if !items.is_empty() {
+        items.push(MenuItem::separator());
+    }
+    items.push(MenuItem::action("Clear Recently Opened", ClearRecent).disabled(recent.is_empty()));
+    items
 }
 
 /// The keys that move the caret and delete, wherever text of several

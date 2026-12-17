@@ -25,7 +25,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Event, Image, Inbox, Model, Options, Provider, files, http, locked};
+use super::{Asks, Event, Image, Inbox, Leave, Model, Options, Provider, files, http, locked};
 
 /// The port Ollama listens on unless told another.
 const PORT: u16 = 11434;
@@ -121,6 +121,8 @@ struct Shared {
     /// The folder the user works in: what the model is told of first,
     /// and what its tools look at.
     folder: Mutex<Option<PathBuf>>,
+    /// What the user let the tools do without asking.
+    leave: Leave,
     /// The models that said they use no tools: they are given none.
     without_tools: Mutex<HashSet<String>>,
     /// What was said so far, as the server is sent it: messages of the
@@ -149,8 +151,14 @@ struct Asking {
 static USES: AtomicU64 = AtomicU64::new(0);
 
 /// How many times in one turn a model is answered by its tools before
-/// it has to say something.
-const MOST_ROUNDS: usize = 25;
+/// it has to say something: the last time it is asked, it is given no
+/// tools and told to answer. A look through a project is many uses,
+/// and none of them waits for the user once its tool is allowed.
+const MOST_ROUNDS: usize = 100;
+/// What a model is told when it has used its tools that many times.
+const ENOUGH: &str = "(From the editor, not the user: you have used your tools enough for \
+                      one turn. Answer now from what you have found, without using tools. \
+                      Say so if there is more to look at.)";
 
 /// A conversation with a model of Ollama's.
 pub(crate) struct Chat {
@@ -165,6 +173,7 @@ impl Chat {
                 address: address(options.host.as_deref()),
                 model: Mutex::new(options.model.unwrap_or_default()),
                 folder: Mutex::new(options.folder),
+                leave: options.leave,
                 without_tools: Mutex::new(HashSet::new()),
                 said: Mutex::new(
                     options
@@ -250,7 +259,7 @@ impl Drop for Chat {
 fn system(folder: &Path, tools: bool) -> String {
     let can = if tools {
         "You can list its folders, read its files and search them with \
-         your tools, each use of which the user is asked to allow; you \
+         your tools, which the user is asked to allow; you \
          cannot change anything or run commands. Paths are from that \
          folder on."
     } else {
@@ -309,6 +318,8 @@ fn converse(shared: &Shared, model: &str, number: u64) -> Result<(), String> {
             shared,
             model,
             folder.as_deref(),
+            // The last time, it can only answer.
+            round + 1 < MOST_ROUNDS,
             &block,
             &mut answer,
             &mut calls,
@@ -347,8 +358,9 @@ fn converse(shared: &Shared, model: &str, number: u64) -> Result<(), String> {
     Err("It used its tools too many times without an answer.".to_string())
 }
 
-/// One use of a tool, asked of the user first: what the model is
-/// answered, whatever comes of it.
+/// One use of a tool, asked of the user first unless the tool was
+/// allowed in the folder before and this reaches nothing that may hold
+/// secrets: what the model is answered, whatever comes of it.
 fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Value) -> String {
     let id = format!("ollama-use-{}", USES.fetch_add(1, Ordering::SeqCst) + 1);
     // Some models give the arguments as the text of an object.
@@ -378,6 +390,26 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
         Ok(call) => call,
         Err(why) => return failed(why),
     };
+    let done = |call: &files::Call| {
+        let answer = call.run();
+        let failed = answer.is_err();
+        let text = answer.unwrap_or_else(|why| why);
+        shared.inbox.push(Event::ToolAnswered {
+            id: id.clone(),
+            text: super::shown_answer(&text),
+            failed,
+        });
+        text
+    };
+    if !call.secret && shared.leave.has(call.root(), call.title) {
+        if shared.stopped.load(Ordering::SeqCst) {
+            return "The user stopped before this was done.".to_string();
+        }
+        shared
+            .inbox
+            .push(Event::ToolUsed(super::tool(&id, call.title, &call.shown)));
+        return done(&call);
+    }
     // Asked before it is said to be, so that no answer comes too early
     // to be taken.
     *locked(&shared.asking) = Asking {
@@ -387,6 +419,11 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
     shared.inbox.push(Event::Asked {
         request: id.clone(),
         tool: super::tool(&id, call.title, &call.shown),
+        leave: if call.secret {
+            Asks::Secret
+        } else {
+            Asks::Folder
+        },
     });
     let allowed = {
         let mut asking = locked(&shared.asking);
@@ -411,15 +448,11 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
         None => "The user stopped before allowing this.".to_string(),
         Some(false) => "The user did not allow this.".to_string(),
         Some(true) => {
-            let answer = call.run();
-            let failed = answer.is_err();
-            let text = answer.unwrap_or_else(|why| why);
-            shared.inbox.push(Event::ToolAnswered {
-                id,
-                text: super::shown_answer(&text),
-                failed,
-            });
-            text
+            // A secret is asked about each time.
+            if !call.secret {
+                shared.leave.give(call.root(), call.title);
+            }
+            done(&call)
         }
     }
 }
@@ -430,6 +463,7 @@ fn ask(
     shared: &Shared,
     model: &str,
     folder: Option<&Path>,
+    may_use_tools: bool,
     block: &str,
     answer: &mut String,
     calls: &mut Vec<Value>,
@@ -437,13 +471,16 @@ fn ask(
     let address = &shared.address;
     let mut response = loop {
         let tools = folder.is_some() && !locked(&shared.without_tools).contains(model);
+        // Told to answer, it is not told that it can't look: it has.
+        let enough = tools && !may_use_tools;
         let messages: Vec<Value> = folder
             .iter()
             .map(|folder| json!({"role": "system", "content": system(folder, tools)}))
             .chain(locked(&shared.said).iter().cloned())
+            .chain(enough.then(|| json!({"role": "user", "content": ENOUGH})))
             .collect();
         let mut body = json!({"model": model, "messages": messages, "stream": true});
-        if tools {
+        if tools && may_use_tools {
             body["tools"] = files::offered();
         }
         let body = body.to_string();
@@ -519,7 +556,7 @@ fn ask(
 
 #[cfg(test)]
 mod tests {
-    use std::{io::Read, sync::mpsc};
+    use std::{fs, io::Read, sync::mpsc};
 
     use super::{
         super::{Session, http::testing::*},
@@ -819,10 +856,18 @@ mod tests {
         session.send("what does the readme say?", &[]);
         let events = wait_for(&session, &woken, asked);
         // What is asked is the file in full, and nothing is read yet.
-        let [Event::Asked { request, tool }] = &events[..] else {
+        let [
+            Event::Asked {
+                request,
+                tool,
+                leave,
+            },
+        ] = &events[..]
+        else {
             panic!("heard {events:?}");
         };
         assert_eq!(tool.name, "Read");
+        assert_eq!(*leave, Asks::Folder);
         assert_eq!(tool.summary, root.join("README.md").to_string_lossy());
         assert!(tool.is_path);
         // An answer to something else is nobody's.
@@ -846,6 +891,204 @@ mod tests {
         assert!(system.contains("You can list its folders"));
         assert_eq!(answered, "# Orion\nA small édítor.\n");
         assert_eq!(events.last(), Some(&Event::TurnEnded { failure: None }));
+    }
+
+    /// A server whose model uses the tool `name` with `arguments` each
+    /// time the user says something, and then says what it answered.
+    fn looker(name: &'static str, arguments: Value) -> String {
+        serve(move |asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            let last = said["messages"].as_array().unwrap().last().unwrap();
+            chunked_head(stream);
+            let line = if last["role"] == "user" {
+                json!({
+                    "message": {"content": "", "tool_calls": [
+                        {"function": {"name": name, "arguments": arguments}}
+                    ]},
+                    "done": false,
+                })
+            } else {
+                json!({"message": {"content": format!("|{}", last["content"].as_str().unwrap())}, "done": false})
+            };
+            chunk(stream, &format!("{line}\n"));
+            chunk(stream, "{\"message\":{\"content\":\"\"},\"done\":true}\n");
+            chunk(stream, "");
+        })
+    }
+
+    /// What is heard until the turn ends or something is asked, and the
+    /// request if it was.
+    fn until_asked(session: &Session, woken: &mpsc::Receiver<()>) -> (Vec<Event>, Option<String>) {
+        let events = wait_for(session, woken, |events| asked(events) || turn_ended(events));
+        let request = events.iter().find_map(|event| match event {
+            Event::Asked { request, .. } => Some(request.clone()),
+            _ => None,
+        });
+        (events, request)
+    }
+
+    #[test]
+    fn a_tool_allowed_in_a_folder_is_not_asked_about_again() {
+        let dir = files::tests::project("leave");
+        let root = dir.join("project");
+        let leave = Leave::default();
+        let start = |address: String| {
+            let mut options = Options::new(Provider::Ollama);
+            options.host = Some(address);
+            options.model = Some("qwen".to_string());
+            options.folder = Some(root.clone());
+            options.leave = leave.clone();
+            let (wake, woken) = mpsc::channel();
+            let session = Session::start(options, move || {
+                wake.send(()).ok();
+            });
+            (session, woken)
+        };
+        let (session, woken) = start(looker("read_file", json!({"path": "README.md"})));
+        // Refused, it is asked again; allowed, it is not.
+        session.send("read it", &[]);
+        let (_, request) = until_asked(&session, &woken);
+        session.answer(&request.unwrap(), false);
+        wait_for(&session, &woken, turn_ended);
+        session.send("read it", &[]);
+        let (_, request) = until_asked(&session, &woken);
+        session.answer(&request.unwrap(), true);
+        wait_for(&session, &woken, turn_ended);
+        session.send("read it again", &[]);
+        let (events, request) = until_asked(&session, &woken);
+        assert_eq!(request, None, "{events:?}");
+        // The use is still shown, with what it was given in full.
+        let Event::ToolUsed(tool) = &events[0] else {
+            panic!("heard {events:?}");
+        };
+        assert_eq!(tool.name, "Read");
+        assert_eq!(tool.summary, root.join("README.md").to_string_lossy());
+        assert!(matches!(
+            &events[1],
+            Event::ToolAnswered { failed: false, .. }
+        ));
+        assert_eq!(last_said(&events).1, "# Orion\nA small édítor.\n");
+
+        // Nor in another conversation given the same leave, of another
+        // file; another tool is.
+        let (other, other_woken) = start(looker("read_file", json!({"path": "src/main.rs"})));
+        other.send("read it", &[]);
+        let (events, request) = until_asked(&other, &other_woken);
+        assert_eq!(request, None, "{events:?}");
+        let (lister, lister_woken) = start(looker("list_folder", json!({})));
+        lister.send("list it", &[]);
+        let (events, request) = until_asked(&lister, &lister_woken);
+        assert!(matches!(
+            &events[..],
+            [Event::Asked { leave: Asks::Folder, tool, .. }] if tool.name == "List"
+        ));
+        lister.answer(&request.unwrap(), true);
+        wait_for(&lister, &lister_woken, turn_ended);
+
+        // Forgotten, everything is asked again.
+        leave.forget();
+        session.send("and again", &[]);
+        let (_, request) = until_asked(&session, &woken);
+        assert!(request.is_some());
+    }
+
+    #[test]
+    fn a_model_that_only_uses_its_tools_is_told_to_answer() {
+        let dir = files::tests::project("enough");
+        let root = dir.join("project");
+        // Reads for as long as it has something to read with.
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            chunked_head(stream);
+            let line = if said.get("tools").is_some() {
+                json!({
+                    "message": {"content": "", "tool_calls": [
+                        {"function": {"name": "read_file", "arguments": {"path": "README.md"}}}
+                    ]},
+                    "done": false,
+                })
+            } else {
+                let last = said["messages"].as_array().unwrap().last().unwrap();
+                assert_eq!(last["role"], "user");
+                let told = if last["content"] == ENOUGH {
+                    "enough"
+                } else {
+                    "not told"
+                };
+                let system = said["messages"][0]["content"].as_str().unwrap();
+                assert!(system.contains("You can list its folders"), "{system}");
+                json!({"message": {"content": format!("|{told}")}, "done": false})
+            };
+            chunk(stream, &format!("{line}\n"));
+            chunk(stream, "{\"message\":{\"content\":\"\"},\"done\":true}\n");
+            chunk(stream, "");
+        });
+        let mut options = Options::new(Provider::Ollama);
+        options.host = Some(address);
+        options.model = Some("qwen".to_string());
+        options.folder = Some(root.clone());
+        options.leave.give(&root.canonicalize().unwrap(), "Read");
+        let (wake, woken) = mpsc::channel();
+        let session = Session::start(options, move || {
+            wake.send(()).ok();
+        });
+        session.send("look around", &[]);
+        let events = wait_for(&session, &woken, turn_ended);
+        let used = events
+            .iter()
+            .filter(|event| matches!(event, Event::ToolUsed(_)))
+            .count();
+        assert_eq!(used, MOST_ROUNDS - 1);
+        assert_eq!(last_said(&events).1, "enough");
+        assert_eq!(events.last(), Some(&Event::TurnEnded { failure: None }));
+        // What it was told is not part of the conversation: the next
+        // turn has its tools again.
+        session.send("and again", &[]);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert!(matches!(events[0], Event::ToolUsed(_)), "{events:?}");
+    }
+
+    #[test]
+    fn a_secret_is_asked_about_each_time() {
+        let dir = files::tests::project("secrets");
+        let root = dir.join("project");
+        fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
+        // Two conversations with one leave between them.
+        let leave = Leave::default();
+        let start = |address: String| {
+            let mut options = Options::new(Provider::Ollama);
+            options.host = Some(address);
+            options.model = Some("qwen".to_string());
+            options.folder = Some(root.clone());
+            options.leave = leave.clone();
+            let (wake, woken) = mpsc::channel();
+            let session = Session::start(options, move || {
+                wake.send(()).ok();
+            });
+            (session, woken)
+        };
+        let (session, woken) = start(looker("read_file", json!({"path": ".env"})));
+        for _ in 0..2 {
+            session.send("read it", &[]);
+            let (events, request) = until_asked(&session, &woken);
+            assert!(
+                matches!(
+                    &events[..],
+                    [Event::Asked {
+                        leave: Asks::Secret,
+                        ..
+                    }]
+                ),
+                "{events:?}"
+            );
+            session.answer(&request.unwrap(), true);
+            let events = wait_for(&session, &woken, turn_ended);
+            assert_eq!(last_said(&events).1, "KEY=orion-key\n");
+        }
+        // Allowing it allowed nothing else either.
+        let (reader, reader_woken) = start(looker("read_file", json!({"path": "README.md"})));
+        reader.send("read it", &[]);
+        assert!(until_asked(&reader, &reader_woken).1.is_some());
     }
 
     #[test]

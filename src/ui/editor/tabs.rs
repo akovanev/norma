@@ -1,8 +1,8 @@
 //! The row of tabs above the text, one for each open file.
 
 use gpui::{
-    Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, Point,
+    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use super::{Editor, FileId, PaneId, display::HEADER_HEIGHT};
@@ -10,7 +10,10 @@ use crate::app::actions::{ToggleAssistant, ToggleSidebar, ToggleTerminal};
 use crate::ui::icons::{self, icon};
 use crate::{
     model::paths::display_name,
-    ui::{layout::TAB_BUTTON_WIDTH, theme::theme},
+    ui::{
+        layout::{TAB_BUTTON_WIDTH, TAB_DIVIDER_MARGIN},
+        theme::theme,
+    },
 };
 
 /// A tab that is being dragged: the file, and the pane it is dragged from.
@@ -42,6 +45,43 @@ impl Render for TabPreview {
             .opacity(0.9)
             .child(self.name.clone())
     }
+}
+
+/// What the menu of a tab does.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabCommand {
+    /// The tab.
+    Close,
+    /// Every other tab of its pane.
+    CloseOthers,
+    /// Every tab of every pane.
+    CloseAll,
+}
+
+impl TabCommand {
+    /// The items of the menu, top to bottom.
+    pub const ALL: [TabCommand; 3] = [
+        TabCommand::Close,
+        TabCommand::CloseOthers,
+        TabCommand::CloseAll,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TabCommand::Close => "Close",
+            TabCommand::CloseOthers => "Close Others",
+            TabCommand::CloseAll => "Close All",
+        }
+    }
+}
+
+/// The menu of a tab, open: the tab, by its pane and what it shows, and
+/// where it was right-clicked.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct TabMenu {
+    pane: PaneId,
+    file: FileId,
+    position: Point<Pixels>,
 }
 
 /// Which of the parts of the window around the text are shown.
@@ -217,13 +257,130 @@ impl Editor {
         }
     }
 
+    /// Which parts around the text the buttons say are shown. For tests.
+    pub fn sides(&self) -> Sides {
+        self.sides
+    }
+
+    // ---- The menu of a tab ----
+
+    /// Whether the menu of a tab is open, over a tab that is still there.
+    /// The workspace covers the rest of the window while it is.
+    pub fn tab_menu_is_open(&self) -> bool {
+        self.tab_menu.is_some_and(|menu| self.menu_tab_exists(menu))
+    }
+
+    pub fn close_tab_menu(&mut self, cx: &mut Context<Self>) {
+        if self.tab_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn menu_tab_exists(&self, menu: TabMenu) -> bool {
+        self.pane_index(menu.pane)
+            .is_some_and(|pane| self.panes[pane].tab_of(menu.file).is_some())
+    }
+
+    /// Does `command` of the menu to the tab of `file` in the pane `pane`.
+    /// Everything closes as the tab's × closes it: a file only with its
+    /// last tab, after saving; one that can't be saved stays open.
+    pub fn run_tab_command(
+        &mut self,
+        command: TabCommand,
+        pane: PaneId,
+        file: FileId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match command {
+            TabCommand::Close => self.close_tab(pane, file, window, cx),
+            TabCommand::CloseOthers => {
+                let Some(index) = self.pane_index(pane) else {
+                    return;
+                };
+                // It is the one left shown.
+                self.activate(pane, file, window, cx);
+                let others: Vec<FileId> = self.panes[index]
+                    .tabs
+                    .iter()
+                    .map(|tab| tab.file)
+                    .filter(|other| *other != file)
+                    .collect();
+                for other in others {
+                    // A preview may have gone with its file already.
+                    if self
+                        .pane_index(pane)
+                        .is_some_and(|index| self.panes[index].tab_of(other).is_some())
+                    {
+                        self.close_tab(pane, other, window, cx);
+                    }
+                }
+            }
+            TabCommand::CloseAll => self.close_all(window, cx),
+        }
+        cx.notify();
+    }
+
+    /// The menu of the tab that was right-clicked, if it is in the pane at
+    /// `pane_index`.
+    fn render_tab_menu(&self, pane_index: usize, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.tab_menu?;
+        let pane = self.panes[pane_index].id;
+        if menu.pane != pane || !self.menu_tab_exists(menu) {
+            return None;
+        }
+        let theme = theme();
+        let items = TabCommand::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, command)| {
+                div()
+                    .id(SharedString::from(format!("tab-menu-{}-{index}", pane.0)))
+                    .px_3()
+                    .py_1()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.tab_menu = None;
+                        this.run_tab_command(command, menu.pane, menu.file, window, cx);
+                    }))
+                    .child(command.label())
+            });
+        let list = div()
+            .min_w(px(160.))
+            .py_1()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .text_color(theme.text)
+            .text_size(px(13.))
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .shadow_md()
+            .occlude()
+            .children(items);
+        // Opens at the mouse, moved as needed to fit inside the window,
+        // over what the workspace covers the rest of the window with.
+        Some(
+            deferred(
+                anchored()
+                    .position(menu.position)
+                    .snap_to_window_with_margin(px(4.))
+                    .child(list),
+            )
+            .with_priority(1)
+            .into_any_element(),
+        )
+    }
+
     /// What is above the text of the pane at `pane_index`, also when
     /// nothing is open in it: its tabs, and at the right end, where it
     /// stays however many tabs there are, the button that splits the
-    /// pane. The buttons that hide and show the parts of the window
-    /// around the text are always there, whichever they would do, before
-    /// the split button of the last pane: the sidebar's, the panel's
-    /// under the text, the assistant's.
+    /// pane. The last pane has more after it, past a thin line: the
+    /// buttons that hide and show the parts of the window around the
+    /// text, always there, whichever they would do: the sidebar's, the
+    /// panel's under the text, the assistant's.
     pub(super) fn render_tab_row(&self, pane_index: usize, cx: &mut Context<Self>) -> Div {
         let id = self.panes[pane_index].id;
         let sides = self.sides;
@@ -242,6 +399,19 @@ impl Editor {
                 this.drop_tab(*dragged, id, usize::MAX, cx)
             }))
             .child(self.render_tabs(pane_index, cx))
+            // Always there, left of the split button, and greyed out where
+            // the file shown can't be previewed.
+            .child(self.render_preview_button(pane_index, cx))
+            .child(self.render_split_button(pane_index, cx))
+            .children(last.then(|| {
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(HEADER_HEIGHT - 12.))
+                    .mt(px(6.))
+                    .mx(px(TAB_DIVIDER_MARGIN))
+                    .bg(theme().border)
+            }))
             .children(last.then(|| {
                 side_button(
                     "toggle-sidebar",
@@ -266,7 +436,56 @@ impl Editor {
                 )
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleAssistant), cx))
             }))
-            .child(self.render_split_button(pane_index, cx))
+            .children(self.render_tab_menu(pane_index, cx))
+    }
+
+    /// The button that shows a preview of the file of the pane at
+    /// `pane_index` in the pane to its right. It is always there, so the
+    /// buttons beside it stay put; greyed out, and doing nothing, where
+    /// the file shown can't be previewed.
+    fn render_preview_button(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let enabled = self.can_preview(pane_index);
+        let pane = self.panes[pane_index].id;
+        let group = SharedString::from(format!("open-preview-{}", pane.0));
+        div()
+            .id(("open-preview", pane.0))
+            .w(px(TAB_BUTTON_WIDTH))
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(!enabled, |button| button.opacity(0.4))
+            .group(group.clone())
+            .child(
+                div()
+                    .w(px(24.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .when(enabled, |mark| {
+                        mark.group_hover(group, |style| style.bg(theme.hover))
+                    })
+                    .child(icon(icons::PREVIEW, theme.text_muted)),
+            )
+            .tooltip(|_, cx| {
+                let hint = if cfg!(target_os = "macos") {
+                    "Open Preview (⌘K V)"
+                } else {
+                    "Open Preview (Ctrl+K V)"
+                };
+                cx.new(|_| Hint(hint)).into()
+            })
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    // The pane the button is in, whichever had the keyboard.
+                    this.focus_pane(pane, window, cx);
+                    this.open_preview(cx);
+                }))
+            })
     }
 
     /// The button that shows the file of the pane at `pane_index` again in
@@ -359,7 +578,7 @@ impl Editor {
         // it has nothing to save, so nothing is ever marked on it.
         let label = match file {
             Some(file) => display_name(&file.path),
-            None => match self.diff_title(id) {
+            None => match self.view_title(id) {
                 Some(title) => title,
                 None => return div().id(("tab", id.0)),
             },
@@ -447,9 +666,23 @@ impl Editor {
                 tab.text_color(theme.text_muted)
                     .hover(|style| style.bg(theme.hover))
             })
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                 this.activate(pane_id, id, window, cx)
             }))
+            // The right button opens its menu.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    cx.stop_propagation();
+                    this.tab_menu = Some(TabMenu {
+                        pane: pane_id,
+                        file: id,
+                        position: event.position,
+                    });
+                    cx.notify();
+                }),
+            )
             // Tabs are put in another order, or in another pane, by
             // dragging one onto another.
             .on_drag(dragged, move |_, _, _, cx| {

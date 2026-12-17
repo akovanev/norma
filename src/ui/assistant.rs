@@ -32,18 +32,19 @@ use gpui::{
 };
 
 use self::{
-    composer::{Input, LINE, Layout},
+    composer::{Input, Layout},
     history::Listing,
-    markdown::Prepared,
+    markdown::{Link, Prepared},
     pictures::{Pasted, Picture},
     selection::{Marker, Piece, Selection, Spots, place_at, word_at},
 };
 use super::{
     editor::display::CODE_FONT,
-    icons::{self, icon},
+    icons::{self, ICON_SIZE, icon},
     layout::PANEL_HEADER_HEIGHT,
     resize::follow,
     theme::theme,
+    zoom::{WheelSteps, ZoomedList, at_zoom, scaled, wheel_zooms},
 };
 use crate::{
     app::actions::{
@@ -55,8 +56,10 @@ use crate::{
         SelectWordLeft, SelectWordRight, SendMessage, StopAgent, Undo,
     },
     model::{
-        agent::{self, Event, Model, Options, Provider, Session, Tool},
-        chats, session,
+        agent::{self, Asks, Event, Leave, Model, Options, Provider, Session, Tool},
+        chats,
+        code_link::{self, Target},
+        session,
         text_area::TextArea,
     },
 };
@@ -72,6 +75,8 @@ const TOOL_LINES: usize = 60;
 const ASKED_LINES: usize = 16;
 /// How tall a row of the menu of models is.
 pub const MENU_ROW_HEIGHT: f32 = 26.;
+/// The size of what is said, at 100%: the size of the panel's text.
+const TEXT_SIZE: f32 = 13.;
 /// How big a picture waiting to be sent is drawn over the message, and
 /// the mark in its corner that takes it away.
 pub const ATTACHED_SIZE: f32 = 48.;
@@ -84,8 +89,11 @@ pub enum AssistantEvent {
     /// The panel was hidden while it had the keyboard, which is free for
     /// something else.
     Left,
-    /// A link in an answer leads to this file.
-    OpenFile(PathBuf),
+    /// A link in an answer leads to this place in the code, which is
+    /// still to be found in the open folders.
+    Follow(Target),
+    /// Cmd/Ctrl and the wheel over the conversation zoom by these steps.
+    Zoom(i32),
 }
 
 /// Names a conversation for as long as it is there: its place among the
@@ -147,6 +155,8 @@ struct ToolCard {
     detail: SharedString,
     /// All it was given, while it asks: what is allowed is what is shown.
     asked: Option<SharedString>,
+    /// What allowing it comes to, while it asks.
+    asks: Asks,
     answer: Option<SharedString>,
     state: ToolState,
     /// The card shows what the tool was given and what it answered.
@@ -213,8 +223,8 @@ struct Chat {
     last_said: Option<(String, Vec<agent::Image>)>,
     resend: bool,
     parts: Vec<Part>,
-    /// Which parts are in view, and how tall each is.
-    list: ListState,
+    /// Which parts are in view, and how tall each is, at the zoom.
+    list: ZoomedList,
     /// The model is answering.
     busy: bool,
     /// It was asked to stop and has not said that it has.
@@ -274,6 +284,10 @@ pub struct AssistantPanel {
     /// of the real ones. For tests.
     claude_program: Option<(String, Vec<String>)>,
     ollama_host: Option<String>,
+    /// The tools a model of Ollama's was let use in the open folders
+    /// without asking again, by every conversation: until something
+    /// else is opened (`leave`) or the app is quit. Kept nowhere.
+    leave: Leave,
     /// The models each provider offers, as far as is known.
     claude: Offers,
     ollama: Offers,
@@ -311,6 +325,9 @@ pub struct AssistantPanel {
     /// The kept conversations forgotten in this run, which a list read
     /// before their files were gone would still have.
     forgotten: HashSet<String>,
+    /// How far Cmd/Ctrl and the wheel over the conversation have gone
+    /// towards a step of zooming.
+    wheel: WheelSteps,
 }
 
 impl EventEmitter<AssistantEvent> for AssistantPanel {}
@@ -330,12 +347,14 @@ impl AssistantPanel {
         let mut this = Self {
             chats: Vec::new(),
             active: 0,
-            open: false,
+            // Shown from the start; nothing is started by showing it.
+            open: true,
             next_id: 0,
             folder: None,
             installed: false,
             claude_program: None,
             ollama_host: None,
+            leave: Leave::default(),
             claude: Offers::Unknown,
             ollama: Offers::Unknown,
             chosen: None,
@@ -353,6 +372,7 @@ impl AssistantPanel {
             listed: Listing::Unknown,
             history_error: None,
             forgotten: HashSet::new(),
+            wheel: WheelSteps::default(),
         };
         let first = this.new_conversation();
         this.chats.push(first);
@@ -387,7 +407,7 @@ impl AssistantPanel {
             last_said: None,
             resend: false,
             parts: Vec::new(),
-            list,
+            list: ZoomedList::new(list),
             busy: false,
             stopping: false,
             message: TextArea::default(),
@@ -787,6 +807,7 @@ impl AssistantPanel {
         options.host = self.ollama_host.clone();
         // What was said before, but not what was just said, which is sent.
         options.history = chat.said_before();
+        options.leave = self.leave.clone();
         let stands_in = match chat.provider {
             Provider::Claude => options.program.is_some(),
             Provider::Ollama => options.host.is_some(),
@@ -934,7 +955,11 @@ impl AssistantPanel {
                     chat.list.remeasure_items(at..at + 1);
                 }
             }
-            Event::Asked { request, tool } => {
+            Event::Asked {
+                request,
+                tool,
+                leave,
+            } => {
                 // Asked while stopping: nobody is going to answer.
                 if chat.stopping {
                     chat.answer(&request, false);
@@ -943,6 +968,7 @@ impl AssistantPanel {
                 let at = chat.card(tool, folder.as_deref());
                 if let Part::Tool(card) = &mut chat.parts[at] {
                     card.state = ToolState::Asking(request);
+                    card.asks = leave;
                     card.asked = Some(card.tool.detail.trim_end().replace('\t', "    ").into());
                     card.open = true;
                 }
@@ -1098,7 +1124,7 @@ impl AssistantPanel {
     }
 
     /// A link in an answer was clicked: a web address opens in the
-    /// browser, a file in the editor.
+    /// browser, a file in the editor ("src/main.rs#L10" at its line).
     pub fn follow_link(&mut self, address: &str, cx: &mut Context<Self>) {
         if ["http://", "https://", "mailto:"]
             .iter()
@@ -1107,19 +1133,26 @@ impl AssistantPanel {
             cx.open_url(address);
             return;
         }
-        // "src/main.rs#L10" is the file, wherever in it.
-        let path = address.split('#').next().unwrap_or(address);
-        let path = path.strip_prefix("file://").unwrap_or(path);
-        if path.is_empty() {
+        if let Some(target) = code_link::of_address(address) {
+            cx.emit(AssistantEvent::Follow(target));
+        }
+    }
+
+    /// A link was clicked in what was said, unless the press and the
+    /// release selected some of it (a drag, a double click), which is
+    /// what they were for.
+    fn follow(&mut self, link: &Link, cx: &mut Context<Self>) {
+        let selected = self
+            .shown()
+            .and_then(|chat| chat.selection)
+            .is_some_and(|selection| !selection.is_empty());
+        if selected {
             return;
         }
-        let path = Path::new(path);
-        let file = match (&self.folder, path.is_absolute()) {
-            (_, true) => path.to_path_buf(),
-            (Some(folder), false) => folder.join(path),
-            (None, false) => return,
-        };
-        cx.emit(AssistantEvent::OpenFile(file));
+        match link {
+            Link::Address(address) => self.follow_link(address, cx),
+            Link::Code(target) => cx.emit(AssistantEvent::Follow(target.clone())),
+        }
     }
 
     // ---- The models ----
@@ -1731,9 +1764,9 @@ impl AssistantPanel {
         let row = div()
             .id(("chat-part", id.0 * 1_000_000 + index as u64))
             .w_full()
-            .px(px(14.))
-            .pt(px(12.))
-            .when(last, |row| row.pb(px(14.)));
+            .px(scaled(14.))
+            .pt(scaled(12.))
+            .when(last, |row| row.pb(scaled(14.)));
         match part {
             Part::Mine { text, pictures } => row
                 .flex()
@@ -1762,14 +1795,14 @@ impl AssistantPanel {
                     div().pt_1().flex().child(
                         div()
                             .id("copy-answer")
-                            .h(px(20.))
+                            .h(scaled(20.))
                             .px_1()
                             .flex()
                             .items_center()
                             .gap_1()
                             .rounded_sm()
                             .cursor_pointer()
-                            .text_size(px(11.))
+                            .text_size(scaled(11.))
                             .text_color(theme.text_muted)
                             .hover(|style| style.bg(theme.hover).text_color(theme.text))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
@@ -1780,7 +1813,7 @@ impl AssistantPanel {
                                     cx.write_to_clipboard(ClipboardItem::new_string(said));
                                 }
                             }))
-                            .child(icon(icons::COPY, theme.text_muted).size(px(12.)))
+                            .child(icon(icons::COPY, theme.text_muted).size(scaled(12.)))
                             .child("Copy"),
                     )
                 });
@@ -1792,7 +1825,7 @@ impl AssistantPanel {
                 .child(self.render_tool(id, index, card, &marker, cx))
                 .into_any_element(),
             Part::Note { text, error } => row
-                .text_size(px(12.))
+                .text_size(scaled(12.))
                 .text_color(if *error {
                     theme.error
                 } else {
@@ -1826,7 +1859,7 @@ impl AssistantPanel {
         };
         let head = div()
             .id("tool-head")
-            .h(px(28.))
+            .h(scaled(28.))
             .px_2()
             .flex()
             .items_center()
@@ -1843,14 +1876,17 @@ impl AssistantPanel {
                     cx.notify();
                 }
             }))
-            .child(icon(
-                if card.open {
-                    icons::CHEVRON_DOWN
-                } else {
-                    icons::CHEVRON_RIGHT
-                },
-                theme.text_muted,
-            ))
+            .child(
+                icon(
+                    if card.open {
+                        icons::CHEVRON_DOWN
+                    } else {
+                        icons::CHEVRON_RIGHT
+                    },
+                    theme.text_muted,
+                )
+                .size(scaled(ICON_SIZE)),
+            )
             .child(
                 div()
                     .flex_none()
@@ -1873,14 +1909,14 @@ impl AssistantPanel {
                         }
                     })
                     .font_family(CODE_FONT)
-                    .text_size(px(11.5))
+                    .text_size(scaled(11.5))
                     .text_color(theme.text_muted)
                     .child(card.summary.clone()),
             )
             .child(
                 div()
                     .flex_none()
-                    .text_size(px(11.))
+                    .text_size(scaled(11.))
                     .text_color(state_color)
                     .child(card.state.label()),
             );
@@ -1917,20 +1953,20 @@ impl AssistantPanel {
                 .border_color(theme.border)
                 .bg(theme.code_block)
                 .font_family(CODE_FONT)
-                .text_size(px(11.5))
+                .text_size(scaled(11.5))
                 .line_height(relative(1.45))
                 .child(marker.plain(piece, text, highlights))
         };
         let button = |id: &'static str, label: &'static str, primary: bool| {
             div()
                 .id(id)
-                .h(px(24.))
+                .h(scaled(24.))
                 .px_3()
                 .flex()
                 .items_center()
                 .rounded_md()
                 .cursor_pointer()
-                .text_size(px(12.))
+                .text_size(scaled(12.))
                 .map(|button| {
                     if primary {
                         button
@@ -1956,7 +1992,7 @@ impl AssistantPanel {
             })
             .bg(theme.sidebar)
             .overflow_hidden()
-            .text_size(px(12.))
+            .text_size(scaled(12.))
             .child(head)
             .map(|tool| match &card.asked {
                 // While it asks: where, in full, and all it was given.
@@ -1969,7 +2005,7 @@ impl AssistantPanel {
                             .border_t_1()
                             .border_color(theme.border)
                             .font_family(CODE_FONT)
-                            .text_size(px(11.5))
+                            .text_size(scaled(11.5))
                             .child(marker.plain(
                                 0,
                                 &SharedString::from(card.tool.summary.clone()),
@@ -1982,7 +2018,7 @@ impl AssistantPanel {
                             tool.child(
                                 div()
                                     .id("tool-asked")
-                                    .max_h(px(ASKED_LINES as f32 * 17.))
+                                    .max_h(scaled(ASKED_LINES as f32 * 17.))
                                     .overflow_y_scroll()
                                     // The wheel is this box's while the
                                     // mouse is over it.
@@ -2001,8 +2037,32 @@ impl AssistantPanel {
                     .children(card.answer.as_ref().map(|answer| code(1, answer, false)))
                 }),
             })
+            // What may hold secrets is better not sent to a model: said
+            // on a line of its own, so the buttons stay where they are.
+            .children((asking.is_some() && card.asks == Asks::Secret).then(|| {
+                div()
+                    .px_2()
+                    .py_1p5()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .text_color(theme.warning)
+                    .child(
+                        "This may hold secrets, and would be sent to the model. \
+                             Better not allowed.",
+                    )
+            }))
             .children(asking.map(|request| {
                 let (allowed, denied) = (request.clone(), request);
+                // What is allowed is what is said here; of a secret,
+                // the button that stands out is the one that refuses.
+                let (question, refuse) = match card.asks {
+                    Asks::Once => (format!("Allow {} to run?", card.tool.name), false),
+                    Asks::Folder => (
+                        format!("Always allow {} in this folder?", card.tool.name),
+                        false,
+                    ),
+                    Asks::Secret => (format!("Allow {} this once?", card.tool.name), true),
+                };
                 div()
                     .px_2()
                     .py_2()
@@ -2011,14 +2071,11 @@ impl AssistantPanel {
                     .gap_2()
                     .border_t_1()
                     .border_color(theme.border)
-                    .child(div().flex_1().min_w_0().child(SharedString::from(format!(
-                        "Allow {} to run?",
-                        card.tool.name
-                    ))))
-                    .child(button("deny-tool", "Deny", false).on_click(cx.listener(
+                    .child(div().flex_1().min_w_0().child(SharedString::from(question)))
+                    .child(button("deny-tool", "Deny", refuse).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| this.answer(&denied, false, cx),
                     )))
-                    .child(button("allow-tool", "Allow", true).on_click(cx.listener(
+                    .child(button("allow-tool", "Allow", !refuse).on_click(cx.listener(
                         move |this, _: &ClickEvent, _, cx| this.answer(&allowed, true, cx),
                     )))
             }))
@@ -2108,7 +2165,7 @@ impl AssistantPanel {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 if let Some(chat) = this.shown() {
-                    let delta = event.delta.pixel_delta(px(LINE)).y;
+                    let delta = event.delta.pixel_delta(composer::line()).y;
                     chat.layout.borrow_mut().scroll_by(-delta);
                     cx.notify();
                 }
@@ -2513,14 +2570,28 @@ impl Render for AssistantPanel {
                 conversation.child(self.render_welcome(chat))
             } else {
                 let (view, id) = (cx.entity(), chat.id);
+                let zooming = cx.entity();
                 conversation
+                    .relative()
                     .cursor_text()
-                    .child(
-                        list(chat.list.clone(), move |index, _, cx: &mut App| {
-                            view.update(cx, |this, cx| this.render_part(id, index, cx))
+                    // What was said is drawn at the zoom, not the buttons
+                    // and tabs around it.
+                    .child(at_zoom(
+                        div().size_full().text_size(scaled(TEXT_SIZE)).child(
+                            list(chat.list.at_zoom(), move |index, _, cx: &mut App| {
+                                view.update(cx, |this, cx| this.render_part(id, index, cx))
+                            })
+                            .size_full(),
+                        ),
+                    ))
+                    .child(wheel_zooms(move |event, _, cx| {
+                        zooming.update(cx, |this, cx| {
+                            let steps = this.wheel.of(event);
+                            if steps != 0 {
+                                cx.emit(AssistantEvent::Zoom(steps));
+                            }
                         })
-                        .size_full(),
-                    )
+                    }))
                     // What was said is selected with the mouse.
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press_text))
                     .children(self.selecting_text.then(|| {
@@ -2699,6 +2770,7 @@ impl Chat {
         self.push(Part::Tool(ToolCard {
             summary: summary_of(&tool, folder).into(),
             asked: None,
+            asks: Asks::Once,
             detail: clipped(&tool.detail).into(),
             tool,
             answer: None,
@@ -2742,8 +2814,8 @@ fn render_picture(picture: &Picture) -> AnyElement {
     let (width, height) = picture.shown_size();
     match &picture.preview {
         Some(preview) => img(preview.clone())
-            .w(px(width))
-            .h(px(height))
+            .w(scaled(width))
+            .h(scaled(height))
             .flex_none()
             .rounded_md()
             .into_any_element(),
@@ -2753,7 +2825,7 @@ fn render_picture(picture: &Picture) -> AnyElement {
             .rounded_md()
             .border_1()
             .border_color(theme.border)
-            .text_size(px(11.))
+            .text_size(scaled(11.))
             .text_color(theme.text_muted)
             .child(SharedString::from(format!(
                 "Picture · {} · not kept",

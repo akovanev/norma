@@ -165,6 +165,18 @@ impl Editor {
             .unwrap_or(0)
     }
 
+    /// How far the text of the active pane is scrolled, down and sideways,
+    /// as it was last drawn. For tests.
+    pub fn scrolled(&self) -> (f32, f32) {
+        self.panes[self.active_pane]
+            .tab()
+            .map(|tab| {
+                let offset = tab.scroll.0.borrow().base_handle.offset();
+                (-f32::from(offset.y), -f32::from(offset.x))
+            })
+            .unwrap_or_default()
+    }
+
     /// Splits the editor: a new pane to the right of the active one shows
     /// the same file at the same place, and takes the keyboard. Both show
     /// the one text; a change in either is a change in both.

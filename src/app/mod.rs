@@ -45,6 +45,15 @@ pub fn init(cx: &mut App) {
             workspace.prompt_to_open_workspace(window, cx)
         })
     });
+    cx.on_action(|open: &OpenRecent, cx| {
+        let entry = open.entry.clone();
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.open_recent(entry, window, cx)
+        })
+    });
+    cx.on_action(|_: &ClearRecent, cx| {
+        in_workspace(cx, |workspace, _, cx| workspace.clear_recent(cx))
+    });
     cx.on_action(|_: &SaveWorkspace, cx| {
         in_workspace(cx, |workspace, window, cx| {
             workspace.save_workspace_or_prompt(window, cx)
@@ -103,6 +112,12 @@ pub fn init(cx: &mut App) {
         })
     });
 
+    // Zooming the text, in every window. Not through `in_editor`: from
+    // the Settings window too, where nothing is typed by it.
+    cx.on_action(|_: &ZoomIn, cx| in_zoom(cx, |editor, cx| editor.zoom(1, cx)));
+    cx.on_action(|_: &ZoomOut, cx| in_zoom(cx, |editor, cx| editor.zoom(-1, cx)));
+    cx.on_action(|_: &ResetZoom, cx| in_zoom(cx, |editor, cx| editor.reset_zoom(cx)));
+
     // Folding parts of the text away.
     cx.on_action(|_: &Fold, cx| in_editor(cx, |editor, window, cx| editor.fold(window, cx)));
     cx.on_action(|_: &Unfold, cx| in_editor(cx, |editor, window, cx| editor.unfold(window, cx)));
@@ -149,6 +164,11 @@ pub fn init(cx: &mut App) {
             workspace.show_in_sidebar(SidebarView::Git, cx)
         })
     });
+    cx.on_action(|_: &FindInFiles, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.find_in_files(window, cx)
+        })
+    });
     cx.on_action(|_: &NewTerminal, cx| {
         in_workspace(cx, |workspace, window, cx| {
             workspace.new_terminal(window, cx)
@@ -187,6 +207,9 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &SplitEditor, cx| {
         in_editor(cx, |editor, window, cx| editor.split(window, cx))
     });
+    cx.on_action(|_: &OpenPreviewToSide, cx| {
+        in_editor(cx, |editor, _, cx| editor.open_preview(cx))
+    });
     cx.on_action(|_: &FocusNextPane, cx| {
         in_editor(cx, |editor, window, cx| {
             editor.focus_neighbour_pane(1, window, cx)
@@ -216,6 +239,17 @@ fn in_workspace(
         if let Some(workspace) = workspace {
             workspace.update(cx, update).ok();
         }
+    });
+}
+
+/// Runs `update` on the editor of the workspace window, once the current
+/// event is over, whichever window is in front.
+fn in_zoom(cx: &mut App, update: impl FnOnce(&mut Editor, &mut Context<Editor>) + 'static) {
+    in_workspace(cx, |workspace, _, cx| {
+        workspace
+            .editor()
+            .clone()
+            .update(cx, |editor, cx| update(editor, cx));
     });
 }
 

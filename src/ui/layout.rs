@@ -25,7 +25,7 @@ pub(crate) const PANEL_MIN_HEIGHT: f32 = 80.;
 pub const PANEL_HEADER_HEIGHT: f32 = 30.;
 /// How wide the assistant, to the right of the text, is until it is
 /// dragged.
-pub const ASSISTANT_WIDTH: f32 = 380.;
+pub const ASSISTANT_WIDTH: f32 = 520.;
 pub(crate) const ASSISTANT_MIN_WIDTH: f32 = 280.;
 pub(crate) const ROW_HEIGHT: f32 = 22.;
 pub(crate) const INDENT: f32 = 12.;
@@ -41,9 +41,44 @@ pub const PALETTE_TOP: f32 = 6.;
 
 /// How wide the button at the end of a pane's row of tabs is.
 pub const TAB_BUTTON_WIDTH: f32 = 34.;
+/// The room at each side of the line between the split button of the
+/// last pane and the buttons that hide and show the parts around the
+/// text. The line itself is 1 wide.
+pub(crate) const TAB_DIVIDER_MARGIN: f32 = 4.;
+
+/// A button at the right end of the last pane's row of tabs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowButton {
+    Preview,
+    Split,
+    Sidebar,
+    Terminal,
+    Assistant,
+}
+
+/// The horizontal middle of `button` in the last pane's row of tabs,
+/// which ends at `row_right`: the preview button, the split button, a
+/// line, then the sidebar's, the terminal's and the assistant's. (The
+/// other panes end with their preview and split buttons.) For tests that
+/// click on them.
+pub fn row_button_x(row_right: f32, button: RowButton) -> f32 {
+    let from_right = match button {
+        RowButton::Assistant => 0.,
+        RowButton::Terminal => 1.,
+        RowButton::Sidebar => 2.,
+        RowButton::Split => 3.,
+        RowButton::Preview => 4.,
+    };
+    let divider = if matches!(button, RowButton::Split | RowButton::Preview) {
+        1. + 2. * TAB_DIVIDER_MARGIN
+    } else {
+        0.
+    };
+    row_right - divider - TAB_BUTTON_WIDTH * (from_right + 0.5)
+}
 
 /// The Settings window, which is not resized.
-pub const SETTINGS_SIZE: (f32, f32) = (440., 230.);
+pub const SETTINGS_SIZE: (f32, f32) = (440., 290.);
 pub(crate) const SETTINGS_PADDING: f32 = 20.;
 /// The name of a group of settings, and the line under it that says what
 /// they are for.
@@ -58,6 +93,30 @@ pub fn settings_row_center_y(index: usize) -> f32 {
         + SETTINGS_HEADING_HEIGHT
         + SETTINGS_NOTE_HEIGHT
         + SETTINGS_ROW_HEIGHT * (index as f32 + 0.5)
+}
+
+/// Room between one group of settings and the next.
+pub(crate) const SETTINGS_GROUP_GAP: f32 = 16.;
+/// The buttons that make the font smaller and larger, and the size shown
+/// between them.
+pub(crate) const SETTINGS_STEP_WIDTH: f32 = 28.;
+pub(crate) const SETTINGS_VALUE_WIDTH: f32 = 44.;
+/// Room at the left of a row of the Settings window, inside it.
+pub(crate) const SETTINGS_ROW_PADDING: f32 = 8.;
+
+/// The middle of the button in the Settings window that makes the font
+/// smaller, or larger with `larger`, under the themes. For tests that
+/// click on them.
+pub fn settings_font_button(larger: bool) -> (f32, f32) {
+    let y = settings_row_center_y(crate::ui::settings::THEMES.len())
+        + SETTINGS_GROUP_GAP
+        + SETTINGS_HEADING_HEIGHT
+        + SETTINGS_NOTE_HEIGHT;
+    let mut x = SETTINGS_PADDING + SETTINGS_ROW_PADDING + SETTINGS_STEP_WIDTH / 2.;
+    if larger {
+        x += SETTINGS_STEP_WIDTH + SETTINGS_VALUE_WIDTH;
+    }
+    (x, y)
 }
 
 /// Vertical centre of the tree row at `index`, before any scrolling. For

@@ -16,7 +16,7 @@ use gpui::{
 
 use super::{
     alert,
-    editor::display::{CODE_FONT, FONT_SIZE, LINE_HEIGHT},
+    editor::display::{CODE_FONT, font_size, line_height},
     layout::PANEL_HEADER_HEIGHT,
     resize::follow,
     theme::theme,
@@ -393,6 +393,7 @@ impl TerminalPanel {
             active: self.active,
             shown: self.open,
             height: None,
+            ..Session::default()
         }
     }
 
@@ -761,7 +762,7 @@ impl TerminalPanel {
         let Some(shell) = self.shells.get_mut(self.active) else {
             return;
         };
-        let moved = f32::from(event.delta.pixel_delta(px(LINE_HEIGHT)).y) / LINE_HEIGHT;
+        let moved = f32::from(event.delta.pixel_delta(px(line_height())).y) / line_height();
         let wanted = shell.scroll_rest + moved;
         let lines = wanted.trunc();
         shell.scroll_rest = wanted - lines;
@@ -1125,7 +1126,7 @@ impl Shell {
             return (0, 0);
         }
         let across = f32::from(position.x - place.origin.x) / f32::from(place.cell_width);
-        let down = f32::from(position.y - place.origin.y) / LINE_HEIGHT;
+        let down = f32::from(position.y - place.origin.y) / line_height();
         (
             (down.max(0.) as usize).min(rows.saturating_sub(1) as usize),
             // The nearer edge, as in text: the selection ends between cells.
@@ -1264,7 +1265,7 @@ impl Screen {
             .text_system()
             .shape_line(
                 "0".into(),
-                px(FONT_SIZE),
+                px(font_size()),
                 &[TextRun {
                     len: 1,
                     font: plain.clone(),
@@ -1283,7 +1284,7 @@ impl Screen {
         let columns = (f32::from(bounds.size.width - px(2. * PADDING)) / f32::from(cell_width))
             .floor()
             .clamp(2., 1000.) as u16;
-        let rows = (f32::from(bounds.size.height) / LINE_HEIGHT)
+        let rows = (f32::from(bounds.size.height) / line_height())
             .floor()
             .clamp(1., 1000.) as u16;
 
@@ -1309,8 +1310,8 @@ impl Screen {
 
         let cell = |row: usize, column: usize, cells: usize| {
             Bounds::new(
-                origin + point(cell_width * column as f32, px(LINE_HEIGHT) * row as f32),
-                size(cell_width * cells as f32, px(LINE_HEIGHT)),
+                origin + point(cell_width * column as f32, px(line_height()) * row as f32),
+                size(cell_width * cells as f32, px(line_height())),
             )
         };
         let mut painted = Painted::default();
@@ -1368,7 +1369,7 @@ impl Screen {
                 for (column, piece) in pieces {
                     let shaped = window.text_system().shape_line(
                         SharedString::from(piece.to_string()),
-                        px(FONT_SIZE),
+                        px(font_size()),
                         &[TextRun {
                             len: piece.len(),
                             font: font.clone(),
@@ -1475,8 +1476,15 @@ impl Element for Screen {
             window.paint_quad(fill(*bounds, *color));
         }
         for (origin, line) in &painted.text {
-            line.paint(*origin, px(LINE_HEIGHT), TextAlign::Left, None, window, cx)
-                .ok();
+            line.paint(
+                *origin,
+                px(line_height()),
+                TextAlign::Left,
+                None,
+                window,
+                cx,
+            )
+            .ok();
         }
         match painted.caret {
             Some((bounds, true)) => window.paint_quad(fill(bounds, theme.text.opacity(0.6))),

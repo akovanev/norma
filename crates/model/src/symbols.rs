@@ -741,6 +741,41 @@ pub fn search(request: &Request, files: &[PathBuf], open: &[(PathBuf, String)]) 
     places
 }
 
+/// Where `name` is declared in `files`, whatever their language, for a
+/// name with no file to ask in (one the assistant wrote). Locals are left
+/// out: they mean nothing outside their part of the code. The text of a
+/// file in `open` is used instead of what is on disk. Blocking: reads
+/// files.
+pub fn declarations(name: &str, files: &[PathBuf], open: &[(PathBuf, String)]) -> Vec<Place> {
+    let mut places = Vec::new();
+    for path in files {
+        let Some(language) = Language::of(path).filter(|language| has_names(*language)) else {
+            continue;
+        };
+        let Some(text) = text_of(path, open) else {
+            continue;
+        };
+        let hits = scan(language, &text, name, Query::Definitions);
+        if hits.iter().all(|hit| hit.local) {
+            continue;
+        }
+        let lines: Vec<&str> = text
+            .strip_prefix('\u{feff}')
+            .unwrap_or(&text)
+            .split('\n')
+            .collect();
+        for hit in hits.iter().filter(|hit| !hit.local) {
+            let line = lines.get(hit.line).copied().unwrap_or_default();
+            let line = line.strip_suffix('\r').unwrap_or(line);
+            places.push(place(path, line, hit));
+            if places.len() == MAX_PLACES {
+                return places;
+            }
+        }
+    }
+    places
+}
+
 fn place(path: &Path, line: &str, hit: &Hit) -> Place {
     let mut cut = line.len().min(MAX_TEXT_LEN).max(hit.range.end);
     while !line.is_char_boundary(cut) {

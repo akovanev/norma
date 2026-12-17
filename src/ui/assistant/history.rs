@@ -119,6 +119,8 @@ impl AssistantPanel {
         }
         self.listed = Listing::Unknown;
         self.history_error = None;
+        // What was allowed was allowed while this was open.
+        self.leave.forget();
         if !self.chats.iter().any(Chat::is_begun) {
             return;
         }
@@ -402,6 +404,7 @@ impl AssistantPanel {
                     summary: summary_of(&tool, self.folder.as_deref()).into(),
                     detail: clipped(&tool.detail).into(),
                     asked: None,
+                    asks: crate::model::agent::Asks::Once,
                     answer: answer.map(Into::into),
                     state: ToolState::from_kept(&state),
                     open: false,

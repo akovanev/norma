@@ -3,7 +3,10 @@
 
 use std::fs;
 
-use orion::ui::editor::SaveProblem;
+use orion::ui::{
+    editor::SaveProblem,
+    layout::{RowButton, row_button_x},
+};
 
 use crate::harness::{TEXT_LEFT, Ui, line_y, shortcut};
 
@@ -262,9 +265,12 @@ pub fn following_and_dragging() {
     assert!(!ui.rows().contains(&"deep.rs".to_string()));
     ui.workspace(|workspace, _, cx| workspace.open_file(deep.clone(), cx));
     assert_eq!(ui.selected_row().as_deref(), Some("deep.rs"));
+    // The roots are in the order of their names: docs, then project.
     assert_eq!(
-        ui.rows()[..5],
-        ["project", "src", "ui", "deep.rs", "main.rs"]
+        ui.rows()[..7],
+        [
+            "docs", "guide.md", "project", "src", "ui", "deep.rs", "main.rs"
+        ]
     );
     ui.screenshot("revealed");
 
@@ -285,9 +291,10 @@ pub fn following_and_dragging() {
         ui.tabs(),
         ["README.md", "guide.md", "deep.rs", "notes.txt", "tabs.go"]
     );
-    let (left, _, y) = ui.tab(0);
-    let (to_left, _, _) = ui.tab(2);
-    let (x, to_x) = (left + 10., to_left + 10.);
+    // The row is scrolled to the tab shown, so the first tab's left end
+    // may be out of view.
+    let (x, y) = ui.tab_grip(0);
+    let (to_x, _) = ui.tab_grip(2);
     ui.mouse_down(x, y, false);
     ui.mouse_move(x + 20., y);
     ui.mouse_move(to_x, y);
@@ -306,8 +313,7 @@ pub fn following_and_dragging() {
         ui.tabs(),
         ["notes.txt", "guide.md", "deep.rs", "README.md", "tabs.go"]
     );
-    let (left, _, y) = ui.tab(1);
-    let x = left + 10.;
+    let (x, y) = ui.tab_grip(1);
     ui.mouse_down(x, y, false);
     ui.mouse_move(x + 20., y);
     ui.mouse_move(880., y);
@@ -325,4 +331,131 @@ pub fn following_and_dragging() {
         ["notes.txt", "deep.rs", "README.md", "tabs.go", "guide.md"]
     );
     ui.screenshot("reordered");
+}
+
+/// Every file in the folder `kept` and the folders in it, read as text
+/// and put together: what is remembered of the workspace.
+fn remembered(kept: &std::path::Path) -> String {
+    let mut text = String::new();
+    let mut folders = vec![kept.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for entry in fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let path = entry.path();
+            if path.is_dir() {
+                folders.push(path);
+            } else {
+                text += &fs::read_to_string(&path).unwrap_or_default();
+            }
+        }
+    }
+    text
+}
+
+/// The buttons at the right end of the row of tabs, and the menu of a
+/// tab: Close, Close Others, Close All.
+pub fn the_menu_of_a_tab() {
+    // Where the app would keep the tabs for whoever runs this is not
+    // touched.
+    let kept = std::env::temp_dir().join(format!("orion-ui-tab-menu-{}", std::process::id()));
+    fs::remove_dir_all(&kept).ok();
+    let mut ui = Ui::new("tab-menu");
+    let folder = kept.clone();
+    ui.workspace(move |workspace, _, _| workspace.use_sessions(Some(folder)));
+    let root = ui.project();
+    let notes = root.join("notes.txt");
+    let unicode = root.join("unicode.txt");
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+    ui.click_row("notes.txt");
+    ui.click_row("unicode.txt");
+    // The text unicode.txt again in a second pane.
+    ui.key(shortcut('\\'));
+    assert_eq!(
+        ui.panes(),
+        [
+            vec!["README.md", "notes.txt", "unicode.txt"],
+            vec!["unicode.txt"]
+        ]
+    );
+    ui.screenshot("row");
+
+    // The last pane's row ends with the split button, a line, then the
+    // sidebar's, the terminal's and the assistant's.
+    let y = 28. + 15.;
+    ui.click(row_button_x(900., RowButton::Split), y);
+    assert_eq!(ui.panes().len(), 3);
+    ui.key(shortcut('w'));
+    assert_eq!(ui.panes().len(), 2);
+    let sidebar = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.sidebar_is_open());
+    ui.click(row_button_x(900., RowButton::Sidebar), y);
+    assert!(!sidebar(&mut ui));
+    ui.click(row_button_x(900., RowButton::Sidebar), y);
+    assert!(sidebar(&mut ui));
+
+    // Changes in notes.txt that are not saved yet.
+    let (left, _, tab_y) = ui.pane_tab(0, 1);
+    ui.click(left + 16., tab_y);
+    ui.type_text("x");
+    assert!(ui.is_dirty(&notes));
+
+    // A right click on a tab opens its menu; a click anywhere else only
+    // closes it.
+    let menu_open = |ui: &mut Ui| ui.editor(|editor, _, _| editor.tab_menu_is_open());
+    let (left, _, tab_y) = ui.pane_tab(0, 0);
+    let at = (left + 16., tab_y);
+    ui.right_click(at.0, at.1);
+    assert!(menu_open(&mut ui));
+    ui.screenshot("menu");
+    ui.click(700., 400.);
+    assert!(!menu_open(&mut ui));
+    // Not also a click in the text of the second pane.
+    assert_eq!(ui.active_pane(), 0);
+    assert_eq!(ui.panes()[0].len(), 3);
+
+    // Close Others leaves only that tab in its pane, saving what it
+    // closes first; the other pane is as it was, and unicode.txt, still
+    // shown there, stays open.
+    ui.right_click(at.0, at.1);
+    ui.click_context_item(at, 1, 0);
+    assert!(!menu_open(&mut ui));
+    ui.wait_until("the others to be closed", |ui| {
+        ui.panes() == [vec!["README.md"], vec!["unicode.txt"]]
+    });
+    assert!(fs::read_to_string(&notes).unwrap().starts_with("xnote 1 "));
+    // It is the one shown there.
+    assert_eq!(ui.active_pane(), 0);
+    assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
+    // What is remembered of the workspace follows.
+    ui.wait_until("the closed tabs to be forgotten", |_| {
+        let text = remembered(&kept);
+        text.contains("README.md") && !text.contains("notes.txt")
+    });
+
+    // Close All closes every tab of every pane, saving first.
+    let (left, _, tab_y) = ui.pane_tab(1, 0);
+    ui.click(left + 16., tab_y);
+    ui.type_text("y");
+    assert!(ui.is_dirty(&unicode));
+    let (left, _, tab_y) = ui.pane_tab(1, 0);
+    let at = (left + 16., tab_y);
+    ui.right_click(at.0, at.1);
+    ui.click_context_item(at, 2, 0);
+    ui.wait_until("every tab to be closed", |ui| {
+        ui.panes() == [Vec::<String>::new()]
+    });
+    assert!(fs::read_to_string(&unicode).unwrap().contains('y'));
+    ui.wait_until("no tab to be remembered", |_| {
+        !remembered(&kept).contains("README.md")
+    });
+    ui.screenshot("all-closed");
+
+    // Close closes the one tab.
+    ui.click_row("README.md");
+    ui.click_row("notes.txt");
+    let (left, _, tab_y) = ui.pane_tab(0, 0);
+    let at = (left + 16., tab_y);
+    ui.right_click(at.0, at.1);
+    ui.click_context_item(at, 0, 0);
+    assert_eq!(ui.tabs(), ["notes.txt"]);
+    fs::remove_dir_all(&kept).ok();
 }

@@ -51,33 +51,62 @@ pub fn find_all(buffer: &Buffer, query: &str, options: Options) -> Vec<Match> {
 /// Every place in `buffer` where `query` is, in order, up to `limit` of
 /// them.
 pub fn find_up_to(buffer: &Buffer, query: &str, options: Options, limit: usize) -> Vec<Match> {
-    let case_sensitive = options.case_sensitive;
     let mut matches = Vec::new();
     if query.is_empty() || limit == 0 {
         return matches;
     }
-    let folded: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
+    let needle = Needle::new(query, options);
     for line in 0..buffer.line_count() {
-        let text = buffer.line(line);
-        if text.len() < query.len() && case_sensitive {
-            continue;
+        needle.each_in(buffer.line(line), |range| {
+            matches.push(Match { line, range });
+            matches.len() < limit
+        });
+        if matches.len() == limit {
+            break;
+        }
+    }
+    matches
+}
+
+/// What is searched for, made ready to look through many lines with.
+#[derive(Debug, Clone)]
+pub struct Needle<'a> {
+    query: &'a str,
+    /// `query` in small letters.
+    folded: Vec<char>,
+    options: Options,
+}
+
+impl<'a> Needle<'a> {
+    pub fn new(query: &'a str, options: Options) -> Self {
+        Self {
+            query,
+            folded: query.chars().flat_map(char::to_lowercase).collect(),
+            options,
+        }
+    }
+
+    /// Calls `found` with each place in `text` (one line) where the
+    /// needle is, in order and not overlapping, until it returns `false`.
+    pub fn each_in(&self, text: &str, mut found: impl FnMut(Range<usize>) -> bool) {
+        let case_sensitive = self.options.case_sensitive;
+        if self.query.is_empty() || text.len() < self.query.len() && case_sensitive {
+            return;
         }
         let mut from = 0;
-        while let Some(range) = find_in(text, from, query, &folded, case_sensitive) {
-            if options.whole_word && !is_whole_word(text, &range) {
+        while let Some(range) = find_in(text, from, self.query, &self.folded, case_sensitive) {
+            if self.options.whole_word && !is_whole_word(text, &range) {
                 // Look again from the next character on.
                 let step = text[range.start..].chars().next().map_or(1, char::len_utf8);
                 from = range.start + step;
                 continue;
             }
             from = range.end;
-            matches.push(Match { line, range });
-            if matches.len() == limit {
-                return matches;
+            if !found(range) {
+                return;
             }
         }
     }
-    matches
 }
 
 /// Whether the part `range` of `text` has no letter, digit or underscore

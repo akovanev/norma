@@ -31,7 +31,14 @@ actions!(
         ToggleWrapTabs,
         SplitEditor,
         FocusNextPane,
-        FocusPreviousPane
+        FocusPreviousPane,
+        UseSystemTheme,
+        UseDarkTheme,
+        UseLightTheme,
+        NewTerminal,
+        ToggleTerminal,
+        ShowExplorer,
+        ShowGit
     ]
 );
 

@@ -50,13 +50,28 @@ both (`default-members`).
   - `file_ops.rs` — create, rename, trash, safe write, and write only if
     the file is unchanged on disk. Blocking.
   - `workspace_file.rs` — `.orion-workspace` files (JSON).
+  - `settings.rs` — what the user chose for the whole app (the theme), kept
+    in a JSON file between runs.
+  - `git.rs` — what git says of a folder: runs the `git` program
+    (`status --porcelain=v2`), and stages and unstages. Blocking.
+  - `terminal.rs` and `terminal/` — a shell and the screen it draws on
+    (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
+    of its own per terminal; keys as the bytes a terminal sends.
   - `text_field.rs`, `paths.rs` — small helpers.
 - `src/ui/` — the window.
   - `workspace.rs` — root view: the workspace file, pickers, the title,
     watching the disk, quitting. `menu_bar.rs` is its in-window menu bar.
-  - `sidebar.rs` — the `Sidebar` view: the tree, its selection (which
-    follows the file being shown), reading folders. `tree_actions.rs` is
-    its context menu and what the items do.
+  - `sidebar.rs` — the `Sidebar` view: the row that switches between
+    Explorer and Git, the tree, its selection (which follows the file
+    being shown), reading folders. `tree_actions.rs` is its context menu
+    and what the items do. `git_view.rs` is the colours git gives the
+    names in the tree and the list of staged and changed files.
+  - `terminal.rs` — the `TerminalPanel` view under the text: tabs, the +
+    and × buttons, the `Screen` element that draws a terminal, keys,
+    selection.
+  - `resize.rs` — the strips along the lines between parts of the window
+    (`grip`) and hearing the mouse while one is dragged (`follow`).
+  - `theme.rs` — the dark and the light colours, and which is in use.
   - `editor/` — the `Editor` view: `mod.rs` (the open files, the panes
     and their tabs, opening, drawing), `panes.rs` (splitting, going from
     pane to pane, moving tabs between them), `tabs.rs` (the row of tabs
@@ -136,6 +151,34 @@ both (`default-members`).
   adding one moves the others.
 - A popup menu of a nested view still needs the whole window covered to
   swallow clicks; the workspace draws that cover for the sidebar's menu.
+- **No colour is written where it is used.** Everything reads
+  `theme()` as it is drawn, so a change of theme is `set_dark` and
+  `window.refresh()`; a colour kept in a field would stay as it was. A
+  new colour needs a dark and a light value.
+- **Only `main.rs` gives the workspace a settings file** (`use_settings`),
+  so the UI test never reads or writes the settings of whoever runs it;
+  the harness sets the dark theme whatever the system is.
+- **Git is asked on a background thread, one question at a time**
+  (`Sidebar::refresh_git`), when the folders change and when the disk is
+  heard to change. Changes inside `.git` count only if
+  `git::is_status_file` says so, or asking git would itself be news and
+  it would be asked for ever.
+- **A terminal's thread only says that there is news** (a channel);
+  the screen is read on the main thread when drawn (`snapshot`, which
+  also lets the next news through). The size of a terminal is set while
+  laying out (`Screen::lay_out`), as with word wrap.
+- **The terminal has its own key context, `Terminal`, outside `Editor`.**
+  Keys go to the shell from `on_key_down`; actions that mean something
+  only to a file (Undo, Find…) are swallowed there, or they would be done
+  to the file behind the panel. Where the main modifier is Ctrl, the
+  global shortcuts are bound to `NoAction` in that context so that
+  Ctrl+C reaches the shell.
+- **Sizes that are dragged are clamped when drawn too**, not only while
+  dragging: the window may have been made smaller since. A grip must be
+  the last child of a `relative` element, and is `occlude`d so that the
+  press does not also select text under it.
+- The buttons of the terminal panel, the sidebar's switch and the git
+  rows are clicked by position in `tests/ui/`; moving them moves those.
 
 ## Checking UI work
 
@@ -179,7 +222,35 @@ leave the newest step uncommitted and say so.
 ## Known gaps
 
 - **Windows has never been built or run.** Cross-checking from the Mac stops
-  in GPUI's build script for want of `llvm-rc`.
+  in GPUI's build script for want of `llvm-rc`; the model crate alone
+  does check for Windows (`cargo check -p orion-model --target
+  x86_64-pc-windows-msvc`), git and terminal included. There the terminal
+  runs `powershell` under ConPTY, and Ctrl+K is likely to wait for the
+  second key of the pane shortcuts before it reaches the shell.
+- Git: the list shows, stages and unstages; there is no commit, discard,
+  diff, or marks in the gutter. Only `.git/index`, `HEAD` and refs inside
+  the open folders are watched, so with a linked worktree, or a folder
+  that is a subfolder of its repository, what is done to the repository
+  elsewhere shows only after a file in the folder changes. A deleted file
+  is in the list but not in the tree. Without `git` installed there are
+  no colours and the list says there is no repository.
+- Terminal: keys are read raw, so no dead keys or input methods; Option
+  types the character of the layout when it has one (so Option+B is not
+  Meta-B). Programs that ask for the mouse don't get it; the wheel only
+  scrolls the history. No scrollbar, no search, no links, no blinking
+  caret. A selection is in cells of what is in view and is dropped when
+  the view scrolls or a key is typed. The user's own shell (a login
+  shell through `/usr/bin/login` on macOS) was never run by the tests,
+  nor a full-screen program such as vim; both need trying by hand.
+  Each terminal's thread holds a 1 MiB read buffer. Terminals are not
+  restored on the next run.
+- Theme: one dark and one light set, after VS Code's; the choice is the
+  only setting, in `~/Library/Application Support/Orion/settings.json`
+  (`%APPDATA%\Orion` on Windows). Following the system while the app
+  runs depends on GPUI's appearance observer, which the headless test
+  can't fire; on Windows the frame of the window keeps the system's
+  colours whatever is chosen.
+- The sizes dragged out (sidebar, panes, panel) are not remembered.
 - Dock → Quit and logout save through GPUI's quit hook (macOS
   `applicationWillTerminate`; read in the source, not tried by hand), but
   can't ask or wait: a file that can't be saved there (changed on disk,
@@ -204,8 +275,7 @@ leave the newest step uncommitted and say so.
   and the row does not scroll while dragging.
 - The row of tabs builds every tab, not only the ones in view (GPUI's
   `uniform_list` is vertical only), and has no scrollbar.
-- Panes split to the right only, are all the same width and can't be
-  resized. A tab can be dragged to another pane's row of tabs but not onto
+- Panes split to the right only. A tab can be dragged to another pane's row of tabs but not onto
   its text to make a new pane. Word Wrap and Wrap Tabs are for the whole
   window, start off, and are not remembered; neither are the panes.
 - Two panes showing one file: a change made in one leaves the other's
@@ -229,8 +299,7 @@ leave the newest step uncommitted and say so.
   colour; a `/` after `}` is taken as division. In Rust, a turbofish call
   is a name and an attribute over several lines is not coloured; in C#,
   an interpolated string is one colour and ends at a quote inside its
-  braces. Only the eight languages listed under Layout; one fixed dark
-  theme.
+  braces. Only the eight languages listed under Layout.
 - The first time a line far down a large file is drawn, every line above it
   is lexed on the UI thread (once; edits only redo from the changed line
   to what is on screen). Lines over 20,000 bytes are not coloured.
@@ -245,8 +314,9 @@ leave the newest step uncommitted and say so.
 1. Build and run on Windows (never done; it needs a Windows machine or
    `llvm-rc` for cross-checking). The watcher, the key bindings and the
    in-window menu are the parts most likely to differ there.
-2. Remember the layout: panes, open files, Word Wrap and Wrap Tabs, in the
-   workspace file or beside it.
+2. Remember the layout: panes, open files, the sizes dragged out, Word
+   Wrap and Wrap Tabs, in the workspace file or beside it.
 3. More languages for the colouring; the search, the first lexing and the
    wrapping of a large file off the UI thread.
-4. Resize panes by dragging the line between them; split downwards.
+4. Git: commit with a message, discard, and a view of what changed in a
+   file. Split downwards.

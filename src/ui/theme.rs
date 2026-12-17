@@ -1,4 +1,10 @@
-//! The colours of the app.
+//! The colours of the app: a dark set and a light one, and which of the
+//! two is in use.
+
+use std::sync::{
+    LazyLock,
+    atomic::{AtomicBool, Ordering},
+};
 
 use gpui::{Hsla, rgb};
 
@@ -13,42 +19,176 @@ pub(crate) struct Theme {
     pub hover: Hsla,
     pub selected: Hsla,
     pub accent: Hsla,
+    /// Text on top of `accent`.
+    pub on_accent: Hsla,
     pub selection: Hsla,
     /// Behind text that was searched for.
     pub found: Hsla,
     pub warning: Hsla,
+    pub error: Hsla,
+    /// Names of files by what git says of them.
+    pub git_modified: Hsla,
+    pub git_added: Hsla,
+    pub git_untracked: Hsla,
+    pub git_deleted: Hsla,
+    pub git_conflicted: Hsla,
+    pub git_ignored: Hsla,
+    /// The sixteen colours programs in a terminal ask for by number: black,
+    /// red, green, yellow, blue, magenta, cyan, white, then the bright ones.
+    pub ansi: [Hsla; 16],
+    /// Those of the sixteen that would not show as text on the background
+    /// (black on dark, white on light), and what such text is drawn in
+    /// instead. Behind text they stay as they are.
+    ansi_faint: [(u8, u32); 2],
+    syntax: Syntax,
 }
 
-pub(crate) fn theme() -> Theme {
-    Theme {
-        background: rgb(0x1e1e1e).into(),
-        sidebar: rgb(0x252526).into(),
-        border: rgb(0x3c3c3c).into(),
-        text: rgb(0xcccccc).into(),
-        text_muted: rgb(0x858585).into(),
-        hover: rgb(0x2a2d2e).into(),
-        selected: rgb(0x37373d).into(),
-        accent: rgb(0x0e639c).into(),
-        selection: rgb(0x264f78).into(),
-        found: rgb(0x5a4a1f).into(),
-        warning: rgb(0xcca700).into(),
+/// The colours of code.
+struct Syntax {
+    comment: u32,
+    string: u32,
+    number: u32,
+    keyword: u32,
+    control: u32,
+    function: u32,
+    kind: u32,
+    variable: u32,
+    regex: u32,
+    punctuation: u32,
+    link: u32,
+}
+
+static DARK: LazyLock<Theme> = LazyLock::new(|| Theme {
+    background: rgb(0x1e1e1e).into(),
+    sidebar: rgb(0x252526).into(),
+    border: rgb(0x3c3c3c).into(),
+    text: rgb(0xcccccc).into(),
+    text_muted: rgb(0x858585).into(),
+    hover: rgb(0x2a2d2e).into(),
+    selected: rgb(0x37373d).into(),
+    accent: rgb(0x0e639c).into(),
+    on_accent: rgb(0xffffff).into(),
+    selection: rgb(0x264f78).into(),
+    found: rgb(0x5a4a1f).into(),
+    warning: rgb(0xcca700).into(),
+    error: rgb(0xf48771).into(),
+    git_modified: rgb(0xe2c08d).into(),
+    git_added: rgb(0x81b88b).into(),
+    git_untracked: rgb(0x73c991).into(),
+    git_deleted: rgb(0xc74e39).into(),
+    git_conflicted: rgb(0xe4676b).into(),
+    git_ignored: rgb(0x6c6c6c).into(),
+    ansi: [
+        0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
+        0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
+    ]
+    .map(|color| rgb(color).into()),
+    ansi_faint: [(0, 0x666666), (8, 0x808080)],
+    syntax: Syntax {
+        comment: 0x6a9955,
+        string: 0xce9178,
+        number: 0xb5cea8,
+        keyword: 0x569cd6,
+        control: 0xc586c0,
+        function: 0xdcdcaa,
+        kind: 0x4ec9b0,
+        variable: 0x9cdcfe,
+        regex: 0xd16969,
+        punctuation: 0x808080,
+        link: 0x4e94ce,
+    },
+});
+
+static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
+    background: rgb(0xffffff).into(),
+    sidebar: rgb(0xf3f3f3).into(),
+    border: rgb(0xd4d4d4).into(),
+    text: rgb(0x333333).into(),
+    text_muted: rgb(0x6f6f6f).into(),
+    hover: rgb(0xe8e8e8).into(),
+    selected: rgb(0xdcdde4).into(),
+    accent: rgb(0x005fb8).into(),
+    on_accent: rgb(0xffffff).into(),
+    selection: rgb(0xadd6ff).into(),
+    found: rgb(0xf8e2a0).into(),
+    warning: rgb(0x9a6700).into(),
+    error: rgb(0xb3261e).into(),
+    git_modified: rgb(0x895503).into(),
+    git_added: rgb(0x587c0c).into(),
+    git_untracked: rgb(0x007100).into(),
+    git_deleted: rgb(0xad0707).into(),
+    git_conflicted: rgb(0xad0707).into(),
+    git_ignored: rgb(0x9a9a9a).into(),
+    // Darker than the usual ones where those would not show on white.
+    ansi: [
+        0x000000, 0xcd3131, 0x107c10, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0xe5e5e5, 0x666666,
+        0xcd3131, 0x14a514, 0x7f8300, 0x0451a5, 0xbc05bc, 0x0598bc, 0xffffff,
+    ]
+    .map(|color| rgb(color).into()),
+    ansi_faint: [(7, 0x555555), (15, 0x8a8a8a)],
+    syntax: Syntax {
+        comment: 0x008000,
+        string: 0xa31515,
+        number: 0x098658,
+        keyword: 0x0000ff,
+        control: 0xaf00db,
+        function: 0x795e26,
+        kind: 0x267f99,
+        variable: 0x001080,
+        regex: 0x811f3f,
+        punctuation: 0x6b6b6b,
+        link: 0x0b62c4,
+    },
+});
+
+/// Whether the dark colours are the ones in use. One for the whole app:
+/// every part of the window reads its colours as it is drawn, so drawing
+/// the window again after a change is all it takes.
+static IS_DARK: AtomicBool = AtomicBool::new(true);
+
+impl Theme {
+    /// The colour of text a program asked to have in colour `index` of the
+    /// sixteen, on the plain background.
+    pub(crate) fn ansi_text(&self, index: u8) -> Hsla {
+        match self.ansi_faint.iter().find(|(faint, _)| *faint == index) {
+            Some((_, color)) => rgb(*color).into(),
+            None => self.ansi[index as usize],
+        }
     }
+}
+
+/// The colours in use.
+pub(crate) fn theme() -> &'static Theme {
+    if is_dark() { &DARK } else { &LIGHT }
+}
+
+pub(crate) fn is_dark() -> bool {
+    IS_DARK.load(Ordering::Relaxed)
+}
+
+/// Changes the colours in use. The window has to be drawn again to show
+/// them.
+pub(crate) fn set_dark(dark: bool) {
+    IS_DARK.store(dark, Ordering::Relaxed);
 }
 
 /// The colour of a piece of code, by what it is.
 pub(crate) fn syntax_color(kind: TokenKind) -> Hsla {
+    let syntax = &theme().syntax;
     let color = match kind {
-        TokenKind::Comment => 0x6a9955,
-        TokenKind::String => 0xce9178,
-        TokenKind::Number => 0xb5cea8,
-        TokenKind::Keyword | TokenKind::Tag | TokenKind::Heading | TokenKind::Strong => 0x569cd6,
-        TokenKind::Control | TokenKind::Emphasis => 0xc586c0,
-        TokenKind::Function => 0xdcdcaa,
-        TokenKind::Type => 0x4ec9b0,
-        TokenKind::Variable | TokenKind::Attribute => 0x9cdcfe,
-        TokenKind::Regex => 0xd16969,
-        TokenKind::Punctuation => 0x808080,
-        TokenKind::Link => 0x4e94ce,
+        TokenKind::Comment => syntax.comment,
+        TokenKind::String => syntax.string,
+        TokenKind::Number => syntax.number,
+        TokenKind::Keyword | TokenKind::Tag | TokenKind::Heading | TokenKind::Strong => {
+            syntax.keyword
+        }
+        TokenKind::Control | TokenKind::Emphasis => syntax.control,
+        TokenKind::Function => syntax.function,
+        TokenKind::Type => syntax.kind,
+        TokenKind::Variable | TokenKind::Attribute => syntax.variable,
+        TokenKind::Regex => syntax.regex,
+        TokenKind::Punctuation => syntax.punctuation,
+        TokenKind::Link => syntax.link,
     };
     rgb(color).into()
 }

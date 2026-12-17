@@ -1,9 +1,12 @@
 //! The window and everything drawn in it.
 
 pub mod editor;
+pub mod git_view;
 pub mod layout;
 mod menu_bar;
+mod resize;
 pub mod sidebar;
+pub mod terminal;
 pub(crate) mod theme;
 pub mod tree_actions;
 pub mod workspace;

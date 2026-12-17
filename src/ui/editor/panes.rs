@@ -1,9 +1,25 @@
 //! The panes that lie side by side, each with its own tabs: splitting the
 //! editor in two, going from pane to pane, and moving tabs between them.
 
-use gpui::{Context, Window};
+use gpui::{Context, Div, Pixels, Point, Stateful, Window, px};
 
 use super::{Editor, FileId, Pane, PaneId, Tab};
+use crate::ui::{
+    layout::PANE_MIN_WIDTH,
+    resize::{Edge, grip},
+};
+
+/// The line between two panes, while it is dragged.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct PaneResize {
+    /// The pane to the left of the line.
+    left: PaneId,
+    /// Where the pointer was when the line was taken hold of.
+    from: Pixels,
+    /// The shares of the panes to the left and right of it then.
+    left_weight: f32,
+    right_weight: f32,
+}
 
 impl Editor {
     /// A pane with no tabs, not yet among the others.
@@ -16,7 +32,101 @@ impl Editor {
             active: 0,
             tabs_scroll: Default::default(),
             focus: cx.focus_handle(),
+            // As wide as the others are on average, so that panes that
+            // were never resized stay as wide as each other.
+            weight: match self.panes.len() {
+                0 => 1.,
+                count => self.panes.iter().map(|pane| pane.weight).sum::<f32>() / count as f32,
+            },
         }
+    }
+
+    // ---- Resizing ----
+
+    /// The strip along the line between the pane at `left` and the one
+    /// after it, on the side `edge` of whichever of the two it is drawn in.
+    pub(super) fn render_pane_grip(
+        &self,
+        left: usize,
+        edge: Edge,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = self.panes[left].id;
+        let held = self.resizing.is_some_and(|resize| resize.left == id);
+        let editor = cx.entity();
+        let name = match edge {
+            Edge::Left => "pane-grip-after",
+            _ => "pane-grip-before",
+        };
+        grip((name, id.0), edge, held, move |event, _, cx| {
+            editor.update(cx, |editor, cx| {
+                editor.start_resizing_panes(id, event.position.x, cx)
+            })
+        })
+    }
+
+    /// The line to the right of the pane `left` was taken hold of at `x`.
+    fn start_resizing_panes(&mut self, left: PaneId, x: Pixels, cx: &mut Context<Self>) {
+        let Some(index) = self.pane_index(left) else {
+            return;
+        };
+        let Some(right) = self.panes.get(index + 1) else {
+            return;
+        };
+        self.resizing = Some(PaneResize {
+            left,
+            from: x,
+            left_weight: self.panes[index].weight,
+            right_weight: right.weight,
+        });
+        cx.notify();
+    }
+
+    /// The line being dragged goes to `position`: the pane to its left
+    /// takes from the one to its right, or gives to it, and no other pane
+    /// changes.
+    pub(super) fn resize_panes_to(
+        &mut self,
+        position: Point<Pixels>,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(resize) = self.resizing else {
+            return;
+        };
+        let width = self.width.get();
+        let index = self.pane_index(resize.left);
+        let Some(index) = index.filter(|index| index + 1 < self.panes.len() && width > px(0.))
+        else {
+            self.resizing = None;
+            return;
+        };
+        let all: f32 = self.panes.iter().map(|pane| pane.weight).sum();
+        let per_pixel = all / f32::from(width);
+        let both = resize.left_weight + resize.right_weight;
+        let least = PANE_MIN_WIDTH * per_pixel;
+        if both < 2. * least {
+            // Too narrow already for either to give anything.
+            return;
+        }
+        let moved = f32::from(position.x - resize.from) * per_pixel;
+        let left = (resize.left_weight + moved).clamp(least, both - least);
+        self.panes[index].weight = left;
+        self.panes[index + 1].weight = both - left;
+        cx.notify();
+    }
+
+    pub(super) fn stop_resizing_panes(&mut self, cx: &mut Context<Self>) {
+        if self.resizing.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The share of the editor's width each pane has, from left to right;
+    /// they add up to one.
+    pub fn pane_shares(&self) -> Vec<f32> {
+        let all: f32 = self.panes.iter().map(|pane| pane.weight).sum();
+        self.panes.iter().map(|pane| pane.weight / all).collect()
     }
 
     /// Where in the row the pane `pane` is, if it is still there.

@@ -12,10 +12,14 @@ use gpui::{
     MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window, WindowHandle,
     point, prelude::*, px, size,
 };
+use orion::model::git::PathState;
+use orion::model::settings::ThemeChoice;
 use orion::ui::{
     editor::{AUTO_SAVE_DELAY, Content, Editor},
+    git_view::GitRow,
     layout,
     sidebar::Sidebar,
+    terminal::TerminalPanel,
     tree_actions::TreeCommand,
     workspace::{Picker, Workspace},
 };
@@ -51,6 +55,8 @@ impl Ui {
                     let mut workspace = Workspace::new(window, cx);
                     // Test the in-window menu on every platform.
                     workspace.set_in_window_menu(true, cx);
+                    // The same colours whatever the system is set to.
+                    workspace.set_theme(ThemeChoice::Dark, window, cx);
                     // Delete for real instead of filling the Trash with test
                     // files.
                     workspace.sidebar().update(cx, |sidebar, _| {
@@ -291,6 +297,15 @@ impl Ui {
         self.send(PlatformInput::MouseMove(MouseMoveEvent {
             position: point(px(x), px(y)),
             pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+    }
+
+    /// Moves the mouse to a place with no button held down.
+    pub fn mouse_move_free(&mut self, x: f32, y: f32) {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: None,
             modifiers: Modifiers::default(),
         }));
     }
@@ -631,6 +646,112 @@ impl Ui {
         self.workspace(|workspace, window, cx| workspace.open_folders(folders, window, cx));
     }
 
+    /// Calls a method of the panel of terminals.
+    pub fn terminals<R>(
+        &mut self,
+        update: impl FnOnce(&mut TerminalPanel, &mut Window, &mut Context<TerminalPanel>) -> R,
+    ) -> R {
+        self.workspace(|workspace, window, cx| {
+            workspace
+                .terminals()
+                .clone()
+                .update(cx, |terminals, cx| update(terminals, window, cx))
+        })
+    }
+
+    /// The lines on the screen of the terminal being shown.
+    pub fn screen(&mut self) -> Vec<String> {
+        self.terminals(|terminals, _, _| terminals.screen())
+    }
+
+    /// Draws again and again until `done` says so. For what a shell does
+    /// in its own time. Panics if that takes more than ten seconds.
+    pub fn wait_until(&mut self, what: &str, mut done: impl FnMut(&mut Self) -> bool) {
+        let start = std::time::Instant::now();
+        loop {
+            self.draw();
+            if done(self) {
+                return;
+            }
+            if start.elapsed() > std::time::Duration::from_secs(10) {
+                let screen = self.screen();
+                panic!("waited too long for {what}; the terminal shows {screen:#?}");
+            }
+            std::thread::sleep(std::time::Duration::from_millis(20));
+        }
+    }
+
+    /// Runs git with `arguments` in `folder`, as someone with no settings
+    /// of their own.
+    pub fn git(&self, folder: &Path, arguments: &[&str]) {
+        let output = std::process::Command::new("git")
+            .current_dir(folder)
+            .args([
+                "-c",
+                "user.name=Orion",
+                "-c",
+                "user.email=orion@example.com",
+            ])
+            .args([
+                "-c",
+                "init.defaultBranch=main",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(arguments)
+            .env(
+                "GIT_CONFIG_GLOBAL",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            )
+            .env("GIT_CONFIG_NOSYSTEM", "1")
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "git {arguments:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    /// What git says of `path`, as the tree shows it.
+    pub fn git_state(&mut self, path: &Path, is_dir: bool) -> Option<PathState> {
+        let path = path.to_path_buf();
+        self.sidebar(move |sidebar, _, _| sidebar.git_state(&path, is_dir))
+    }
+
+    /// The sidebar's list of changes: a line for each row.
+    pub fn git_rows(&mut self) -> Vec<String> {
+        self.sidebar(|sidebar, _, _| {
+            sidebar
+                .git_rows()
+                .iter()
+                .map(|row| match row {
+                    GitRow::Repo { name, branch } => format!("{name} on {branch}"),
+                    GitRow::Section {
+                        staged: true,
+                        count,
+                    } => format!("staged: {count}"),
+                    GitRow::Section {
+                        staged: false,
+                        count,
+                    } => format!("changes: {count}"),
+                    GitRow::File {
+                        name,
+                        folder,
+                        change,
+                        ..
+                    } if folder.is_empty() => format!("{} {name}", change.letter()),
+                    GitRow::File {
+                        name,
+                        folder,
+                        change,
+                        ..
+                    } => format!("{} {folder}/{name}", change.letter()),
+                })
+                .collect()
+        })
+    }
+
     pub fn open_menu(&mut self) -> Option<usize> {
         let window = self.window;
         self.cx.update(|cx| window.read(cx).unwrap().open_menu())
@@ -678,6 +799,19 @@ pub const CHAR: f32 = 7.83;
 
 /// Vertical centre of line `index` (0-based) in the file view, unscrolled:
 /// under the menu bar and the row of tabs.
+/// Whether there is a git to try the app with.
+pub fn has_git() -> bool {
+    std::process::Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+/// Where to click in the row at the top of the sidebar to show the
+/// folders, and to show what git says.
+pub const SHOW_EXPLORER: (f32, f32) = (40., 28. + 15.);
+pub const SHOW_GIT: (f32, f32) = (110., 28. + 15.);
+
 pub fn line_y(index: usize) -> f32 {
     28. + 30. + 20. * index as f32 + 10.
 }

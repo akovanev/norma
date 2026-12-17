@@ -19,7 +19,7 @@
 //!   and closes files without losing any.
 
 mod commands;
-mod display;
+pub(crate) mod display;
 mod find;
 mod input;
 mod panes;
@@ -28,8 +28,10 @@ mod saving;
 mod tabs;
 
 use std::{
+    cell::Cell,
     ops::Range,
     path::{Path, PathBuf},
+    rc::Rc,
 };
 
 use gpui::{
@@ -39,6 +41,7 @@ use gpui::{
     uniform_list,
 };
 
+use self::panes::PaneResize;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
 use self::{
     display::{
@@ -49,7 +52,10 @@ use self::{
     rows::{RIGHT_MARGIN, Rows, TextArea, piece, row_top},
     saving::Write,
 };
-use super::theme::theme;
+use super::{
+    resize::{Edge, follow},
+    theme::theme,
+};
 use crate::model::{
     buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, ReadOnly, Selection},
     file_ops::{self, Stamp},
@@ -179,6 +185,8 @@ struct Pane {
     tabs_scroll: ScrollHandle,
     /// Keyboard focus of the text.
     focus: FocusHandle,
+    /// Its share of the editor's width, against the other panes' shares.
+    weight: f32,
 }
 
 impl Pane {
@@ -229,6 +237,10 @@ pub struct Editor {
     goal: Option<Goal>,
     /// The user chose to quit without saving what could not be saved.
     quitting_unsaved: bool,
+    /// How wide the editor was when last drawn, all panes together.
+    width: Rc<Cell<Pixels>>,
+    /// The line between two panes is being dragged.
+    resizing: Option<PaneResize>,
 }
 
 /// The tab being shown in the pane at `pane`, and the file it shows. Takes
@@ -270,6 +282,8 @@ impl Editor {
             composing: None,
             goal: None,
             quitting_unsaved: false,
+            width: Rc::default(),
+            resizing: None,
         };
         let pane = editor.new_pane(cx);
         editor.panes.push(pane);
@@ -1018,7 +1032,11 @@ impl Editor {
         let active = index == self.active_pane;
         let area = div()
             .id(("pane", id.0))
-            .flex_1()
+            .relative()
+            // As wide as its share of the row.
+            .flex_grow(self.panes[index].weight)
+            .flex_shrink(1.)
+            .flex_basis(px(0.))
             .min_w_0()
             .h_full()
             .flex()
@@ -1110,10 +1128,45 @@ impl Render for Editor {
             // Nothing is marked in the text while the bar is hidden.
             self.forget_matches();
         }
-        let panes: Vec<Stateful<Div>> = (0..self.panes.len())
-            .map(|index| self.render_pane(index, window, cx))
+        let count = self.panes.len();
+        let panes: Vec<Stateful<Div>> = (0..count)
+            .map(|index| {
+                let pane = self.render_pane(index, window, cx);
+                // The lines between panes are dragged to resize them.
+                let pane = match index.checked_sub(1) {
+                    Some(left) => pane.child(self.render_pane_grip(left, Edge::Left, cx)),
+                    None => pane,
+                };
+                if index + 1 < count {
+                    pane.child(self.render_pane_grip(index, Edge::Right, cx))
+                } else {
+                    pane
+                }
+            })
             .collect();
-        div().flex_1().min_w_0().h_full().flex().children(panes)
+        let width = self.width.clone();
+        div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .children(panes)
+            .child(
+                canvas(
+                    move |bounds, _, _| width.set(bounds.size.width),
+                    |_, _, _, _| (),
+                )
+                .absolute()
+                .size_full(),
+            )
+            .children(self.resizing.is_some().then(|| {
+                follow(
+                    cx.entity(),
+                    Self::resize_panes_to,
+                    Self::stop_resizing_panes,
+                )
+            }))
     }
 }
 

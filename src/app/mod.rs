@@ -3,7 +3,10 @@
 pub mod actions;
 pub mod menus;
 
-use crate::ui::{editor::Editor, workspace::Workspace};
+use crate::{
+    model::settings::ThemeChoice,
+    ui::{editor::Editor, sidebar::SidebarView, workspace::Workspace},
+};
 use actions::*;
 use gpui::{App, Context, Window};
 
@@ -13,7 +16,7 @@ use gpui::{App, Context, Window};
 /// and shortcuts work no matter what has keyboard focus.
 pub fn init(cx: &mut App) {
     cx.bind_keys(menus::key_bindings());
-    cx.set_menus(menus::menus(false, false));
+    cx.set_menus(menus::menus(menus::MenuState::default()));
 
     cx.on_action(|_: &Quit, cx| {
         in_workspace(cx, |workspace, window, cx| {
@@ -81,15 +84,56 @@ pub fn init(cx: &mut App) {
     // How the editor is laid out. The two that are on or off show it with
     // a tick in the menu, which is made again when they change.
     cx.on_action(|_: &ToggleWordWrap, cx| {
-        in_editor(cx, |editor, _, cx| {
-            editor.toggle_word_wrap(cx);
-            cx.set_menus(menus::menus(editor.wraps_words(), editor.wraps_tabs()));
+        in_workspace(cx, |workspace, _, cx| {
+            let editor = workspace.editor().clone();
+            editor.update(cx, |editor, cx| editor.toggle_word_wrap(cx));
+            workspace.update_menus(cx);
         })
     });
     cx.on_action(|_: &ToggleWrapTabs, cx| {
-        in_editor(cx, |editor, _, cx| {
-            editor.toggle_wrap_tabs(cx);
-            cx.set_menus(menus::menus(editor.wraps_words(), editor.wraps_tabs()));
+        in_workspace(cx, |workspace, _, cx| {
+            let editor = workspace.editor().clone();
+            editor.update(cx, |editor, cx| editor.toggle_wrap_tabs(cx));
+            workspace.update_menus(cx);
+        })
+    });
+
+    // What the sidebar shows, and the panel under the text.
+    cx.on_action(|_: &ShowExplorer, cx| {
+        in_workspace(cx, |workspace, _, cx| {
+            workspace.show_in_sidebar(SidebarView::Explorer, cx)
+        })
+    });
+    cx.on_action(|_: &ShowGit, cx| {
+        in_workspace(cx, |workspace, _, cx| {
+            workspace.show_in_sidebar(SidebarView::Git, cx)
+        })
+    });
+    cx.on_action(|_: &NewTerminal, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.new_terminal(window, cx)
+        })
+    });
+    cx.on_action(|_: &ToggleTerminal, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.toggle_terminal(window, cx)
+        })
+    });
+
+    // The colours, chosen in the Settings menu.
+    cx.on_action(|_: &UseSystemTheme, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.set_theme(ThemeChoice::System, window, cx)
+        })
+    });
+    cx.on_action(|_: &UseDarkTheme, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.set_theme(ThemeChoice::Dark, window, cx)
+        })
+    });
+    cx.on_action(|_: &UseLightTheme, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.set_theme(ThemeChoice::Light, window, cx)
         })
     });
     cx.on_action(|_: &SplitEditor, cx| {

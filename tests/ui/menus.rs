@@ -9,7 +9,7 @@ pub fn open_folder() {
     ui.screenshot("empty");
 
     // "Open Folder" is reachable from the button, the shortcut and the menu.
-    ui.click(130., 91.);
+    ui.click(130., 121.);
     assert_eq!(ui.pickers_shown(), [Picker::OpenFolder], "button");
 
     ui.key(shortcut('o'));

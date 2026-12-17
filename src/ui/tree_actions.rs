@@ -9,7 +9,7 @@ use std::{
 
 use gpui::{
     AnyElement, ClickEvent, ClipboardItem, Context, Div, KeyDownEvent, MouseDownEvent, Pixels,
-    Point, PromptLevel, Window, anchored, deferred, div, prelude::*, px, rgb,
+    Point, PromptLevel, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use super::{
@@ -443,7 +443,7 @@ impl Sidebar {
                 .id(("context-item", index))
                 .px_3()
                 .py_1()
-                .hover(|style| style.bg(theme.accent).text_color(gpui::white()))
+                .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.context_menu = None;
                     cx.notify();
@@ -535,7 +535,7 @@ impl Sidebar {
             .children(input.error.as_ref().map(|error| {
                 div()
                     .text_size(px(11.))
-                    .text_color(rgb(0xf48771))
+                    .text_color(theme.error)
                     .child(error.clone())
             }))
             .children(input.error.is_none().then(|| {

@@ -1,0 +1,1511 @@
+//! What git says about the open folders: which files are changed, staged,
+//! new or ignored, and on which branch. Also staging and unstaging.
+//!
+//! All of it asks the `git` program, so everything here is blocking; call
+//! it from a background thread. Without git installed there is simply no
+//! status.
+//!
+//! Two spellings of one place. Git names the top of the work tree with
+//! symbolic links followed (`/private/var/…` for `/var/…` on macOS), while
+//! the editor names files by the folder as it was opened. So everything is
+//! kept by its path inside the work tree, and a path coming in may start
+//! with either spelling. Paths going out ([`Entry::path`]) are spelled as
+//! the opened folder is whenever that can be told, so they compare equal to
+//! the editor's own; [`RepoStatus::root`] stays as git reports it.
+
+use std::{
+    borrow::Cow,
+    collections::HashMap,
+    io,
+    path::{Path, PathBuf},
+    process::{Command, Output, Stdio},
+};
+
+/// How a file differs from what git has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Change {
+    /// The contents changed, or what kind of file it is.
+    Modified,
+    /// New, and git has been told of it. A copy counts as new.
+    Added,
+    Deleted,
+    /// Moved or renamed; [`Entry::renamed_from`] says from where.
+    Renamed,
+    /// New, and git has not been told of it.
+    Untracked,
+    /// A merge left it for the user to settle.
+    Conflicted,
+}
+
+impl Change {
+    /// The letter shown next to the file, as VS Code has them.
+    pub fn letter(self) -> char {
+        match self {
+            Change::Modified => 'M',
+            Change::Added => 'A',
+            Change::Deleted => 'D',
+            Change::Renamed => 'R',
+            Change::Untracked => 'U',
+            Change::Conflicted => 'C',
+        }
+    }
+
+    /// What a folder shows for this change to something inside it: a folder
+    /// with a deleted or renamed file in it is a modified folder.
+    fn in_folder(self) -> Change {
+        match self {
+            Change::Deleted | Change::Renamed => Change::Modified,
+            other => other,
+        }
+    }
+
+    /// Which of two changes a folder shows: the one with more weight.
+    fn weight(self) -> u8 {
+        match self {
+            Change::Conflicted => 3,
+            Change::Modified | Change::Deleted | Change::Renamed => 2,
+            Change::Added => 1,
+            Change::Untracked => 0,
+        }
+    }
+}
+
+/// One changed file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Entry {
+    /// Where it is, in full. For an untracked folder with a repository of
+    /// its own inside, the folder.
+    pub path: PathBuf,
+    /// How what is staged differs from the last commit.
+    pub staged: Option<Change>,
+    /// How the file on disk differs from what is staged. Untracked and
+    /// conflicted files are here, never in `staged`.
+    pub unstaged: Option<Change>,
+    /// Where a renamed file was before.
+    pub renamed_from: Option<PathBuf>,
+}
+
+impl Entry {
+    /// The one change to show where there is room for one: a conflict
+    /// before all, then what is not staged, then what is.
+    pub fn change(&self) -> Change {
+        shown(self.staged, self.unstaged).unwrap_or(Change::Modified)
+    }
+}
+
+/// What the tree shows for one row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PathState {
+    /// Git is told to leave it alone (`.gitignore`).
+    Ignored,
+    Changed(Change),
+}
+
+/// What git says about one work tree, as it was when asked.
+#[derive(Debug, Clone)]
+pub struct RepoStatus {
+    /// The top folder of the work tree, as git reports it: with symbolic
+    /// links followed. Pass it to [`stage`] and [`unstage`].
+    pub root: PathBuf,
+    /// The branch being worked on. `None` when no branch is checked out
+    /// (a detached head); `head` then says which commit.
+    pub branch: Option<String>,
+    /// The start of the name of the commit being worked on. `None` before
+    /// the first commit.
+    pub head: Option<String>,
+    /// Every changed file, in order of path.
+    pub entries: Vec<Entry>,
+    /// The folders a path may start with, each with where it is inside the
+    /// work tree; the spelling to give out first.
+    bases: Vec<(PathBuf, PathBuf)>,
+    /// The change shown for each changed file, by its path inside the work
+    /// tree.
+    files: HashMap<PathBuf, Change>,
+    /// The change shown for each folder with something changed inside it.
+    /// The top folder is the empty path.
+    folders: HashMap<PathBuf, Change>,
+    /// What git reported as a whole: ignored files and folders, and
+    /// untracked folders it did not look into. All inside them is the same.
+    whole: HashMap<PathBuf, PathState>,
+}
+
+impl RepoStatus {
+    /// The status of the work tree at `root`, of which the folder `opened`
+    /// is `prefix` deep inside, from what git printed.
+    fn new(root: PathBuf, opened: &Path, prefix: &Path, parsed: Parsed) -> Self {
+        let mut status = Self {
+            bases: bases(&root, opened, prefix),
+            root,
+            branch: parsed.branch,
+            head: parsed.head,
+            entries: Vec::new(),
+            files: HashMap::new(),
+            folders: HashMap::new(),
+            whole: HashMap::new(),
+        };
+        for path in parsed.ignored {
+            status.whole.insert(path, PathState::Ignored);
+        }
+        let mut records = parsed.records;
+        records.sort_by(|a, b| a.path.cmp(&b.path));
+        for record in records {
+            status.add(record);
+        }
+        status
+    }
+
+    /// Takes in one changed file.
+    fn add(&mut self, record: Record) {
+        let Some(change) = shown(record.staged, record.unstaged) else {
+            return;
+        };
+        for folder in record.path.ancestors().skip(1) {
+            let inside = change.in_folder();
+            match self.folders.get_mut(folder) {
+                Some(known) if known.weight() >= inside.weight() => {}
+                Some(known) => *known = inside,
+                None => {
+                    self.folders.insert(folder.to_path_buf(), inside);
+                }
+            }
+        }
+        self.entries.push(Entry {
+            path: self.absolute(&record.path),
+            staged: record.staged,
+            unstaged: record.unstaged,
+            renamed_from: record.renamed_from.map(|from| self.absolute(&from)),
+        });
+        if record.folder {
+            self.whole.insert(record.path, PathState::Changed(change));
+        } else {
+            self.files.insert(record.path, change);
+        }
+    }
+
+    /// What the tree shows for `path`, if anything.
+    ///
+    /// A file shows its own change: a conflict before all, then what is
+    /// not staged, then what is. A folder shows the weightiest change of
+    /// anything inside it (conflicted, then modified, which stands for
+    /// deleted and renamed too, then added, then untracked). Everything in
+    /// an ignored folder is ignored, the folder included.
+    ///
+    /// Takes a few lookups by the depth of the path, however many files
+    /// are changed.
+    pub fn state_of(&self, path: &Path, is_dir: bool) -> Option<PathState> {
+        let path = self.relative(path)?;
+        if !self.whole.is_empty() {
+            let reported = path.ancestors().find_map(|at| self.whole.get(at));
+            if reported.is_some() {
+                return reported.copied();
+            }
+        }
+        let path = path.as_ref();
+        let change = if is_dir {
+            // A folder git lists as if it were a file is a submodule.
+            self.folders.get(path).or_else(|| self.files.get(path))
+        } else {
+            self.files.get(path)
+        };
+        change.copied().map(PathState::Changed)
+    }
+
+    /// The files with something staged.
+    pub fn staged(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|entry| entry.staged.is_some())
+    }
+
+    /// The files with something not staged, untracked and conflicted ones
+    /// included.
+    pub fn unstaged(&self) -> impl Iterator<Item = &Entry> {
+        self.entries.iter().filter(|entry| entry.unstaged.is_some())
+    }
+
+    /// Whether `path` is inside this work tree (or is its top folder).
+    pub fn contains(&self, path: &Path) -> bool {
+        self.relative(path).is_some()
+    }
+
+    /// Where `path` is inside the work tree, for a path in either spelling
+    /// of it; the empty path for the top folder. `None` for a path outside.
+    pub fn relative<'a>(&self, path: &'a Path) -> Option<Cow<'a, Path>> {
+        self.bases.iter().find_map(|(base, at)| {
+            let rest = path.strip_prefix(base).ok()?;
+            Some(if at.as_os_str().is_empty() {
+                Cow::Borrowed(rest)
+            } else if rest.as_os_str().is_empty() {
+                Cow::Owned(at.clone())
+            } else {
+                Cow::Owned(at.join(rest))
+            })
+        })
+    }
+
+    /// The full path of what is at `relative` inside the work tree, spelled
+    /// as the opened folder is where that can be told.
+    fn absolute(&self, relative: &Path) -> PathBuf {
+        for (base, at) in &self.bases {
+            match relative.strip_prefix(at) {
+                Ok(rest) if rest.as_os_str().is_empty() => return base.clone(),
+                Ok(rest) => return base.join(rest),
+                Err(_) => {}
+            }
+        }
+        self.root.join(relative)
+    }
+}
+
+/// The one change to show for a file.
+fn shown(staged: Option<Change>, unstaged: Option<Change>) -> Option<Change> {
+    if staged == Some(Change::Conflicted) {
+        return staged;
+    }
+    unstaged.or(staged)
+}
+
+/// The folders a path in the work tree may start with, each with where it
+/// is inside the work tree. First the top folder spelled as `opened` is:
+/// `opened` without the `prefix` at its end. That can't be told when
+/// `opened` is a link to a folder deeper in the work tree; `opened` itself
+/// still can be recognised then, and comes next. Last the top folder as git
+/// spells it.
+fn bases(root: &Path, opened: &Path, prefix: &Path) -> Vec<(PathBuf, PathBuf)> {
+    let mut bases = Vec::new();
+    if opened.ends_with(prefix) {
+        let mut top = opened.to_path_buf();
+        for _ in prefix.components() {
+            top.pop();
+        }
+        bases.push((top, PathBuf::new()));
+    }
+    for base in [
+        (opened.to_path_buf(), prefix.to_path_buf()),
+        (root.to_path_buf(), PathBuf::new()),
+    ] {
+        if !bases.contains(&base) {
+            bases.push(base);
+        }
+    }
+    bases
+}
+
+/// What git says about the work tree that `folder` is in: the whole of it,
+/// also when `folder` is only a part. `None` when `folder` is not in a work
+/// tree, or git is not installed. Blocking.
+pub fn status(folder: &Path) -> io::Result<Option<RepoStatus>> {
+    let Some((root, prefix)) = work_tree(folder)? else {
+        return Ok(None);
+    };
+    // Untracked files are listed one by one (`all`), as the list of changes
+    // shows them. Ignored ones only as far as a rule names them
+    // (`matching`): an ignored folder is one line, not its every file.
+    let listed = run(git(&root).args([
+        "--no-optional-locks",
+        "status",
+        "--porcelain=v2",
+        "-z",
+        "--branch",
+        "--ignored=matching",
+        "--untracked-files=all",
+    ]))?;
+    let Some(listed) = listed else {
+        return Ok(None);
+    };
+    if !listed.status.success() {
+        return Err(failure(&listed));
+    }
+    let parsed = parse(&listed.stdout);
+    Ok(Some(RepoStatus::new(root, folder, &prefix, parsed)))
+}
+
+/// The top folder of the work tree `folder` is in, as git spells it, and
+/// where `folder` is inside it. `None` when it is in none, or without git.
+fn work_tree(folder: &Path) -> io::Result<Option<(PathBuf, PathBuf)>> {
+    let found = run(git(folder).args(["rev-parse", "--show-toplevel", "--show-prefix"]))?;
+    let Some(found) = found else {
+        return Ok(None);
+    };
+    if !found.status.success() {
+        // No repository here; or one without a work tree, or the inside of
+        // a `.git` folder. `LC_ALL=C` keeps the words in English.
+        let said = String::from_utf8_lossy(&found.stderr);
+        let no_work_tree = ["not a git repository", "must be run in a work tree"]
+            .iter()
+            .any(|words| said.contains(words));
+        return if no_work_tree || !folder.is_dir() {
+            Ok(None)
+        } else {
+            Err(failure(&found))
+        };
+    }
+    // Two lines: the top folder, then the way down from it to `folder`,
+    // which is empty at the top.
+    let mut lines = found.stdout.split(|byte| *byte == b'\n');
+    let root = lines.next().unwrap_or_default();
+    let prefix = lines.next().unwrap_or_default();
+    if root.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some((path_of(root), path_of(prefix))))
+}
+
+/// Stages `paths`, in the work tree at `root`: what they are now is what
+/// the next commit takes. Blocking.
+pub fn stage(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    with_paths(root, &["add", "--"], paths)
+}
+
+/// Takes `paths` out of what is staged, in the work tree at `root`. The
+/// files themselves are left as they are. For a staged rename give both
+/// [`Entry::path`] and [`Entry::renamed_from`], or the removal of the old
+/// name stays staged. Blocking.
+pub fn unstage(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    if paths.is_empty() {
+        return Ok(());
+    }
+    if has_commits(root)? {
+        with_paths(root, &["restore", "--staged", "--"], paths)
+    } else {
+        // Before the first commit there is nothing to restore from; the
+        // paths are taken out of the index instead. `--cached` keeps the
+        // files; `-f` is for one changed again after it was staged.
+        let forget = ["rm", "--cached", "-r", "-f", "-q", "--ignore-unmatch", "--"];
+        with_paths(root, &forget, paths)
+    }
+}
+
+/// Whether the work tree at `root` has a commit yet.
+fn has_commits(root: &Path) -> io::Result<bool> {
+    let asked = run(git(root).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
+    asked
+        .map(|output| output.status.success())
+        .ok_or_else(no_git)
+}
+
+/// Runs the git command `args` on `paths`, a part of them at a time so that
+/// no command line gets too long for the system.
+fn with_paths(root: &Path, args: &[&str], paths: &[PathBuf]) -> io::Result<()> {
+    /// Windows takes about 32,000 characters in all.
+    const MOST: usize = 16_000;
+    let mut rest = paths;
+    while !rest.is_empty() {
+        let mut length = 0;
+        let mut count = 0;
+        for path in rest {
+            length += path.as_os_str().len() + 3;
+            if count > 0 && length > MOST {
+                break;
+            }
+            count += 1;
+        }
+        let (now, later) = rest.split_at(count);
+        rest = later;
+        // A path is a name, not a pattern: `a[1].txt` means itself.
+        let done = run(git(root).arg("--literal-pathspecs").args(args).args(now))?;
+        let done = done.ok_or_else(no_git)?;
+        if !done.status.success() {
+            return Err(failure(&done));
+        }
+    }
+    Ok(())
+}
+
+/// A git command to run in `folder`.
+fn git(folder: &Path) -> Command {
+    let mut command = Command::new("git");
+    command
+        .arg("-C")
+        .arg(folder)
+        .stdin(Stdio::null())
+        // Only looking: don't take the lock that a commit or a rebase in a
+        // terminal may be waiting for.
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        // Messages in English, since some are read here.
+        .env("LC_ALL", "C");
+    // Set when the editor is started by git itself (from a hook, say); they
+    // would point every command at that repository.
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE"] {
+        command.env_remove(name);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        /// `CREATE_NO_WINDOW`: no console window flashes up.
+        const NO_WINDOW: u32 = 0x0800_0000;
+        command.creation_flags(NO_WINDOW);
+    }
+    // Tests must not depend on how git is set up on the machine.
+    #[cfg(test)]
+    command
+        .env(
+            "GIT_CONFIG_GLOBAL",
+            if cfg!(windows) { "NUL" } else { "/dev/null" },
+        )
+        .env("GIT_CONFIG_NOSYSTEM", "1");
+    command
+}
+
+/// Runs `command` to its end. `None` when git is not installed.
+fn run(command: &mut Command) -> io::Result<Option<Output>> {
+    match command.output() {
+        Ok(output) => Ok(Some(output)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(error),
+    }
+}
+
+/// The error for a git command that failed: what git said.
+fn failure(output: &Output) -> io::Error {
+    let said = String::from_utf8_lossy(&output.stderr);
+    let said = said.trim();
+    if said.is_empty() {
+        io::Error::other(format!("git failed ({})", output.status))
+    } else {
+        io::Error::other(said.to_string())
+    }
+}
+
+/// The error for a command that can't do without git.
+fn no_git() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "git is not installed")
+}
+
+/// The path git printed as `bytes`. Git separates folders with `/` on
+/// every system.
+fn path_of(bytes: &[u8]) -> PathBuf {
+    #[cfg(unix)]
+    {
+        // Any bytes can be a name here, not only text.
+        use std::os::unix::ffi::OsStrExt;
+        PathBuf::from(std::ffi::OsStr::from_bytes(bytes))
+    }
+    #[cfg(not(unix))]
+    {
+        // Taken apart and put together again, to have the system's own
+        // separators.
+        Path::new(String::from_utf8_lossy(bytes).as_ref())
+            .components()
+            .collect()
+    }
+}
+
+/// What git printed about a work tree, with paths as git gives them: from
+/// the top of the work tree.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Parsed {
+    branch: Option<String>,
+    head: Option<String>,
+    records: Vec<Record>,
+    /// Ignored files and folders.
+    ignored: Vec<PathBuf>,
+}
+
+/// One changed file, as git printed it.
+#[derive(Debug, PartialEq, Eq)]
+struct Record {
+    path: PathBuf,
+    staged: Option<Change>,
+    unstaged: Option<Change>,
+    renamed_from: Option<PathBuf>,
+    /// An untracked folder that git did not look into, because it holds a
+    /// repository of its own.
+    folder: bool,
+}
+
+/// How many letters of a commit's name are kept.
+const SHORT_NAME: usize = 7;
+
+/// Reads the output of `git status --porcelain=v2 -z --branch`. Records
+/// end with a NUL byte, and paths are written as they are. A record that
+/// makes no sense is left out.
+fn parse(output: &[u8]) -> Parsed {
+    let mut parsed = Parsed::default();
+    let mut records = output.split(|byte| *byte == 0);
+    while let Some(record) = records.next() {
+        let Some((kind, rest)) = record.split_first() else {
+            continue;
+        };
+        let rest = rest.strip_prefix(b" ").unwrap_or(rest);
+        match kind {
+            b'#' => header(rest, &mut parsed),
+            // `XY sub mH mI mW hH hI path`
+            b'1' => parsed.records.extend(changed(rest, 8, None)),
+            // `XY sub mH mI mW hH hI Xscore path`, and the path it had
+            // before as a record of its own.
+            b'2' => {
+                let from = records.next().map(path_of);
+                parsed.records.extend(changed(rest, 9, from));
+            }
+            // `XY sub m1 m2 m3 mW h1 h2 h3 path`
+            b'u' => parsed
+                .records
+                .extend(changed(rest, 10, None).map(|record| Record {
+                    staged: None,
+                    unstaged: Some(Change::Conflicted),
+                    ..record
+                })),
+            b'?' if !rest.is_empty() => parsed.records.push(Record {
+                path: path_of(rest.strip_suffix(b"/").unwrap_or(rest)),
+                staged: None,
+                unstaged: Some(Change::Untracked),
+                renamed_from: None,
+                folder: rest.ends_with(b"/"),
+            }),
+            b'!' if !rest.is_empty() => parsed
+                .ignored
+                .push(path_of(rest.strip_suffix(b"/").unwrap_or(rest))),
+            _ => {}
+        }
+    }
+    parsed
+}
+
+/// Reads a `# branch.…` line, without its `# `.
+fn header(line: &[u8], parsed: &mut Parsed) {
+    if let Some(name) = line.strip_prefix(b"branch.oid ") {
+        let short = &name[..name.len().min(SHORT_NAME)];
+        parsed.head = (name != b"(initial)").then(|| String::from_utf8_lossy(short).into_owned());
+    } else if let Some(branch) = line.strip_prefix(b"branch.head ") {
+        parsed.branch =
+            (branch != b"(detached)").then(|| String::from_utf8_lossy(branch).into_owned());
+    }
+}
+
+/// Reads the record of a changed file, which has `fields` fields separated
+/// by a space, the path last. A path may have spaces of its own.
+fn changed(record: &[u8], fields: usize, renamed_from: Option<PathBuf>) -> Option<Record> {
+    let mut parts = record.splitn(fields, |byte| *byte == b' ');
+    let letters = parts.next()?;
+    let path = parts.last()?;
+    let &[staged, unstaged] = letters else {
+        return None;
+    };
+    if path.is_empty() || record.iter().filter(|byte| **byte == b' ').count() + 1 < fields {
+        return None;
+    }
+    Some(Record {
+        path: path_of(path),
+        staged: change_of(staged),
+        unstaged: change_of(unstaged),
+        renamed_from,
+        folder: false,
+    })
+}
+
+/// The change one letter of git's stands for; `.` is no change.
+fn change_of(letter: u8) -> Option<Change> {
+    match letter {
+        // `T`: the kind of file changed (a file became a link, say).
+        b'M' | b'T' => Some(Change::Modified),
+        b'A' | b'C' => Some(Change::Added),
+        b'D' => Some(Change::Deleted),
+        b'R' => Some(Change::Renamed),
+        b'U' => Some(Change::Conflicted),
+        _ => None,
+    }
+}
+
+/// Whether a change to `path`, as heard from the disk, can change the
+/// status without any file of the work tree changing: git's own notes of
+/// what is staged (`.git/index`), of what is checked out (`.git/HEAD`), of
+/// where the branches are (`.git/refs/…`, `.git/packed-refs`) and of what
+/// to ignore (`.git/info/exclude`), or the `.git` folder itself coming or
+/// going. Not the rest of what git keeps there, which changes all the time.
+pub fn is_status_file(path: &Path) -> bool {
+    let mut names = path.components().map(|part| part.as_os_str());
+    if !names.any(|name| name == ".git") {
+        return false;
+    }
+    let inside: Vec<&str> = names.map(|name| name.to_str().unwrap_or("")).collect();
+    // The index and head of a linked work tree are kept one level down.
+    let inside = match inside.as_slice() {
+        ["worktrees", _, rest @ ..] => rest,
+        all => all,
+    };
+    // A lock file is git in the middle of writing the file it locks.
+    if inside.last().is_some_and(|name| name.ends_with(".lock")) {
+        return false;
+    }
+    matches!(
+        inside,
+        [] | ["index" | "HEAD" | "packed-refs"] | ["info", "exclude"] | ["refs", ..]
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn path(text: &str) -> PathBuf {
+        PathBuf::from(text)
+    }
+
+    /// The status of a work tree at `/repo`, opened there, from what git
+    /// would have printed.
+    fn status_from(output: &[u8]) -> RepoStatus {
+        RepoStatus::new(
+            path("/repo"),
+            Path::new("/repo"),
+            Path::new(""),
+            parse(output),
+        )
+    }
+
+    fn changed(state: Option<PathState>) -> Option<Change> {
+        match state {
+            Some(PathState::Changed(change)) => Some(change),
+            _ => None,
+        }
+    }
+
+    const ZEROS: &str = "0000000000000000000000000000000000000000";
+    const ONES: &str = "1111111111111111111111111111111111111111";
+
+    /// A record for an ordinary changed file.
+    fn ordinary(letters: &str, path: &str) -> String {
+        format!("1 {letters} N... 100644 100644 100644 {ZEROS} {ONES} {path}\0")
+    }
+
+    #[test]
+    fn letters_are_as_in_vs_code() {
+        let letters: String = [
+            Change::Modified,
+            Change::Added,
+            Change::Deleted,
+            Change::Renamed,
+            Change::Untracked,
+            Change::Conflicted,
+        ]
+        .map(Change::letter)
+        .iter()
+        .collect();
+        assert_eq!(letters, "MADRUC");
+    }
+
+    #[test]
+    fn parses_every_kind_of_record() {
+        let output = [
+            "# branch.oid 0123456789abcdef0123456789abcdef01234567\0".to_string(),
+            "# branch.head feature/x\0".to_string(),
+            "# branch.upstream origin/feature/x\0".to_string(),
+            "# branch.ab +1 -2\0".to_string(),
+            ordinary(".M", "src/main.rs"),
+            ordinary("MM", "with space and more.txt"),
+            ordinary("A.", "new.txt"),
+            ordinary(".D", "gone.txt"),
+            ordinary("T.", "link"),
+            format!(
+                "2 R. N... 100644 100644 100644 {ZEROS} {ONES} R100 to dir/b c.txt\0from/a b.txt\0"
+            ),
+            format!("2 C. N... 100644 100644 100644 {ZEROS} {ONES} C75 copy.txt\0new.txt\0"),
+            format!(
+                "u UU N... 100644 100644 100644 100644 {ZEROS} {ONES} {ONES} both changed.txt\0"
+            ),
+            format!("u AA N... 000000 100644 100644 100644 {ZEROS} {ONES} {ONES} both added.txt\0"),
+            "? untracked file.txt\0".to_string(),
+            "? nested/\0".to_string(),
+            "! target/\0".to_string(),
+            "! debug.log\0".to_string(),
+        ]
+        .concat();
+        let parsed = parse(output.as_bytes());
+
+        assert_eq!(parsed.branch.as_deref(), Some("feature/x"));
+        assert_eq!(parsed.head.as_deref(), Some("0123456"));
+        assert_eq!(parsed.ignored, [path("target"), path("debug.log")]);
+
+        let record = |path: &str, staged, unstaged| Record {
+            path: PathBuf::from(path),
+            staged,
+            unstaged,
+            renamed_from: None,
+            folder: false,
+        };
+        use Change::*;
+        let expected = [
+            record("src/main.rs", None, Some(Modified)),
+            record("with space and more.txt", Some(Modified), Some(Modified)),
+            record("new.txt", Some(Added), None),
+            record("gone.txt", None, Some(Deleted)),
+            record("link", Some(Modified), None),
+            Record {
+                renamed_from: Some(path("from/a b.txt")),
+                ..record("to dir/b c.txt", Some(Renamed), None)
+            },
+            Record {
+                renamed_from: Some(path("new.txt")),
+                ..record("copy.txt", Some(Added), None)
+            },
+            record("both changed.txt", None, Some(Conflicted)),
+            record("both added.txt", None, Some(Conflicted)),
+            record("untracked file.txt", None, Some(Untracked)),
+            Record {
+                folder: true,
+                ..record("nested", None, Some(Untracked))
+            },
+        ];
+        assert_eq!(parsed.records, expected);
+    }
+
+    #[test]
+    fn parses_a_head_without_a_branch_or_without_a_commit() {
+        let detached = parse(b"# branch.oid abcdef0123456789\0# branch.head (detached)\0");
+        assert_eq!(detached.branch, None);
+        assert_eq!(detached.head.as_deref(), Some("abcdef0"));
+
+        let unborn = parse(b"# branch.oid (initial)\0# branch.head main\0");
+        assert_eq!(unborn.branch.as_deref(), Some("main"));
+        assert_eq!(unborn.head, None);
+
+        assert_eq!(parse(b""), Parsed::default());
+    }
+
+    #[test]
+    fn records_that_make_no_sense_are_left_out() {
+        let output = [
+            "1 .M N... 100644 too few fields\0",
+            "1 .MM N... 100644 100644 100644 a b three letters\0",
+            "1\0",
+            "?\0",
+            "? \0",
+            "x what is this\0",
+            "\0",
+            "2 R. N... 100644 100644 100644 a b R100 cut short",
+        ]
+        .concat();
+        let parsed = parse(output.as_bytes());
+        // The last one is whole but for the path it had before.
+        assert_eq!(parsed.records.len(), 1);
+        assert_eq!(parsed.records[0].path, path("cut short"));
+        assert_eq!(parsed.records[0].renamed_from, None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_text_is_kept_as_it_is() {
+        use std::os::unix::ffi::OsStrExt;
+        let parsed = parse(b"? caf\xe9/\xff.txt\0");
+        let name = parsed.records[0].path.as_os_str().as_bytes();
+        assert_eq!(name, b"caf\xe9/\xff.txt");
+
+        let status = RepoStatus::new(path("/repo"), Path::new("/repo"), Path::new(""), parsed);
+        let folder = Path::new("/repo").join(std::ffi::OsStr::from_bytes(b"caf\xe9"));
+        assert_eq!(
+            status.state_of(&folder, true),
+            Some(PathState::Changed(Change::Untracked))
+        );
+    }
+
+    #[test]
+    fn a_file_shows_its_own_change_and_a_folder_the_weightiest_inside() {
+        let output = [
+            ordinary(".M", "a/deep/modified.txt"),
+            ordinary("A.", "a/added.txt"),
+            ordinary("AM", "b/added then modified.txt"),
+            ordinary("M.", "b/staged.txt"),
+            ordinary("A.", "c/added.txt"),
+            "? c/new.txt\0".to_string(),
+            "? d/x/new.txt\0".to_string(),
+            ordinary("D.", "e/gone.txt"),
+            format!("u UU N... 100644 100644 100644 100644 {ZEROS} {ONES} {ONES} f/g/fight.txt\0"),
+            ordinary(".M", "f/modified.txt"),
+            format!(
+                "2 R. N... 100644 100644 100644 {ZEROS} {ONES} R100 h/new name.txt\0old/name.txt\0"
+            ),
+        ]
+        .concat();
+        let status = status_from(output.as_bytes());
+        let file = |path: &str| changed(status.state_of(Path::new(path), false));
+        let folder = |path: &str| changed(status.state_of(Path::new(path), true));
+        use Change::*;
+
+        assert_eq!(file("/repo/a/deep/modified.txt"), Some(Modified));
+        assert_eq!(file("/repo/a/added.txt"), Some(Added));
+        // What is not staged shows before what is.
+        assert_eq!(file("/repo/b/added then modified.txt"), Some(Modified));
+        assert_eq!(file("/repo/b/staged.txt"), Some(Modified));
+        assert_eq!(file("/repo/c/new.txt"), Some(Untracked));
+        assert_eq!(file("/repo/e/gone.txt"), Some(Deleted));
+        assert_eq!(file("/repo/f/g/fight.txt"), Some(Conflicted));
+        assert_eq!(file("/repo/h/new name.txt"), Some(Renamed));
+        assert_eq!(file("/repo/a/untouched.txt"), None);
+        assert_eq!(file("/repo/old/name.txt"), None);
+
+        assert_eq!(folder("/repo/a/deep"), Some(Modified));
+        assert_eq!(folder("/repo/a"), Some(Modified));
+        assert_eq!(folder("/repo/b"), Some(Modified));
+        assert_eq!(folder("/repo/c"), Some(Added));
+        assert_eq!(folder("/repo/d"), Some(Untracked));
+        assert_eq!(folder("/repo/d/x"), Some(Untracked));
+        // A folder is never deleted or renamed, only modified.
+        assert_eq!(folder("/repo/e"), Some(Modified));
+        assert_eq!(folder("/repo/f/g"), Some(Conflicted));
+        assert_eq!(folder("/repo/f"), Some(Conflicted));
+        assert_eq!(folder("/repo/h"), Some(Modified));
+        assert_eq!(folder("/repo"), Some(Conflicted));
+        assert_eq!(folder("/repo/untouched"), None);
+        assert_eq!(folder("/repo/old"), None);
+        // A folder is not a file. A folder listed as a file is a submodule.
+        assert_eq!(file("/repo/a"), None);
+        assert_eq!(folder("/repo/a/added.txt"), Some(Added));
+        // Elsewhere.
+        assert_eq!(status.state_of(Path::new("/other/a"), true), None);
+        assert_eq!(status.state_of(Path::new("/repository/a"), true), None);
+
+        let paths: Vec<&Path> = status.entries.iter().map(|e| e.path.as_path()).collect();
+        let mut sorted = paths.clone();
+        sorted.sort();
+        assert_eq!(paths, sorted);
+        assert_eq!(status.staged().count(), 6);
+        assert_eq!(status.unstaged().count(), 6);
+        let renamed = status.entries.last().unwrap();
+        assert_eq!(renamed.renamed_from, Some(path("/repo/old/name.txt")));
+        assert_eq!(renamed.change(), Renamed);
+    }
+
+    #[test]
+    fn all_inside_an_ignored_or_unread_folder_is_as_the_folder() {
+        let output = [
+            "? nested/\0".to_string(),
+            ordinary(".M", "src/main.rs"),
+            "! target/\0".to_string(),
+            "! src/debug.log\0".to_string(),
+            "! docs/out/\0".to_string(),
+        ]
+        .concat();
+        let status = status_from(output.as_bytes());
+        let state = |path: &str, is_dir| status.state_of(Path::new(path), is_dir);
+        let ignored = Some(PathState::Ignored);
+        let untracked = Some(PathState::Changed(Change::Untracked));
+
+        assert_eq!(state("/repo/target", true), ignored);
+        assert_eq!(state("/repo/target/debug", true), ignored);
+        assert_eq!(state("/repo/target/debug/deep/orion", false), ignored);
+        assert_eq!(state("/repo/src/debug.log", false), ignored);
+        assert_eq!(state("/repo/docs/out/index.html", false), ignored);
+        // An ignored file is not a change to its folder.
+        assert_eq!(state("/repo/docs", true), None);
+        assert_eq!(
+            state("/repo/src", true).and_then(|s| changed(Some(s))),
+            Some(Change::Modified)
+        );
+        assert_eq!(state("/repo/targets", true), None);
+
+        assert_eq!(state("/repo/nested", true), untracked);
+        assert_eq!(state("/repo/nested/src", true), untracked);
+        assert_eq!(state("/repo/nested/src/lib.rs", false), untracked);
+        // The folder is in the list of changes, as one line.
+        let entry = status.unstaged().next().unwrap();
+        assert_eq!(entry.path, path("/repo/nested"));
+        assert_eq!(entry.unstaged, Some(Change::Untracked));
+    }
+
+    #[test]
+    fn a_path_may_be_spelled_as_git_or_as_the_opened_folder() {
+        // `/link` is another name of `/real`, and `sub` of the work tree is
+        // what was opened.
+        let output = [ordinary(".M", "sub/in.txt"), ordinary(".M", "out.txt")].concat();
+        let status = RepoStatus::new(
+            path("/real/repo"),
+            Path::new("/link/repo/sub"),
+            Path::new("sub"),
+            parse(output.as_bytes()),
+        );
+        let modified = Some(PathState::Changed(Change::Modified));
+        for spelling in ["/link/repo", "/real/repo"] {
+            let at = |rest: &str| Path::new(spelling).join(rest);
+            assert_eq!(status.state_of(&at("sub/in.txt"), false), modified);
+            assert_eq!(status.state_of(&at("out.txt"), false), modified);
+            assert_eq!(status.state_of(&at("sub"), true), modified);
+            assert_eq!(status.state_of(Path::new(spelling), true), modified);
+            assert!(status.contains(&at("sub/any.txt")));
+            assert!(status.contains(Path::new(spelling)));
+            assert_eq!(status.relative(&at("sub/x")).unwrap(), Path::new("sub/x"));
+        }
+        assert!(!status.contains(Path::new("/link")));
+        assert!(!status.contains(Path::new("/link/repo2/sub")));
+        // Given out as the opened folder is spelled.
+        let paths: Vec<&Path> = status.entries.iter().map(|e| e.path.as_path()).collect();
+        assert_eq!(
+            paths,
+            [
+                Path::new("/link/repo/out.txt"),
+                Path::new("/link/repo/sub/in.txt")
+            ]
+        );
+        assert_eq!(status.root, path("/real/repo"));
+
+        // The opened folder is itself a link to deep in the work tree: only
+        // what is inside it can be spelled its way.
+        let status = RepoStatus::new(
+            path("/real/repo"),
+            Path::new("/shortcut"),
+            Path::new("sub"),
+            parse(output.as_bytes()),
+        );
+        assert_eq!(
+            status.state_of(Path::new("/shortcut/in.txt"), false),
+            modified
+        );
+        assert_eq!(status.state_of(Path::new("/shortcut"), true), modified);
+        assert_eq!(
+            status.state_of(Path::new("/real/repo/sub/in.txt"), false),
+            modified
+        );
+        assert_eq!(
+            status.relative(Path::new("/shortcut")).unwrap(),
+            Path::new("sub")
+        );
+        let paths: Vec<&Path> = status.entries.iter().map(|e| e.path.as_path()).collect();
+        assert_eq!(
+            paths,
+            [
+                Path::new("/real/repo/out.txt"),
+                Path::new("/shortcut/in.txt")
+            ]
+        );
+    }
+
+    #[test]
+    fn tells_what_can_change_the_status() {
+        for yes in [
+            "/repo/.git",
+            "/repo/.git/index",
+            "/repo/.git/HEAD",
+            "/repo/.git/packed-refs",
+            "/repo/.git/refs/heads/main",
+            "/repo/.git/refs/heads/feature/x",
+            "/repo/.git/refs/remotes/origin/main",
+            "/repo/.git/info/exclude",
+            "/repo/.git/worktrees/other/index",
+            "/repo/.git/worktrees/other/HEAD",
+            "/repo/sub/module/.git/index",
+        ] {
+            assert!(is_status_file(Path::new(yes)), "{yes}");
+        }
+        for no in [
+            "/repo/.git/index.lock",
+            "/repo/.git/HEAD.lock",
+            "/repo/.git/refs/heads/main.lock",
+            "/repo/.git/packed-refs.lock",
+            "/repo/.git/objects/ab/cdef",
+            "/repo/.git/objects/pack/pack-1.idx",
+            "/repo/.git/logs/HEAD",
+            "/repo/.git/logs/refs/heads/main",
+            "/repo/.git/FETCH_HEAD",
+            "/repo/.git/ORIG_HEAD",
+            "/repo/.git/COMMIT_EDITMSG",
+            "/repo/.git/config",
+            "/repo/.git/hooks/pre-commit",
+            "/repo/.git/worktrees/other/index.lock",
+            "/repo/.git/worktrees/other/logs/HEAD",
+            "/repo/.gitignore",
+            "/repo/src/index",
+            "/repo/HEAD",
+            "/repo/refs/heads/main",
+            "/repo",
+        ] {
+            assert!(!is_status_file(Path::new(no)), "{no}");
+        }
+    }
+
+    // From here on, real repositories.
+
+    /// Runs git in `folder` as the tests' own user; says whether it worked.
+    fn run_git(folder: &Path, args: &[&str]) -> bool {
+        let output = git(folder)
+            .args(["-c", "user.name=Orion Test"])
+            .args(["-c", "user.email=test@orion.invalid"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .output()
+            .unwrap();
+        output.status.success()
+    }
+
+    /// Runs git in `folder`, which must work.
+    fn do_git(folder: &Path, args: &[&str]) {
+        assert!(run_git(folder, args), "git {args:?}");
+    }
+
+    fn write(path: &Path, text: &str) {
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    /// An empty folder for the test `name`; `None`, with a note, when there
+    /// is no git to test with. As the app holds its folders: without
+    /// symbolic links.
+    fn temp_dir(name: &str) -> Option<PathBuf> {
+        if run(Command::new("git").arg("--version")).unwrap().is_none() {
+            eprintln!("git is not installed: `{name}` is not tested");
+            return None;
+        }
+        let dir = std::env::temp_dir().join(format!("orion-git-{name}-{}", std::process::id()));
+        fs::remove_dir_all(&dir).ok();
+        fs::create_dir_all(&dir).unwrap();
+        Some(fs::canonicalize(dir).unwrap())
+    }
+
+    /// A repository for the test `name`, on the branch `main`, without a
+    /// commit.
+    fn empty_repo(name: &str) -> Option<PathBuf> {
+        let dir = temp_dir(name)?;
+        do_git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        Some(dir)
+    }
+
+    /// A repository for the test `name` with `files` (path and text) in its
+    /// one commit.
+    fn repo(name: &str, files: &[(&str, &str)]) -> Option<PathBuf> {
+        let dir = empty_repo(name)?;
+        for (path, text) in files {
+            write(&dir.join(path), text);
+        }
+        commit_all(&dir, "first");
+        Some(dir)
+    }
+
+    fn commit_all(dir: &Path, message: &str) {
+        do_git(dir, &["add", "--all"]);
+        do_git(dir, &["commit", "--quiet", "--message", message]);
+    }
+
+    /// The entries as path inside `dir`, staged and unstaged change.
+    fn listed<'a>(
+        status: &'a RepoStatus,
+        dir: &Path,
+    ) -> Vec<(&'a str, Option<Change>, Option<Change>)> {
+        status
+            .entries
+            .iter()
+            .map(|entry| {
+                let inside = entry.path.strip_prefix(dir).unwrap();
+                (inside.to_str().unwrap(), entry.staged, entry.unstaged)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn a_folder_outside_any_repository_has_no_status() {
+        let Some(dir) = temp_dir("outside") else {
+            return;
+        };
+        assert!(status(&dir).unwrap().is_none());
+        assert!(status(&dir.join("missing")).unwrap().is_none());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_clean_repository_has_no_entries() {
+        let Some(dir) = repo("clean", &[("a.txt", "one\n"), ("src/b.txt", "two\n")]) else {
+            return;
+        };
+        let status = status(&dir).unwrap().unwrap();
+        assert_eq!(status.root, dir);
+        assert_eq!(status.branch.as_deref(), Some("main"));
+        assert_eq!(status.head.as_ref().map(String::len), Some(SHORT_NAME));
+        assert!(status.entries.is_empty());
+        assert_eq!(status.state_of(&dir.join("a.txt"), false), None);
+        assert_eq!(status.state_of(&dir.join("src"), true), None);
+        assert_eq!(status.state_of(&dir, true), None);
+        assert!(status.contains(&dir.join("src/b.txt")));
+        assert!(!status.contains(dir.parent().unwrap()));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn lists_what_is_changed_staged_new_deleted_and_renamed() {
+        let files = [
+            ("modified.txt", "one\n"),
+            ("staged.txt", "one\n"),
+            ("both.txt", "one\n"),
+            ("deleted.txt", "one\n"),
+            ("old name.txt", "a text long enough to be known again\n"),
+            ("src/deep/untouched.txt", "one\n"),
+        ];
+        let Some(dir) = repo("changes", &files) else {
+            return;
+        };
+        write(&dir.join("modified.txt"), "two\n");
+        write(&dir.join("staged.txt"), "two\n");
+        write(&dir.join("both.txt"), "two\n");
+        do_git(&dir, &["add", "staged.txt", "both.txt"]);
+        write(&dir.join("both.txt"), "three\n");
+        fs::remove_file(dir.join("deleted.txt")).unwrap();
+        do_git(&dir, &["mv", "old name.txt", "src/new name.txt"]);
+        write(&dir.join("src/deep/untracked.txt"), "new\n");
+        write(&dir.join("added.txt"), "new\n");
+        do_git(&dir, &["add", "added.txt"]);
+
+        let status = status(&dir).unwrap().unwrap();
+        use Change::*;
+        let expected = [
+            ("added.txt", Some(Added), None),
+            ("both.txt", Some(Modified), Some(Modified)),
+            ("deleted.txt", None, Some(Deleted)),
+            ("modified.txt", None, Some(Modified)),
+            ("src/deep/untracked.txt", None, Some(Untracked)),
+            ("src/new name.txt", Some(Renamed), None),
+            ("staged.txt", Some(Modified), None),
+        ];
+        assert_eq!(listed(&status, &dir), expected);
+        let renamed = &status.entries[5];
+        assert_eq!(renamed.renamed_from, Some(dir.join("old name.txt")));
+
+        let staged: Vec<&Path> = status.staged().map(|e| e.path.as_path()).collect();
+        let expected = ["added.txt", "both.txt", "src/new name.txt", "staged.txt"];
+        assert_eq!(staged, expected.map(|name| dir.join(name)));
+        assert_eq!(status.unstaged().count(), 4);
+
+        let folder = |path: &str| changed(status.state_of(&dir.join(path), true));
+        let file = |path: &str| changed(status.state_of(&dir.join(path), false));
+        assert_eq!(file("both.txt"), Some(Modified));
+        assert_eq!(file("deleted.txt"), Some(Deleted));
+        assert_eq!(file("src/new name.txt"), Some(Renamed));
+        assert_eq!(file("src/deep/untracked.txt"), Some(Untracked));
+        assert_eq!(file("src/deep/untouched.txt"), None);
+        assert_eq!(folder("src/deep"), Some(Untracked));
+        assert_eq!(folder("src"), Some(Modified));
+        assert_eq!(folder(""), Some(Modified));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ignored_files_and_folders_are_told_apart_from_changes() {
+        let files = [
+            (".gitignore", "target/\n*.log\n"),
+            ("src/main.rs", "fn main() {}\n"),
+        ];
+        let Some(dir) = repo("ignored", &files) else {
+            return;
+        };
+        // A file git was made to take although its folder is ignored.
+        write(&dir.join("target/kept.txt"), "one\n");
+        do_git(&dir, &["add", "--force", "target/kept.txt"]);
+        do_git(&dir, &["commit", "--quiet", "--message", "kept"]);
+        write(&dir.join("target/kept.txt"), "two\n");
+        write(&dir.join("target/debug/orion"), "built\n");
+        write(&dir.join("src/debug.log"), "said\n");
+        write(&dir.join("src/new.rs"), "new\n");
+
+        let status = status(&dir).unwrap().unwrap();
+        let state = |path: &str, is_dir| status.state_of(&dir.join(path), is_dir);
+        let ignored = Some(PathState::Ignored);
+        assert_eq!(state("target/debug", true), ignored);
+        assert_eq!(state("target/debug/orion", false), ignored);
+        assert_eq!(state("src/debug.log", false), ignored);
+        assert_eq!(state("src/main.rs", false), None);
+        assert_eq!(changed(state("src", true)), Some(Change::Untracked));
+        // With a tracked file in it, the folder is not ignored as a whole.
+        assert_eq!(
+            changed(state("target/kept.txt", false)),
+            Some(Change::Modified)
+        );
+        assert_eq!(changed(state("target", true)), Some(Change::Modified));
+        // Nothing ignored is in the list of changes.
+        let expected = [
+            ("src/new.rs", None, Some(Change::Untracked)),
+            ("target/kept.txt", None, Some(Change::Modified)),
+        ];
+        assert_eq!(listed(&status, &dir), expected);
+
+        // Without it, it is.
+        do_git(&dir, &["rm", "--quiet", "--force", "target/kept.txt"]);
+        do_git(&dir, &["commit", "--quiet", "--message", "gone"]);
+        let status = super::status(&dir).unwrap().unwrap();
+        assert_eq!(status.state_of(&dir.join("target"), true), ignored);
+        assert_eq!(
+            status.state_of(&dir.join("target/debug/orion"), false),
+            ignored
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn untracked_files_are_listed_one_by_one_but_a_repository_inside_as_one() {
+        let Some(dir) = repo("untracked", &[("a.txt", "one\n")]) else {
+            return;
+        };
+        write(&dir.join("new/deep/one.txt"), "new\n");
+        write(&dir.join("new/two.txt"), "new\n");
+        fs::create_dir_all(dir.join("nested")).unwrap();
+        do_git(&dir.join("nested"), &["init", "--quiet"]);
+        write(&dir.join("nested/src/lib.rs"), "new\n");
+
+        let status = status(&dir).unwrap().unwrap();
+        let untracked = Some(Change::Untracked);
+        let expected = [
+            ("nested", None, untracked),
+            ("new/deep/one.txt", None, untracked),
+            ("new/two.txt", None, untracked),
+        ];
+        assert_eq!(listed(&status, &dir), expected);
+        let state = |path: &str, is_dir| changed(status.state_of(&dir.join(path), is_dir));
+        assert_eq!(state("new", true), untracked);
+        assert_eq!(state("new/deep", true), untracked);
+        assert_eq!(state("nested", true), untracked);
+        assert_eq!(state("nested/src", true), untracked);
+        assert_eq!(state("nested/src/lib.rs", false), untracked);
+        assert_eq!(state("", true), untracked);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_conflict_shows_before_all_else() {
+        let Some(dir) = repo(
+            "conflict",
+            &[("src/fight.txt", "one\n"), ("calm.txt", "one\n")],
+        ) else {
+            return;
+        };
+        do_git(&dir, &["checkout", "--quiet", "-b", "other"]);
+        write(&dir.join("src/fight.txt"), "theirs\n");
+        write(&dir.join("calm.txt"), "theirs\n");
+        commit_all(&dir, "theirs");
+        do_git(&dir, &["checkout", "--quiet", "main"]);
+        write(&dir.join("src/fight.txt"), "ours\n");
+        commit_all(&dir, "ours");
+        assert!(
+            !run_git(&dir, &["merge", "--quiet", "other"]),
+            "no conflict"
+        );
+
+        let status = status(&dir).unwrap().unwrap();
+        use Change::*;
+        let expected = [
+            ("calm.txt", Some(Modified), None),
+            ("src/fight.txt", None, Some(Conflicted)),
+        ];
+        assert_eq!(listed(&status, &dir), expected);
+        let fight = dir.join("src/fight.txt");
+        assert_eq!(changed(status.state_of(&fight, false)), Some(Conflicted));
+        assert_eq!(
+            changed(status.state_of(&dir.join("src"), true)),
+            Some(Conflicted)
+        );
+        assert_eq!(changed(status.state_of(&dir, true)), Some(Conflicted));
+
+        // Staging it says the conflict is settled.
+        write(&fight, "settled\n");
+        stage(&status.root, std::slice::from_ref(&fight)).unwrap();
+        let status = super::status(&dir).unwrap().unwrap();
+        assert_eq!(
+            listed(&status, &dir)[1],
+            ("src/fight.txt", Some(Modified), None)
+        );
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_folder_inside_a_repository_shows_the_whole_of_it() {
+        let files = [("sub/deep/in.txt", "one\n"), ("out.txt", "one\n")];
+        let Some(dir) = repo("subfolder", &files) else {
+            return;
+        };
+        write(&dir.join("sub/deep/in.txt"), "two\n");
+        write(&dir.join("out.txt"), "two\n");
+
+        let status = status(&dir.join("sub/deep")).unwrap().unwrap();
+        assert_eq!(status.root, dir);
+        let modified = Some(Change::Modified);
+        let expected = [
+            ("out.txt", None, modified),
+            ("sub/deep/in.txt", None, modified),
+        ];
+        assert_eq!(listed(&status, &dir), expected);
+        assert_eq!(
+            changed(status.state_of(&dir.join("sub/deep"), true)),
+            modified
+        );
+        assert!(status.contains(&dir.join("out.txt")));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_opened_through_a_link_keeps_its_spelling() {
+        let Some(dir) = temp_dir("link") else {
+            return;
+        };
+        let real = dir.join("real");
+        fs::create_dir_all(&real).unwrap();
+        do_git(&real, &["init", "--quiet", "--initial-branch=main"]);
+        write(&real.join("sub/a.txt"), "one\n");
+        write(&real.join("b.txt"), "one\n");
+        commit_all(&real, "first");
+        write(&real.join("sub/a.txt"), "two\n");
+        write(&real.join("b.txt"), "two\n");
+        let link = dir.join("link");
+        std::os::unix::fs::symlink(&real, &link).unwrap();
+
+        // Opened by the link, at the top and further down.
+        for opened in [link.clone(), link.join("sub")] {
+            let status = status(&opened).unwrap().unwrap();
+            assert_eq!(status.root, real);
+            let modified = Some(PathState::Changed(Change::Modified));
+            for top in [&link, &real] {
+                assert_eq!(status.state_of(&top.join("sub/a.txt"), false), modified);
+                assert_eq!(status.state_of(&top.join("sub"), true), modified);
+                assert_eq!(status.state_of(top, true), modified);
+                assert!(status.contains(&top.join("b.txt")));
+            }
+            let paths: Vec<&Path> = status.entries.iter().map(|e| e.path.as_path()).collect();
+            assert_eq!(paths, [link.join("b.txt"), link.join("sub/a.txt")]);
+
+            // Git takes the paths in the link's spelling too.
+            let paths: Vec<PathBuf> = status.entries.iter().map(|e| e.path.clone()).collect();
+            stage(&status.root, &paths).unwrap();
+            let staged = super::status(&opened).unwrap().unwrap();
+            assert_eq!(staged.staged().count(), 2);
+            assert_eq!(staged.unstaged().count(), 0);
+            unstage(&status.root, &paths).unwrap();
+            let unstaged = super::status(&opened).unwrap().unwrap();
+            assert_eq!(unstaged.staged().count(), 0);
+            assert_eq!(unstaged.unstaged().count(), 2);
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_repository_without_a_commit_has_a_status_and_takes_staging() {
+        let Some(dir) = empty_repo("unborn") else {
+            return;
+        };
+        let empty = status(&dir).unwrap().unwrap();
+        assert_eq!(empty.branch.as_deref(), Some("main"));
+        assert_eq!(empty.head, None);
+        assert!(empty.entries.is_empty());
+
+        let (a, b) = (dir.join("a.txt"), dir.join("src/b.txt"));
+        write(&a, "one\n");
+        write(&b, "one\n");
+        let untracked = Some(Change::Untracked);
+        let new = status(&dir).unwrap().unwrap();
+        let expected = [("a.txt", None, untracked), ("src/b.txt", None, untracked)];
+        assert_eq!(listed(&new, &dir), expected);
+
+        stage(&new.root, &[a.clone(), b.clone()]).unwrap();
+        // Changed again after it was staged.
+        write(&a, "two\n");
+        let staged = status(&dir).unwrap().unwrap();
+        use Change::*;
+        let expected = [
+            ("a.txt", Some(Added), Some(Modified)),
+            ("src/b.txt", Some(Added), None),
+        ];
+        assert_eq!(listed(&staged, &dir), expected);
+
+        unstage(&new.root, &[a.clone(), b.clone()]).unwrap();
+        let unstaged = status(&dir).unwrap().unwrap();
+        let expected = [("a.txt", None, untracked), ("src/b.txt", None, untracked)];
+        assert_eq!(listed(&unstaged, &dir), expected);
+        // The files are as they were.
+        assert_eq!(fs::read_to_string(&a).unwrap(), "two\n");
+        assert_eq!(fs::read_to_string(&b).unwrap(), "one\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn stages_and_unstages_changes_new_files_deletions_and_renames() {
+        let files = [
+            ("modified.txt", "one\n"),
+            ("deleted.txt", "one\n"),
+            ("old.txt", "a text long enough to be known again\n"),
+            ("odd [1]*.txt", "one\n"),
+            ("odd 1x.txt", "one\n"),
+        ];
+        let Some(dir) = repo("staging", &files) else {
+            return;
+        };
+        let at = |name: &str| dir.join(name);
+        write(&at("modified.txt"), "two\n");
+        fs::remove_file(at("deleted.txt")).unwrap();
+        write(&at("new.txt"), "new\n");
+        fs::rename(at("old.txt"), at("new name.txt")).unwrap();
+        write(&at("odd [1]*.txt"), "two\n");
+        write(&at("odd 1x.txt"), "two\n");
+
+        use Change::*;
+        let before = status(&dir).unwrap().unwrap();
+        let expected = [
+            ("deleted.txt", None, Some(Deleted)),
+            ("modified.txt", None, Some(Modified)),
+            ("new name.txt", None, Some(Untracked)),
+            ("new.txt", None, Some(Untracked)),
+            ("odd 1x.txt", None, Some(Modified)),
+            ("odd [1]*.txt", None, Some(Modified)),
+            ("old.txt", None, Some(Deleted)),
+        ];
+        assert_eq!(listed(&before, &dir), expected);
+
+        // A name is not a pattern: only the file named is staged.
+        stage(&before.root, &[at("odd [1]*.txt")]).unwrap();
+        let one = status(&dir).unwrap().unwrap();
+        let staged: Vec<&Path> = one.staged().map(|e| e.path.as_path()).collect();
+        assert_eq!(staged, [at("odd [1]*.txt")]);
+
+        let all: Vec<PathBuf> = before.entries.iter().map(|e| e.path.clone()).collect();
+        stage(&before.root, &all).unwrap();
+        let staged = status(&dir).unwrap().unwrap();
+        let expected = [
+            ("deleted.txt", Some(Deleted), None),
+            ("modified.txt", Some(Modified), None),
+            ("new name.txt", Some(Renamed), None),
+            ("new.txt", Some(Added), None),
+            ("odd 1x.txt", Some(Modified), None),
+            ("odd [1]*.txt", Some(Modified), None),
+        ];
+        assert_eq!(listed(&staged, &dir), expected);
+        let renamed = &staged.entries[2];
+        assert_eq!(renamed.renamed_from, Some(at("old.txt")));
+
+        // Back again; a rename with the name it had before.
+        let mut all: Vec<PathBuf> = staged.entries.iter().map(|e| e.path.clone()).collect();
+        all.extend(staged.entries.iter().filter_map(|e| e.renamed_from.clone()));
+        unstage(&staged.root, &all).unwrap();
+        let after = status(&dir).unwrap().unwrap();
+        assert_eq!(after.entries, before.entries);
+        assert_eq!(fs::read_to_string(at("modified.txt")).unwrap(), "two\n");
+        assert!(!at("deleted.txt").exists());
+
+        // Nothing to do is not an error; a file git knows nothing of is.
+        stage(&before.root, &[]).unwrap();
+        unstage(&before.root, &[]).unwrap();
+        assert!(stage(&before.root, &[at("missing.txt")]).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn many_paths_are_staged_a_part_at_a_time() {
+        let Some(dir) = empty_repo("many") else {
+            return;
+        };
+        let long = "a-rather-long-name-to-fill-the-command-line-sooner";
+        let paths: Vec<PathBuf> = (0..400)
+            .map(|number| dir.join(format!("{long}/{long}-{number}.txt")))
+            .collect();
+        for path in &paths {
+            write(path, "one\n");
+        }
+        stage(&dir, &paths).unwrap();
+        let status = status(&dir).unwrap().unwrap();
+        assert_eq!(status.staged().count(), 400);
+        assert_eq!(status.unstaged().count(), 0);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_head_without_a_branch_is_named_by_its_commit() {
+        let Some(dir) = repo("detached", &[("a.txt", "one\n")]) else {
+            return;
+        };
+        do_git(&dir, &["checkout", "--quiet", "--detach"]);
+        let status = status(&dir).unwrap().unwrap();
+        assert_eq!(status.branch, None);
+        assert_eq!(status.head.as_ref().map(String::len), Some(SHORT_NAME));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+}

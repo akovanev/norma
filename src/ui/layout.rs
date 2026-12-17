@@ -1,7 +1,23 @@
 //! Sizes of the fixed parts of the window.
 
+/// How wide the sidebar is until it is dragged wider or narrower.
 pub const SIDEBAR_WIDTH: f32 = 260.;
+pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 140.;
+/// The row at the top of the sidebar that switches between the folders and
+/// what git says.
+pub const SIDEBAR_SWITCH_HEIGHT: f32 = 30.;
 pub(crate) const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
+/// What is always left for the text, however wide the sidebar and however
+/// tall the panel under the text are dragged.
+pub(crate) const EDITOR_MIN_WIDTH: f32 = 200.;
+pub(crate) const EDITOR_MIN_HEIGHT: f32 = 100.;
+/// The narrowest a pane of the editor is dragged to.
+pub(crate) const PANE_MIN_WIDTH: f32 = 120.;
+/// How tall the panel under the text is until it is dragged.
+pub const PANEL_HEIGHT: f32 = 220.;
+pub(crate) const PANEL_MIN_HEIGHT: f32 = 80.;
+/// The row at the top of the panel, with its tabs and buttons.
+pub const PANEL_HEADER_HEIGHT: f32 = 30.;
 pub(crate) const ROW_HEIGHT: f32 = 22.;
 pub(crate) const INDENT: f32 = 12.;
 pub(crate) const MENU_BAR_HEIGHT: f32 = 28.;
@@ -10,7 +26,7 @@ pub(crate) const MENU_BAR_HEIGHT: f32 = 28.;
 /// tests that click on rows.
 pub fn row_center_y(index: usize, in_window_menu: bool) -> f32 {
     let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
-    menu_bar + SIDEBAR_HEADER_HEIGHT + ROW_HEIGHT * (index as f32 + 0.5)
+    menu_bar + SIDEBAR_SWITCH_HEIGHT + SIDEBAR_HEADER_HEIGHT + ROW_HEIGHT * (index as f32 + 0.5)
 }
 
 /// Vertical centre of the in-window menu bar.

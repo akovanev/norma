@@ -23,12 +23,12 @@ use crate::{
 pub(super) const HEADER_HEIGHT: f32 = 30.;
 /// Height of the strip of notes under the text.
 pub(super) const NOTES_HEIGHT: f32 = 22.;
-pub(super) const LINE_HEIGHT: f32 = 20.;
-pub(super) const FONT_SIZE: f32 = 13.;
+pub(crate) const LINE_HEIGHT: f32 = 20.;
+pub(crate) const FONT_SIZE: f32 = 13.;
 /// Width of one character of the code font at [`FONT_SIZE`], rounded up.
 pub(super) const CHAR_WIDTH: f32 = 8.;
 
-pub(super) const CODE_FONT: &str = if cfg!(target_os = "macos") {
+pub(crate) const CODE_FONT: &str = if cfg!(target_os = "macos") {
     "Menlo"
 } else if cfg!(target_os = "windows") {
     "Consolas"

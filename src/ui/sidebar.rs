@@ -14,7 +14,8 @@ use gpui::{
 
 use super::{
     editor::Editor,
-    layout::{INDENT, ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_WIDTH},
+    git_view::{Git, state_color},
+    layout::{INDENT, ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_HEIGHT},
     theme::theme,
     tree_actions::{ContextMenu, NameInput},
 };
@@ -23,6 +24,7 @@ use crate::{
     model::{
         file_ops,
         file_tree::{self, FileTree, RootId, Row, ToRead},
+        git::PathState,
         watch::DiskChange,
     },
 };
@@ -33,7 +35,20 @@ pub enum SidebarEvent {
     FoldersChanged,
 }
 
+/// What the sidebar can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarView {
+    /// The tree of open folders.
+    Explorer,
+    /// What is changed and what is staged, as git has it.
+    Git,
+}
+
 pub struct Sidebar {
+    /// Which of the two is shown.
+    view: SidebarView,
+    /// What git says of the open folders.
+    pub(crate) git: Git,
     pub(crate) tree: FileTree,
     /// Bumped every time the folders are replaced, so directory listings that
     /// were still being read for the previous ones are thrown away.
@@ -75,6 +90,8 @@ impl Sidebar {
         })
         .detach();
         Self {
+            view: SidebarView::Explorer,
+            git: Git::default(),
             scroll: UniformListScrollHandle::new(),
             followed: None,
             reveal_selected: false,
@@ -130,6 +147,7 @@ impl Sidebar {
                 self.load(read, cx);
             }
         }
+        self.refresh_git(cx);
         cx.notify();
     }
 
@@ -140,6 +158,7 @@ impl Sidebar {
         self.selected = None;
         self.name_input = None;
         self.context_menu = None;
+        self.refresh_git(cx);
         cx.notify();
     }
 
@@ -238,6 +257,7 @@ impl Sidebar {
     /// Takes in changes that something else made on disk: the folders they
     /// are in are read again wherever the tree shows them open.
     pub fn disk_changed(&mut self, change: &DiskChange, cx: &mut Context<Self>) {
+        self.git_disk_changed(change, cx);
         let to_read: Vec<ToRead> = if change.anything {
             self.tree.refresh_all()
         } else {
@@ -301,17 +321,67 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// Which of its views the sidebar shows.
+    pub fn view(&self) -> SidebarView {
+        self.view
+    }
+
+    /// Shows the folders or what git says of them.
+    pub fn show(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        self.view = view;
+        self.context_menu = None;
+        cx.notify();
+    }
+
+    /// The row at the top that switches between the views.
+    fn render_switch(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let button = |id: &'static str, label: SharedString, view: SidebarView| {
+            let shown = self.view == view;
+            div()
+                .id(id)
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .cursor_pointer()
+                .border_b_2()
+                .map(|button| {
+                    if shown {
+                        button.border_color(theme.accent).text_color(theme.text)
+                    } else {
+                        // The same height as with the line under it.
+                        button
+                            .border_color(theme.sidebar)
+                            .text_color(theme.text_muted)
+                            .hover(|style| style.text_color(theme.text))
+                    }
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(view, cx)))
+                .child(label)
+        };
+        div()
+            .h(px(SIDEBAR_SWITCH_HEIGHT))
+            .flex_none()
+            .flex()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(button(
+                "show-explorer",
+                "EXPLORER".into(),
+                SidebarView::Explorer,
+            ))
+            .child(button("show-git", self.git_label(), SidebarView::Git))
+    }
+
     fn render_tree(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme();
         let sidebar = div()
-            .w(px(SIDEBAR_WIDTH))
-            .flex_none()
-            .h_full()
+            .flex_1()
+            .min_h_0()
             .flex()
             .flex_col()
-            .bg(theme.sidebar)
-            .border_r_1()
-            .border_color(theme.border)
             // A right-click that no row has taken: the empty part.
             .on_mouse_down(
                 MouseButton::Right,
@@ -339,7 +409,7 @@ impl Sidebar {
                             .py_1()
                             .rounded_sm()
                             .bg(theme.accent)
-                            .text_color(gpui::white())
+                            .text_color(theme.on_accent)
                             .flex()
                             .justify_center()
                             .cursor_pointer()
@@ -389,7 +459,8 @@ impl Sidebar {
                                     this.selected.as_ref().is_some_and(|(root, path)| {
                                         *root == row.root && *path == row.path
                                     });
-                                render_row(index, row, selected, unsaved)
+                                let git = this.git_state(&row.path, row.is_dir);
+                                render_row(index, row, selected, unsaved, git)
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             this.click_row(index, window, cx)
@@ -420,12 +491,38 @@ impl Render for Sidebar {
             .context_menu
             .as_ref()
             .map(|menu| self.render_context_menu(menu, cx));
-        self.render_tree(cx).children(menu)
+        let theme = theme();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(self.render_switch(cx))
+            .child(match self.view {
+                SidebarView::Explorer => self.render_tree(cx),
+                SidebarView::Git => self.render_git(cx),
+            })
+            .children(menu)
     }
 }
 
-fn render_row(index: usize, row: &Row, selected: bool, unsaved: bool) -> Stateful<Div> {
+fn render_row(
+    index: usize,
+    row: &Row,
+    selected: bool,
+    unsaved: bool,
+    git: Option<PathState>,
+) -> Stateful<Div> {
     let theme = theme();
+    // What git says of a file is said again at the end of its row, with
+    // a letter; of a folder, with a dot for what is inside it.
+    let mark = match git {
+        Some(PathState::Changed(change)) if !row.is_dir => Some(change.letter().to_string()),
+        Some(PathState::Changed(_)) => Some("•".to_string()),
+        _ => None,
+    };
     let chevron = match (row.is_dir, row.expanded) {
         (true, true) => "▾",
         (true, false) => "▸",
@@ -442,6 +539,8 @@ fn render_row(index: usize, row: &Row, selected: bool, unsaved: bool) -> Statefu
         .gap_1()
         .when(selected, |this| this.bg(theme.selected))
         .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
+        // The name takes the colour of what git says of it.
+        .when_some(git, |this, state| this.text_color(state_color(state)))
         .when(row.unreadable, |this| this.text_color(theme.text_muted))
         // Root folders stand out from what is inside them.
         .when(row.depth == 0, |this| this.font_weight(FontWeight::BOLD))
@@ -460,4 +559,13 @@ fn render_row(index: usize, row: &Row, selected: bool, unsaved: bool) -> Statefu
         )
         // A dot marks a file with unsaved changes.
         .children(unsaved.then(|| div().flex_none().child("●")))
+        .children(mark.map(|mark| {
+            div()
+                .w(px(12.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .font_weight(FontWeight::NORMAL)
+                .child(mark)
+        }))
 }

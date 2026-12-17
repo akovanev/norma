@@ -14,16 +14,20 @@ mod finding;
 mod harness;
 mod highlighting;
 mod menus;
+mod resizing;
 mod selecting;
+mod source_control;
 mod splitting;
 mod tabs;
+mod terminals;
+mod theming;
 mod tree;
 mod viewing;
 mod workspaces;
 mod wrapping;
 
 fn main() {
-    let scenarios: [(&str, fn()); 27] = [
+    let scenarios: Vec<(&str, fn())> = vec![
         (
             "menus: open folder from the button, shortcut and menu",
             menus::open_folder,
@@ -92,6 +96,24 @@ fn main() {
         (
             "context menu: workspace folders",
             context_menu::workspace_folders,
+        ),
+        (
+            "resizing: the sidebar and the panes are dragged",
+            resizing::dragging_the_lines,
+        ),
+        (
+            "source control: colours in the tree, the list of changes",
+            source_control::changes,
+        ),
+        (
+            "terminals: drawing, resizing, tabs and buttons",
+            terminals::drawing,
+        ),
+        #[cfg(unix)]
+        ("terminals: a real shell", terminals::a_shell),
+        (
+            "theming: dark, light and the system's",
+            theming::dark_and_light,
         ),
     ];
     for (name, scenario) in scenarios {

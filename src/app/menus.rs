@@ -3,6 +3,15 @@
 use gpui::{KeyBinding, Menu, MenuItem, NoAction, OsAction};
 
 use super::actions::*;
+use crate::model::settings::ThemeChoice;
+
+/// What the menus show with a tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MenuState {
+    pub word_wrap: bool,
+    pub wrap_tabs: bool,
+    pub theme: ThemeChoice,
+}
 
 pub fn key_bindings() -> Vec<KeyBinding> {
     let mac = cfg!(target_os = "macos");
@@ -38,6 +47,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(main("cmd-shift-g", "shift-f3"), FindPrevious, None),
         KeyBinding::new("alt-z", ToggleWordWrap, None),
         KeyBinding::new(main("cmd-\\", "ctrl-\\"), SplitEditor, None),
+        KeyBinding::new("ctrl-`", ToggleTerminal, None),
+        KeyBinding::new("ctrl-shift-`", NewTerminal, None),
+        KeyBinding::new(main("cmd-shift-e", "ctrl-shift-e"), ShowExplorer, None),
+        KeyBinding::new("ctrl-shift-g", ShowGit, None),
         // Two keys, one after the other.
         KeyBinding::new(
             main("cmd-k cmd-right", "ctrl-k ctrl-right"),
@@ -67,6 +80,21 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     // into the find bar.
     for keys in [undo, redo, cut, copy, select_all] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("FindInput")));
+    }
+
+    // In a terminal the keys are the shell's. Where the main modifier is
+    // Ctrl, that is all of the shortcuts above: Ctrl+C there stops a
+    // program. Copy and paste are then on Ctrl+Shift, as terminals have it.
+    let terminal = Some("Terminal");
+    if !mac {
+        for keys in [
+            "ctrl-o", "ctrl-s", "ctrl-w", "ctrl-f", "ctrl-h", "ctrl-\\", undo, redo, cut, copy,
+            paste, select_all,
+        ] {
+            bindings.push(KeyBinding::new(keys, NoAction, terminal));
+        }
+        bindings.push(KeyBinding::new("ctrl-shift-c", Copy, terminal));
+        bindings.push(KeyBinding::new("ctrl-shift-v", Paste, terminal));
     }
 
     // Keys that mean something only while the text has the focus.
@@ -127,9 +155,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 }
 
 /// The application menus. macOS shows them in the system menu bar; elsewhere
-/// the workspace draws them at the top of the window. `word_wrap` and
-/// `wrap_tabs` are whether those are on, which their items show with a tick.
-pub fn menus(word_wrap: bool, wrap_tabs: bool) -> Vec<Menu> {
+/// the workspace draws them at the top of the window. `state` is what is
+/// on, which those items show with a tick.
+pub fn menus(state: MenuState) -> Vec<Menu> {
     let mut file = vec![
         MenuItem::action("Open Folder…", OpenFolder),
         MenuItem::action("Add Folder to Workspace…", AddFolder),
@@ -156,12 +184,23 @@ pub fn menus(word_wrap: bool, wrap_tabs: bool) -> Vec<Menu> {
         MenuItem::action("Find Previous", FindPrevious),
     ]);
     let view = Menu::new("View").items([
-        MenuItem::action("Word Wrap", ToggleWordWrap).checked(word_wrap),
-        MenuItem::action("Wrap Tabs", ToggleWrapTabs).checked(wrap_tabs),
+        MenuItem::action("Word Wrap", ToggleWordWrap).checked(state.word_wrap),
+        MenuItem::action("Wrap Tabs", ToggleWrapTabs).checked(state.wrap_tabs),
         MenuItem::separator(),
         MenuItem::action("Split Editor Right", SplitEditor),
         MenuItem::action("Focus Next Pane", FocusNextPane),
         MenuItem::action("Focus Previous Pane", FocusPreviousPane),
+        MenuItem::separator(),
+        MenuItem::action("Explorer", ShowExplorer),
+        MenuItem::action("Source Control", ShowGit),
+        MenuItem::action("Terminal", ToggleTerminal),
+    ]);
+    let terminal = Menu::new("Terminal").items([MenuItem::action("New Terminal", NewTerminal)]);
+    let settings = Menu::new("Settings").items([
+        MenuItem::action("Theme: System", UseSystemTheme)
+            .checked(state.theme == ThemeChoice::System),
+        MenuItem::action("Theme: Dark", UseDarkTheme).checked(state.theme == ThemeChoice::Dark),
+        MenuItem::action("Theme: Light", UseLightTheme).checked(state.theme == ThemeChoice::Light),
     ]);
     if cfg!(target_os = "macos") {
         vec![
@@ -170,9 +209,17 @@ pub fn menus(word_wrap: bool, wrap_tabs: bool) -> Vec<Menu> {
             Menu::new("File").items(file),
             edit,
             view,
+            terminal,
+            settings,
         ]
     } else {
         file.extend([MenuItem::separator(), MenuItem::action("Exit", Quit)]);
-        vec![Menu::new("File").items(file), edit, view]
+        vec![
+            Menu::new("File").items(file),
+            edit,
+            view,
+            terminal,
+            settings,
+        ]
     }
 }

@@ -78,7 +78,7 @@ impl Workspace {
                             .id(("menu-item", index))
                             .px_3()
                             .py_1()
-                            .hover(|style| style.bg(theme.accent).text_color(gpui::white()))
+                            .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                                 this.open_menu = None;
                                 cx.notify();

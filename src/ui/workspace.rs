@@ -12,18 +12,26 @@ use std::{
 };
 
 use gpui::{
-    App, Context, Entity, MouseButton, MouseDownEvent, PathPromptOptions, PromptLevel, Window,
-    deferred, div, prelude::*, px,
+    App, Context, Div, Entity, FocusHandle, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
+    Point, PromptLevel, Stateful, Window, WindowAppearance, deferred, div, prelude::*, px,
 };
 
 use super::{
     alert,
     editor::Editor,
-    sidebar::{Sidebar, SidebarEvent},
-    theme::theme,
+    layout::{
+        EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT, PANEL_HEIGHT, PANEL_MIN_HEIGHT,
+        SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
+    },
+    resize::{Edge, follow, grip},
+    sidebar::{Sidebar, SidebarEvent, SidebarView},
+    terminal::{TerminalEvent, TerminalPanel},
+    theme::{is_dark, set_dark, theme},
 };
+use crate::app::menus::{MenuState, menus};
 use crate::model::{
     paths::{display_name, workspace_name},
+    settings::{self, Settings, ThemeChoice},
     watch::{DiskChange, DiskWatcher},
     workspace_file,
 };
@@ -39,6 +47,15 @@ pub enum Picker {
     AddFolders,
     OpenWorkspace,
     SaveWorkspace,
+}
+
+/// The lines of the window that can be dragged.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Dragged {
+    /// Between the sidebar and the text.
+    Sidebar,
+    /// Between the text and the panel under it.
+    Panel,
 }
 
 pub struct Workspace {
@@ -60,6 +77,20 @@ pub struct Workspace {
     /// Counts the times the folders to watch were set, so that when two
     /// are set close together the later one wins.
     watching: Arc<AtomicU64>,
+    /// The terminals, in a panel under the text when there are any.
+    pub(crate) terminals: Entity<TerminalPanel>,
+    /// How wide the sidebar is.
+    sidebar_width: f32,
+    /// How tall the panel under the text is, when it is there.
+    panel_height: f32,
+    /// The line being dragged to resize what is on either side of it, and
+    /// how far from it the pointer took hold.
+    dragged: Option<(Dragged, f32)>,
+    /// Which colours the user asked for.
+    theme: ThemeChoice,
+    /// Where what the user chose is kept between runs, once
+    /// [`Workspace::use_settings`] has been called.
+    settings_file: Option<PathBuf>,
 }
 
 impl Workspace {
@@ -89,7 +120,24 @@ impl Workspace {
             },
         )
         .detach();
-        Self {
+        let terminals = cx.new(TerminalPanel::new);
+        // The panel takes room from the text when it has a terminal.
+        cx.observe(&terminals, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &terminals,
+            window,
+            |this, _, event: &TerminalEvent, window, cx| match event {
+                TerminalEvent::Left(ended) => {
+                    this.keyboard_left_terminal(ended.as_ref(), window, cx)
+                }
+            },
+        )
+        .detach();
+        // With no choice of its own, the app goes dark and light with the
+        // system.
+        cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx))
+            .detach();
+        let mut this = Self {
             workspace_file: None,
             sidebar,
             editor,
@@ -101,7 +149,218 @@ impl Workspace {
             pickers_shown: Vec::new(),
             watcher: None,
             watching: Arc::new(AtomicU64::new(0)),
+            terminals,
+            sidebar_width: SIDEBAR_WIDTH,
+            panel_height: PANEL_HEIGHT,
+            dragged: None,
+            theme: ThemeChoice::default(),
+            settings_file: None,
+        };
+        this.apply_theme(window, cx);
+        this
+    }
+
+    /// Shows the folders, or what git says of them, in the sidebar.
+    pub fn show_in_sidebar(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.show(view, cx));
+    }
+
+    // ---- Terminals ----
+
+    /// The terminals, in the panel under the text.
+    pub fn terminals(&self) -> &Entity<TerminalPanel> {
+        &self.terminals
+    }
+
+    /// Opens one more terminal in the panel under the text.
+    pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminals
+            .update(cx, |terminals, cx| terminals.new_terminal(window, cx));
+    }
+
+    /// Shows or hides the panel under the text.
+    pub fn toggle_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.terminals
+            .update(cx, |terminals, cx| terminals.toggle(window, cx));
+    }
+
+    /// A terminal that may have had the keyboard is gone, or hidden: the
+    /// keys go to the next one, or back to the text.
+    fn keyboard_left_terminal(
+        &mut self,
+        ended: Option<&FocusHandle>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.terminals.read(cx).is_open();
+        if open && ended.is_some_and(|ended| !ended.is_focused(window)) {
+            // Something else has the keyboard, and keeps it.
+            return;
         }
+        if open {
+            self.terminals.update(cx, |terminals, cx| {
+                terminals.show(terminals.active(), window, cx)
+            });
+        } else {
+            self.editor.update(cx, |editor, cx| {
+                editor.focus_pane_at(editor.active_pane(), window, cx)
+            });
+        }
+    }
+
+    // ---- Sizes ----
+
+    /// How wide the sidebar was last dragged to be.
+    pub fn sidebar_width(&self) -> f32 {
+        self.sidebar_width
+    }
+
+    /// How tall the panel under the text was last dragged to be.
+    pub fn panel_height(&self) -> f32 {
+        self.panel_height
+    }
+
+    /// The widest the sidebar can be in a window of this size.
+    fn most_sidebar(&self, window: &Window) -> f32 {
+        let window_width = f32::from(window.viewport_size().width);
+        (window_width - EDITOR_MIN_WIDTH).max(SIDEBAR_MIN_WIDTH)
+    }
+
+    /// The tallest the panel can be in a window of this size.
+    fn most_panel(&self, window: &Window) -> f32 {
+        let menu_bar = if self.in_window_menu {
+            MENU_BAR_HEIGHT
+        } else {
+            0.
+        };
+        let window_height = f32::from(window.viewport_size().height);
+        (window_height - menu_bar - EDITOR_MIN_HEIGHT).max(PANEL_MIN_HEIGHT)
+    }
+
+    /// A strip to take hold of the line `dragged` by.
+    fn render_grip(
+        &self,
+        id: &'static str,
+        edge: Edge,
+        dragged: Dragged,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let held = self.dragged.is_some_and(|(held, _)| held == dragged);
+        let workspace = cx.entity();
+        grip(id, edge, held, move |event, window, cx| {
+            workspace.update(cx, |this, cx| {
+                // How far from the line it was taken hold of, so that the
+                // line does not jump to the pointer.
+                let offset = match dragged {
+                    Dragged::Sidebar => f32::from(event.position.x) - this.sidebar_width,
+                    Dragged::Panel => {
+                        f32::from(window.viewport_size().height - event.position.y)
+                            - this.panel_height
+                    }
+                };
+                this.dragged = Some((dragged, offset));
+                cx.notify();
+            })
+        })
+    }
+
+    /// The line being dragged goes to `position`.
+    fn drag_to(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        match self.dragged {
+            Some((Dragged::Sidebar, offset)) => {
+                self.sidebar_width = (f32::from(position.x) - offset)
+                    .clamp(SIDEBAR_MIN_WIDTH, self.most_sidebar(window));
+            }
+            Some((Dragged::Panel, offset)) => {
+                let from_bottom = f32::from(window.viewport_size().height - position.y);
+                self.panel_height =
+                    (from_bottom - offset).clamp(PANEL_MIN_HEIGHT, self.most_panel(window));
+            }
+            None => return,
+        }
+        cx.notify();
+    }
+
+    fn stop_dragging(&mut self, cx: &mut Context<Self>) {
+        if self.dragged.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    // ---- Settings ----
+
+    /// Starts from `settings`, and keeps what the user chooses from now on
+    /// in `file`. Only `main.rs` calls this, so the UI test never touches
+    /// the settings of whoever runs it.
+    pub fn use_settings(
+        &mut self,
+        file: Option<PathBuf>,
+        settings: Settings,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.settings_file = file;
+        self.theme = settings.theme;
+        self.apply_theme(window, cx);
+    }
+
+    /// Which colours the user asked for.
+    pub fn theme_choice(&self) -> ThemeChoice {
+        self.theme
+    }
+
+    /// Whether the window is drawn in the dark colours.
+    pub fn is_dark(&self) -> bool {
+        is_dark()
+    }
+
+    /// Draws the app in the colours of `theme` from now on, and remembers
+    /// the choice for the next run.
+    pub fn set_theme(&mut self, theme: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+        self.theme = theme;
+        self.apply_theme(window, cx);
+        let Some(file) = self.settings_file.clone() else {
+            return;
+        };
+        let settings = Settings { theme };
+        // Not being able to remember the choice is no reason to bother the
+        // user: it holds until the app is closed.
+        cx.background_spawn(async move {
+            settings::save(&file, &settings).ok();
+        })
+        .detach();
+    }
+
+    /// Brings the colours in line with the choice and, when that leaves
+    /// it to the system, with the system.
+    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // The frame of the window follows the choice too (on macOS; other
+        // systems keep theirs).
+        cx.set_window_appearance(match self.theme {
+            ThemeChoice::System => None,
+            ThemeChoice::Dark => Some(WindowAppearance::Dark),
+            ThemeChoice::Light => Some(WindowAppearance::Light),
+        });
+        let system_is_dark = matches!(
+            cx.window_appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        set_dark(self.theme.is_dark(system_is_dark));
+        // Every part of the window reads the colours as it is drawn.
+        window.refresh();
+        self.update_menus(cx);
+    }
+
+    /// Makes the menus again, for the ticks in them to show what is on.
+    pub(crate) fn update_menus(&self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        cx.set_menus(menus(MenuState {
+            word_wrap: editor.wraps_words(),
+            wrap_tabs: editor.wraps_tabs(),
+            theme: self.theme,
+        }));
+        cx.notify();
     }
 
     // ---- Changes on disk ----
@@ -141,10 +400,14 @@ impl Workspace {
 
     /// Watches the folders that are open now, and no others.
     fn watch_folders(&mut self, cx: &mut Context<Self>) {
+        let folders = self.folders(cx);
+        // New terminals start in the first of them.
+        let first = folders.first().cloned();
+        self.terminals
+            .update(cx, |terminals, _| terminals.set_folder(first));
         let Some(watcher) = self.watcher.clone() else {
             return;
         };
-        let folders = self.folders(cx);
         let turn = self.watching.fetch_add(1, Ordering::SeqCst) + 1;
         let latest = self.watching.clone();
         // Starting to watch a folder may read the disk.
@@ -548,8 +811,16 @@ impl Workspace {
 }
 
 impl Render for Workspace {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme();
+        // What was dragged out is kept, but never shown wider or taller
+        // than a window that has since been made smaller has room for.
+        let sidebar_width = self.sidebar_width.min(self.most_sidebar(window));
+        let panel_height = self
+            .terminals
+            .read(cx)
+            .is_open()
+            .then(|| self.panel_height.min(self.most_panel(window)));
         let menu_open = self.open_menu.is_some() || self.sidebar.read(cx).context_menu().is_some();
         div()
             .size_full()
@@ -567,8 +838,71 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.sidebar.clone())
-                    .child(self.editor.clone()),
+                    .child(
+                        div()
+                            .relative()
+                            .w(px(sidebar_width))
+                            .flex_none()
+                            .h_full()
+                            .child(self.sidebar.clone())
+                            .child(self.render_grip(
+                                "sidebar-grip",
+                                Edge::Right,
+                                Dragged::Sidebar,
+                                cx,
+                            )),
+                    )
+                    .child(
+                        div()
+                            .relative()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                // The editor fills the width of a row.
+                                div()
+                                    .relative()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .flex()
+                                    .child(self.editor.clone())
+                                    .children(panel_height.map(|_| {
+                                        self.render_grip(
+                                            "editor-grip-bottom",
+                                            Edge::Bottom,
+                                            Dragged::Panel,
+                                            cx,
+                                        )
+                                    })),
+                            )
+                            .children(panel_height.map(|height| {
+                                div()
+                                    .relative()
+                                    .h(px(height))
+                                    .flex_none()
+                                    .child(self.terminals.clone())
+                                    .child(self.render_grip(
+                                        "panel-grip",
+                                        Edge::Top,
+                                        Dragged::Panel,
+                                        cx,
+                                    ))
+                            }))
+                            .child(self.render_grip(
+                                "editor-grip",
+                                Edge::Left,
+                                Dragged::Sidebar,
+                                cx,
+                            )),
+                    ),
+            )
+            // Hears the mouse all over the window while a line is dragged.
+            .children(
+                self.dragged
+                    .is_some()
+                    .then(|| follow(cx.entity(), Self::drag_to, Self::stop_dragging)),
             )
             .when(menu_open, |root| {
                 // Covers the window under the open menu, so a click anywhere

@@ -529,7 +529,7 @@ impl Editor {
                 .rounded_sm()
                 .cursor_pointer()
                 .when(on, |button| {
-                    button.bg(theme.accent).text_color(gpui::white())
+                    button.bg(theme.accent).text_color(theme.on_accent)
                 })
                 .hover(|style| style.bg(hovered))
                 .child(label)

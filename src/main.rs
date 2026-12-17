@@ -3,7 +3,7 @@
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use orion::ui::workspace::Workspace;
+use orion::{model::settings, ui::workspace::Workspace};
 
 fn main() {
     // `orion <folder>...` opens those folders straight away, and
@@ -12,6 +12,13 @@ fn main() {
         .skip(1)
         .filter_map(|arg| std::path::absolute(arg).ok())
         .collect();
+
+    // Read before the window opens, for it to open in the colours chosen.
+    let settings_file = settings::default_file();
+    let settings = settings_file
+        .as_deref()
+        .map(settings::load)
+        .unwrap_or_default();
 
     application().run(move |cx: &mut App| {
         orion::init(cx);
@@ -26,9 +33,10 @@ fn main() {
             }),
             ..Default::default()
         };
-        cx.open_window(options, |window, cx| {
+        cx.open_window(options, move |window, cx| {
             let workspace = cx.new(|cx| {
                 let mut workspace = Workspace::new(window, cx);
+                workspace.use_settings(settings_file.clone(), settings, window, cx);
                 workspace.watch_disk(cx);
                 workspace.open_paths(paths, window, cx);
                 workspace

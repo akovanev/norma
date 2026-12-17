@@ -112,10 +112,15 @@ pub fn changes() {
     );
     ui.screenshot("changes");
 
-    // Clicking a file shows it. Above the list are the name of the
-    // repository, the message of a commit and the buttons.
+    // Clicking a file shows what changed in it; clicking twice shows the
+    // file. Above the list are the name of the repository, the message of
+    // a commit and the buttons.
     ui.click(60., row_y(6));
+    assert_eq!(ui.tab_titles(), ["README.md ↔ Changes"]);
+    assert_eq!(ui.file(), None);
+    ui.double_click(60., row_y(6));
     assert!(ui.file().is_some_and(|file| file.starts_with("README.md:")));
+    assert_eq!(ui.tab_titles(), ["README.md ↔ Changes", "README.md"]);
 
     // The + at the end of a row stages its file, the − takes it back.
     ui.mouse_move_free(100., row_y(6));
@@ -306,7 +311,9 @@ pub fn committing() {
 
     // Discarding the changes in a file puts it back as git has it, along
     // with what was typed in it a moment ago and not saved yet.
-    ui.click(60., row_y(5));
+    let at = (60., row_y(5));
+    ui.right_click(at.0, at.1);
+    ui.click_context_item(at, 0, 0);
     ui.wait_until("notes.txt to be shown", |ui| {
         ui.file().is_some_and(|file| file == "notes.txt: less|")
     });

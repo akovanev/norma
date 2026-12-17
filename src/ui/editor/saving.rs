@@ -339,6 +339,13 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // A tab that shows what changed in a file has nothing to save.
+        if self.is_diff(id) {
+            if let Some(pane) = self.pane_index(pane) {
+                self.close_diff_tab(pane, id, cx);
+            }
+            return;
+        }
         let tabs = self
             .panes
             .iter()
@@ -356,14 +363,16 @@ impl Editor {
     /// Closes the tab being shown in the active pane; see
     /// [`Editor::close_tab`].
     pub fn close_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(id) = self.file().map(|file| file.id) {
-            self.close_tab(self.panes[self.active_pane].id, id, window, cx);
+        let pane = &self.panes[self.active_pane];
+        if let Some(id) = pane.tab().map(|tab| tab.file) {
+            self.close_tab(pane.id, id, window, cx);
         }
     }
 
     /// Closes every file, saving first. A file whose changes can't be saved
     /// stays open, marked in its tab.
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.close_diffs(cx);
         let ids: Vec<FileId> = self.files.iter().map(|file| file.id).collect();
         for id in ids {
             let Some(file) = self.file_by_id(id) else {

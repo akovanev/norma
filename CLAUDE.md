@@ -38,18 +38,24 @@ both (`default-members`).
     loading, exact contents for saving. Counts its changes (`revision`) and
     remembers the first line changed (`take_changed_from`).
   - `syntax.rs` — colouring: a hand-written lexer per language (Python,
-    JavaScript, TypeScript, JSON, HTML, Markdown; Rust and C# in
+    JavaScript, TypeScript, JSON, HTML, Markdown; Rust, C# and Go in
     `syntax/`) that reads one line and hands on what the next line starts
     inside; `Highlighter` keeps those.
   - `find.rs` — every place some text is in a buffer, with or without
     regard to capitals and whole words.
   - `wrap.rs` — which rows each line takes when long lines are wrapped,
     or folded away.
+  - `diff.rs` — what differs between two texts by line: hunks (Myers,
+    hand-written), the marks for the lines of the newer text, and the rows
+    of a unified view. Lines are counted as `Buffer` counts them.
   - `fold.rs` — what can be folded away under a line (by how the lines
     are indented), and which lines are folded.
   - `watch.rs` — hears of changes other programs make in the open folders
     (the `notify` crate), on a thread of its own.
   - `file_tree.rs` — the tree of open folders, as a flat list of visible rows.
+  - `file_icon.rs` — which icon a name gets (`FileIcon::of`): whole names
+    first, then what follows the last dot; kept in the tree's `Row` when
+    it is listed.
   - `file_ops.rs` — create, rename, trash, safe write, and write only if
     the file is unchanged on disk. Blocking.
   - `workspace_file.rs` — `.orion-workspace` files (JSON).
@@ -57,21 +63,36 @@ both (`default-members`).
     in a JSON file between runs.
   - `git.rs` — what git says of a folder: runs the `git` program
     (`status --porcelain=v2`), and stages, unstages, discards, commits
-    and pushes. Blocking.
+    and pushes; and the text git keeps of a file, staged or committed
+    (`file_text`, through `cat-file --batch`), and of the file on disk
+    (`working_text`). Blocking.
+  - `session.rs` — what was left open in a workspace, kept between runs:
+    its terminals (number, name, folder, which is shown, whether the panel
+    is, its height). One JSON file per workspace file or set of folders,
+    in `sessions/` beside the settings; `Store` writes them, newest turn
+    wins. Blocking.
   - `terminal.rs` and `terminal/` — a shell and the screen it draws on
     (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
-    of its own per terminal; keys as the bytes a terminal sends.
+    of its own per terminal; keys as the bytes a terminal sends; `folder()`
+    says where the shell is now (macOS only).
   - `text_field.rs`, `paths.rs` — small helpers.
 - `src/ui/` — the window.
   - `workspace.rs` — root view: the workspace file, pickers, the title,
     watching the disk, quitting. `menu_bar.rs` is its in-window menu bar.
   - `sidebar.rs` — the `Sidebar` view: the row that switches between
     Explorer and Git, the tree, its selection (which follows the file
-    being shown), reading folders. `tree_actions.rs` is its context menu
+    being shown), reading folders, the New File and New Folder buttons
+    above the tree and the icon beside each name. `tree_actions.rs` is its context menu
     and what the items do. `git_view.rs` is the colours git gives the
     names in the tree, the list of staged and changed files with its own
-    items of that menu, and the message and buttons that commit and push.
-  - `terminal.rs` — the `TerminalPanel` view under the text: tabs, the +
+    items of that menu, and the message and buttons that commit and push;
+    a click on a row shows what changed in its file (`open_git_row`), a
+    double click or the menu shows the file.
+  - `icons.rs` — the icons: SVG files in `assets/icons/`, kept inside the
+    program (`Assets`, GPUI's `AssetSource`), the file each kind is drawn
+    from (`icon_path`), and `icon()` which draws one.
+  - `terminal.rs` — the `TerminalPanel` view under the text: tabs (double
+    click or right click to name one; `session`/`restore` remember them), the +
     and × buttons, the `Screen` element that draws a terminal, keys,
     selection.
   - `resize.rs` — the strips along the lines between parts of the window
@@ -89,10 +110,18 @@ both (`default-members`).
     clipboard), `find.rs` (the find and replace bar), `folding.rs`
     (folding from the gutter, the menu and the keyboard), `input.rs`
     (typed text from the system), `display.rs` (how a line is drawn and
-    measured, and the gutter).
+    measured, and the gutter), `changes.rs` (the staged text of each open
+    file, the marks beside the lines that differ from it, and the one
+    queue git is asked through), `diff_view.rs` (the tab that shows what
+    changed in a file).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
   `system_menu.rs` keeps macOS from adding AutoFill and Start Dictation to
-  the Edit menu (the only use of `objc2`).
+  the Edit menu; `icon.rs` shows the app's icon in the Dock (the two uses
+  of `objc2`).
+- `assets/` — `icons/` (the SVGs of the tree) and `icon/` (the app's icon:
+  `draw.swift` draws it, `make.sh` makes `orion-512.png` for the Dock and
+  `orion.ico`, which `build.rs` puts into the Windows executable as icon 1,
+  the one GPUI's windows load).
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
 
 ## Rules that are easy to break
@@ -227,6 +256,79 @@ both (`default-members`).
 - **The split button is beside the row of tabs, not in it**: the row
   scrolls, and `pane_tab_bounds` counts its children.
 
+- **A tab may show a comparison, not a file.** Its `Tab::file` is then the
+  id of a `DiffView` in `Editor::diffs`, which no `OpenFile` has, so
+  everything that walks `files` skips it. Anything that walks `pane.tabs`
+  or takes a tab's id must handle both (`is_diff`); `shown()` and `file()`
+  are `None` on such a tab. A comparison is never saved or dirty, and
+  nothing typed reaches it: its body has the key context `Diff`, not
+  `Editor`.
+- **The marks beside the lines are against what is staged, and against the
+  buffer, not the file on disk.** They are worked out on a background
+  thread when a shown file's `revision` is not the one they are for
+  (`mark_changes`, called as the file is drawn). A result is dropped
+  unless the file's generation and staged text are still the same:
+  revisions start over when a file is read again. "Nothing to compare
+  with" is a settled state, or git would be asked at every frame. Added
+  and modified lines are both green (the owner's choice); the model still
+  tells them apart.
+- **The editor asks git through one queue (`ask_git`)**, one process at a
+  time: staged texts and comparisons. It is fed when a file is read or
+  renamed and when `Sidebar::refresh_git` is done (`git_changed`,
+  `refresh_diffs`). The sidebar's own questions are apart.
+- The strip for a changed line is in the fold-mark strip's left edge; the
+  gutter is no wider for it. The fold mark has a hitbox only for the
+  cursor; clicks are still taken by position (`fold_mark_at`).
+- "Open File" in the header of a comparison is clicked by position in
+  `tests/ui/changes.rs` (`DIFF_OPEN_WIDTH`, `DIFF_OPEN_RIGHT`), and the
+  git rows there too.
+- **An SVG is drawn as a mask in one colour.** The colour has to be set on
+  the svg itself (`icons::icon`), from the theme; it does not take the
+  colour of the text around it, and colours inside the file are ignored.
+  Icons differ by shape; no `<text>` in an SVG. They are asked for by a
+  static path (`svg().path`), not `svg().data`, which copies and hashes
+  the bytes each time a row is drawn.
+- **The app must be given `Assets`** in both `main.rs` (`with_assets`) and
+  the UI test's harness, or nothing is drawn where an icon should be and
+  nothing fails. A new `FileIcon` needs `FileIcon::ALL`,
+  `icons::icon_path`, the file in `ICONS` and `theme::icon_color`. Icons
+  are in the tree only, not in the row of tabs.
+- **The buttons above the tree are clicked by position** in
+  `tests/ui/tree.rs` (`layout::tree_button_center`), and act on the click,
+  not the press, which is what closes a name field that is open. They
+  make things where `Sidebar::new_item_target` says, which reads the
+  tree's rows, never the disk.
+- Remove Folder from Workspace on the empty part of the sidebar takes out
+  the folder of the selected row, or the only one (`folder_to_remove`);
+  with several and nothing selected the item is not there.
+- **The terminals of a workspace are remembered in the app's own folder,
+  never in the `.orion-workspace` file.** Only `main.rs` says where
+  (`use_sessions`), so the UI test never reads or writes what is
+  remembered for whoever runs it; without it, terminals stay when
+  something else is opened.
+- **Opening something else (`open_folders`, `open_workspace`, the first
+  folders of an empty window) leaves one session and enters another**:
+  `leave_session` ends the terminals, `enter_session` saves the old and
+  reads the new on one background task. Adding or removing a folder and
+  saving the workspace keep the terminals and only re-save. While
+  `restoring`, nothing is saved, and only `TerminalEvent::Changed` may
+  save "no terminals", or a remembered session is erased before it is
+  read.
+- **What is remembered is saved on `TerminalEvent::Changed`, not on the
+  panel's `notify`**, which fires on every byte a shell writes. The quit
+  hook and `may_close` save synchronously; the panel keeps what it had
+  (`at_quit`) because its shells are dropped in its own quit hook.
+- **Restoring does not go through `show`**: it keeps numbers, sets
+  `active` and `open` once, and takes no keyboard. A panel that was hidden
+  keeps its terminals `waiting` until first shown.
+- **The name of a terminal is typed in the panel's header, outside
+  `Terminal` and `Editor`**, in the sidebar's key context `NameInput`. A
+  click in the field must not reach the tab (`stop_propagation`), or the
+  terminal takes the keyboard back. The first tab of the panel and the
+  items of its menu are clicked by position in `tests/ui/terminals.rs`.
+- **The app's icon is set as the app starts** (`app::show_in_dock`, from
+  `main.rs` only), since there is no bundle to take it from.
+
 ## Checking UI work
 
 The live window cannot be seen or clicked from a Claude session on this
@@ -276,7 +378,11 @@ leave the newest step uncommitted and say so.
   second key of the pane shortcuts before it reaches the shell.
 - Git: the list shows, stages, unstages and discards, and what is staged
   (or everything, when nothing is) is committed and pushed. There is no
-  pull or fetch, no amending, no diff, and no marks in the gutter. The
+  pull or fetch and no amending. What changed in a file is a read-only
+  unified view with no selection, copy or find, read again when git is
+  (not at each key); the marks in the gutter are against the raw staged
+  text (no filters or LFS), lag typing by one comparison, and a new file
+  has none. The
   message of a commit is one line, typed in a field with the limits of
   the sidebar's name field. A commit is made with the user's own git
   settings (identity, signing, hooks); what git says when it fails is
@@ -301,8 +407,14 @@ leave the newest step uncommitted and say so.
   the view scrolls or a key is typed. The user's own shell (a login
   shell through `/usr/bin/login` on macOS) was never run by the tests,
   nor a full-screen program such as vim; both need trying by hand.
-  Each terminal's thread holds a 1 MiB read buffer. Terminals are not
-  restored on the next run.
+  Each terminal's thread holds a 1 MiB read buffer. Terminals come
+  back with the workspace (names, order, folder, the panel's height), not
+  their scrollback or what ran in them. The folder is where the shell was
+  at the last save or at quitting, on macOS; elsewhere, where it was
+  started. Opening another folder or workspace ends the running terminals
+  without asking. Session files are never removed. Cmd/Ctrl+V does not
+  paste into the name field (Edit → Paste does). Restoring at start, the
+  real login shell and Dock → Quit were not tried by hand.
 - Theme: one dark and one light set, after VS Code's; the choice is the
   only setting, in `~/Library/Application Support/Orion/settings.json`
   (`%APPDATA%\Orion` on Windows). Following the system while the app
@@ -321,7 +433,16 @@ leave the newest step uncommitted and say so.
   folded, every line is looked at again after each change, as with Word
   Wrap. After more than 256 changes to the lines between two frames
   (never by typing) the folds are dropped.
-- The sizes dragged out (sidebar, panes, panel) are not remembered.
+- The sizes dragged out (sidebar, panes) are not remembered.
+- Icons in the tree: one colour each, told from the name alone; none in
+  tabs or the git list. The New File and New Folder buttons have no
+  tooltip and are always shown. Only seen in the headless window; `main.rs`
+  giving the app its `Assets` is only compile-checked.
+- The mouse cursor over the fold marks was never seen (the headless test
+  can't read it). Neither was the app's icon in the Dock. The icon in the
+  Windows executable is untried, and its small sizes are PNG inside the
+  `.ico`, which an old resource compiler may refuse. There is no `.app`
+  bundle, so Finder shows no icon for the program itself.
 - Dock → Quit and logout save through GPUI's quit hook (macOS
   `applicationWillTerminate`; read in the source, not tried by hand), but
   can't ask or wait: a file that can't be saved there (changed on disk,
@@ -370,7 +491,10 @@ leave the newest step uncommitted and say so.
   colour; a `/` after `}` is taken as division. In Rust, a turbofish call
   is a name and an attribute over several lines is not coloured; in C#,
   an interpolated string is one colour and ends at a quote inside its
-  braces. Only the eight languages listed under Layout.
+  braces; in Go, a capitalised name is a type unless a type or a colon
+  follows it (so an exported value is a type), a type of another package
+  is told from a field only by what is around it, and a conversion is a
+  function. Only the nine languages listed under Layout.
 - The first time a line far down a large file is drawn, every line above it
   is lexed on the UI thread (once; edits only redo from the changed line
   to what is on screen). Lines over 20,000 bytes are not coloured.
@@ -389,5 +513,5 @@ leave the newest step uncommitted and say so.
    Wrap and Wrap Tabs, in the workspace file or beside it.
 3. More languages for the colouring; the search, the first lexing and the
    wrapping of a large file off the UI thread.
-4. Git: a view of what changed in a file, marks in the gutter, pull and
-   fetch, a message of several lines. Split downwards.
+4. Git: pull and fetch, a message of several lines, selection and find in
+   the view of what changed. Split downwards.

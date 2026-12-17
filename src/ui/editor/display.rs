@@ -28,6 +28,13 @@ pub(crate) const FONT_SIZE: f32 = 13.;
 /// Width of the strip at the right of the gutter, between the line numbers
 /// and the text, where the mark that folds a line is drawn and clicked.
 pub(super) const FOLD_MARK_WIDTH: f32 = 16.;
+/// The strip that marks a changed line is in that strip too, at its left
+/// edge, beside the mark that folds: the gutter is no wider for it.
+const CHANGE_MARK_LEFT: f32 = 1.;
+const CHANGE_MARK_WIDTH: f32 = 3.;
+/// The nick that marks where lines are gone.
+const DELETED_MARK_WIDTH: f32 = 7.;
+const DELETED_MARK_HEIGHT: f32 = 4.;
 /// Width of one character of the code font at [`FONT_SIZE`], rounded up.
 pub(super) const CHAR_WIDTH: f32 = 8.;
 
@@ -61,18 +68,27 @@ pub(super) fn shape(text: SharedString, window: &mut Window) -> ShapedLine {
         .shape_line(text, px(FONT_SIZE), &[run], None)
 }
 
-/// What the gutter shows beside the first row of a line.
+/// What the gutter shows beside a row.
 pub(super) struct RowMark {
-    /// The number of the line, from 1.
-    pub number: usize,
+    /// The number of the line, from 1; `None` for a row that carries a
+    /// line on.
+    pub number: Option<usize>,
     /// Whether what follows the line is folded away under it; `None` for
     /// a line with nothing to fold.
     pub folded: Option<bool>,
+    /// The line differs from what git has staged, or a line folded away
+    /// under it does.
+    pub changed: bool,
+    /// Lines that git has are gone from right above this row.
+    pub deleted_above: bool,
+    /// Lines that git has are gone from right under this row: from the
+    /// end of the file, or from among the lines folded away under it.
+    pub deleted_below: bool,
 }
 
-/// The line numbers, and the marks that fold. Drawn over the left edge of
-/// the list instead of inside its rows, so they stay in place when the text
-/// is scrolled sideways.
+/// The line numbers, the marks that fold and the marks for lines that are
+/// changed. Drawn over the left edge of the list instead of inside its
+/// rows, so they stay in place when the text is scrolled sideways.
 pub(super) struct Gutter {
     pub width: Pixels,
     pub editor: Entity<Editor>,
@@ -92,7 +108,6 @@ impl UniformListDecoration for Gutter {
         cx: &mut App,
     ) -> AnyElement {
         let theme = theme();
-        // A row that carries a line on has no number.
         let marks = self
             .editor
             .read(cx)
@@ -109,40 +124,69 @@ impl UniformListDecoration for Gutter {
             .font_family(CODE_FONT)
             .text_size(px(FONT_SIZE))
             .text_color(theme.text_muted)
-            .children(
-                visible_range
-                    .zip(marks)
-                    .filter_map(|(row, mark)| Some((row, mark?)))
-                    .map(|(row, mark)| {
-                        // What follows the line can be folded away under
-                        // it, or is.
-                        let fold = mark.folded.map(|folded| {
-                            div()
-                                .absolute()
-                                .top_0()
-                                .right_0()
-                                .w(px(FOLD_MARK_WIDTH))
-                                .h_full()
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .text_size(px(11.))
-                                .when(folded, |mark| mark.text_color(theme.text))
-                                .child(if folded { "▸" } else { "▾" })
-                        });
-                        div()
-                            .absolute()
-                            .top(item_height * row as f32 + scroll_offset.y)
-                            .h(item_height)
-                            .w_full()
-                            .pr(px(FOLD_MARK_WIDTH))
-                            .flex()
-                            .items_center()
-                            .justify_end()
-                            .child(mark.number.to_string())
-                            .children(fold)
-                    }),
-            )
+            .children(visible_range.zip(marks).map(|(row, mark)| {
+                // What follows the line can be folded away under it, or
+                // is. The hand shows that the mark can be clicked; the
+                // click itself is taken by where it is (`fold_mark_at`).
+                let fold = mark.folded.map(|folded| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right_0()
+                        .w(px(FOLD_MARK_WIDTH))
+                        .h_full()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_size(px(11.))
+                        .cursor_pointer()
+                        .when(folded, |mark| mark.text_color(theme.text))
+                        .child(if folded { "▸" } else { "▾" })
+                });
+                // A strip down the row of a line that is changed, between
+                // the number and the mark that folds.
+                let changed = mark.changed.then(|| {
+                    div()
+                        .absolute()
+                        .top_0()
+                        .right(px(FOLD_MARK_WIDTH - CHANGE_MARK_LEFT - CHANGE_MARK_WIDTH))
+                        .w(px(CHANGE_MARK_WIDTH))
+                        .h_full()
+                        .bg(theme.line_changed)
+                });
+                // Where lines are gone, a nick on the line between rows.
+                let deleted = |below: bool| {
+                    let nick = div()
+                        .absolute()
+                        .right(px(FOLD_MARK_WIDTH - CHANGE_MARK_LEFT - DELETED_MARK_WIDTH))
+                        .w(px(DELETED_MARK_WIDTH))
+                        .h(px(DELETED_MARK_HEIGHT))
+                        .bg(theme.lines_deleted);
+                    if below {
+                        nick.bottom(px(-DELETED_MARK_HEIGHT / 2.))
+                    } else if row == 0 {
+                        // Nothing above the first row to draw half of it
+                        // on.
+                        nick.top_0()
+                    } else {
+                        nick.top(px(-DELETED_MARK_HEIGHT / 2.))
+                    }
+                };
+                div()
+                    .absolute()
+                    .top(item_height * row as f32 + scroll_offset.y)
+                    .h(item_height)
+                    .w_full()
+                    .pr(px(FOLD_MARK_WIDTH))
+                    .flex()
+                    .items_center()
+                    .justify_end()
+                    .children(mark.number.map(|number| number.to_string()))
+                    .children(fold)
+                    .children(changed)
+                    .children(mark.deleted_above.then(|| deleted(false)))
+                    .children(mark.deleted_below.then(|| deleted(true)))
+            }))
             .into_any_element()
     }
 }

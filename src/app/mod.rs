@@ -1,9 +1,11 @@
 //! Application-wide setup: actions, menus and keyboard shortcuts.
 
 pub mod actions;
+mod icon;
 pub mod menus;
 mod system_menu;
 
+pub use icon::show_in_dock;
 pub use system_menu::keep_edit_menu_plain;
 
 use crate::ui::{

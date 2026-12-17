@@ -2,6 +2,7 @@
 
 pub mod editor;
 pub mod git_view;
+pub mod icons;
 pub mod layout;
 mod menu_bar;
 mod resize;

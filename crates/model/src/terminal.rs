@@ -69,6 +69,10 @@ pub struct Terminal {
     /// The shell's process, which also names its process group.
     #[cfg(unix)]
     pid: Option<u32>,
+    /// Another hold on this end of the shell's wire, to ask which program
+    /// has the terminal now.
+    #[cfg(target_os = "macos")]
+    wire: Option<std::fs::File>,
 }
 
 /// What the reading thread and the terminal both know.
@@ -286,6 +290,8 @@ impl Terminal {
         let pty = open_pty(&pty_options(&options), size)?;
         #[cfg(unix)]
         let pid = Some(pty.child().id());
+        #[cfg(target_os = "macos")]
+        let wire = pty.file().try_clone().ok();
         // `true`: what the shell wrote last is still read after it ended.
         let event_loop = EventLoop::new(term.clone(), listener, pty, true, false)?;
         let _ = shared.sender.set(event_loop.channel());
@@ -302,6 +308,8 @@ impl Terminal {
             rows: size.rows,
             #[cfg(unix)]
             pid,
+            #[cfg(target_os = "macos")]
+            wire,
         })
     }
 
@@ -320,6 +328,8 @@ impl Terminal {
             rows: size.rows,
             #[cfg(unix)]
             pid: None,
+            #[cfg(target_os = "macos")]
+            wire: None,
         }
     }
 
@@ -404,6 +414,31 @@ impl Terminal {
         *locked(&self.shared.exited)
     }
 
+    /// The folder the shell is in now, where the system can say: on macOS
+    /// the folder of the program that has the terminal, which is the shell
+    /// at its prompt (the shell may have been started through another
+    /// program, so the one that was started is not asked). `None` on other
+    /// systems, with no shell, and once it has ended.
+    pub fn folder(&self) -> Option<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            if self.exited().is_some() || locked(&self.shared.exit_code).is_some() {
+                return None;
+            }
+            use std::os::fd::AsRawFd;
+            // SAFETY: asks about a descriptor this terminal holds open.
+            let front = self
+                .wire
+                .as_ref()
+                .map(|wire| unsafe { libc::tcgetpgrp(wire.as_raw_fd()) })
+                .filter(|group| *group > 0);
+            let pid = front.or(self.pid.and_then(|pid| libc::pid_t::try_from(pid).ok()))?;
+            folder_of(pid)
+        }
+        #[cfg(not(target_os = "macos"))]
+        None
+    }
+
     /// The bytes a key press sends, or `None` if the key means nothing to
     /// a terminal. `key` is the key's name as GPUI spells it and
     /// `key_char` the text the key would type, if any.
@@ -467,6 +502,42 @@ impl Drop for Terminal {
         // Windows is what ends the shell.
         let _ = sender.send(Msg::Shutdown);
     }
+}
+
+/// The folder the process `pid` is in, if it is there to be asked.
+#[cfg(target_os = "macos")]
+fn folder_of(pid: libc::pid_t) -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    // SAFETY: the structure is plain numbers and bytes, for which all
+    // zeroes is a value, and the system writes no more than its size.
+    let info = unsafe {
+        let mut info: libc::proc_vnodepathinfo = std::mem::zeroed();
+        let size = size_of::<libc::proc_vnodepathinfo>() as libc::c_int;
+        let filled = libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDVNODEPATHINFO,
+            0,
+            (&raw mut info).cast(),
+            size,
+        );
+        if filled != size {
+            return None;
+        }
+        info
+    };
+    // The path, ended by a zero byte.
+    let path: Vec<u8> = info
+        .pvi_cdir
+        .vip_path
+        .iter()
+        .flatten()
+        .map(|byte| *byte as u8)
+        .take_while(|byte| *byte != 0)
+        .collect();
+    if path.is_empty() {
+        return None;
+    }
+    Some(PathBuf::from(std::ffi::OsStr::from_bytes(&path)))
 }
 
 /// Starts the shell on a wire of its own.

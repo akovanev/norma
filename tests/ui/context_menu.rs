@@ -157,13 +157,17 @@ pub fn workspace_folders() {
     assert!(root.join("assets").is_dir());
     assert_eq!(ui.rows()[..2], ["project", "assets"]);
 
-    // The empty part of the sidebar offers adding a folder.
+    // The empty part of the sidebar offers adding a folder, and removing
+    // the one the selected row is in.
     ui.right_click(100., 550.);
-    assert_eq!(ui.context_menu().unwrap(), ["Add Folder to Workspace…"]);
+    assert_eq!(
+        ui.context_menu().unwrap(),
+        ["Add Folder to Workspace…", "Remove Folder from Workspace"]
+    );
     ui.screenshot("at-the-bottom");
     // Opened this low, the menu is moved up to fit in the window, so its
-    // item is above where the mouse was.
-    ui.click(120., 536.);
+    // items are above where the mouse was.
+    ui.click(120., 510.);
     assert_eq!(ui.pickers_shown(), [Picker::AddFolders]);
 
     // File > Save Workspace writes to the open workspace file without
@@ -192,4 +196,14 @@ pub fn workspace_folders() {
     save_workspace(&mut ui);
     assert!(!fs::read_to_string(&saved).unwrap().contains("docs"));
     ui.screenshot("folder-removed");
+
+    // From the empty part, with one folder left, it is that one that goes;
+    // with none there is nothing to remove.
+    ui.sidebar(|sidebar, window, cx| {
+        sidebar.run_tree_command(TreeCommand::RemoveFolder, None, window, cx)
+    });
+    assert!(ui.rows().is_empty());
+    assert!(root.join("notes.txt").is_file());
+    ui.right_click(100., 550.);
+    assert_eq!(ui.context_menu().unwrap(), ["Add Folder to Workspace…"]);
 }

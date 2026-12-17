@@ -860,6 +860,47 @@ mod processes {
         wait_until(&woken, "the child to be gone", || gone(child));
     }
 
+    /// The folder a shell is in is known, and follows it as it moves.
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn the_folder_a_shell_is_in_is_known() {
+        let temp = std::env::temp_dir().join(format!("orion-terminal-cwd-{}", std::process::id()));
+        std::fs::create_dir_all(temp.join("inner")).unwrap();
+        let temp = std::fs::canonicalize(temp).unwrap();
+        let (wake, woken) = channel();
+        let options = Options {
+            cwd: Some(temp.clone()),
+            shell: Some(("/bin/sh".into(), Vec::new())),
+            cols: 40,
+            rows: 10,
+            scrollback: 100,
+        };
+        let terminal = Terminal::spawn(options, move || {
+            let _ = wake.send(());
+        })
+        .expect("the shell starts");
+        wait_until(&woken, "the folder it starts in", || {
+            terminal.folder().as_deref() == Some(temp.as_path())
+        });
+        terminal.write(b"cd inner\n");
+        wait_until(&woken, "the folder it went to", || {
+            terminal.folder() == Some(temp.join("inner"))
+        });
+        // A program run from the shell has the terminal while it runs,
+        // and is where the shell was.
+        terminal.write(b"cd .. && sleep 1000\n");
+        wait_until(&woken, "the folder of what it runs", || {
+            terminal.folder().as_deref() == Some(temp.as_path())
+        });
+        // Once the shell has ended there is no one to ask.
+        terminal.write(b"\x03exit\n");
+        wait_until(&woken, "the exit", || terminal.exited().is_some());
+        assert_eq!(terminal.folder(), None);
+        // Nor is there with no shell at all.
+        assert_eq!(Terminal::detached(10, 2, 0).folder(), None);
+        std::fs::remove_dir_all(temp).ok();
+    }
+
     #[test]
     fn dropping_a_terminal_whose_program_has_ended_is_quiet() {
         let (terminal, woken) = sh("exit 0");

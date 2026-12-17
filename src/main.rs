@@ -3,7 +3,10 @@
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use orion::{model::settings, ui::workspace::Workspace};
+use orion::{
+    model::{session, settings},
+    ui::{icons::Assets, workspace::Workspace},
+};
 
 fn main() {
     // Before the system reads what it puts in the menus.
@@ -23,8 +26,10 @@ fn main() {
         .map(settings::load)
         .unwrap_or_default();
 
-    application().run(move |cx: &mut App| {
+    // The icons are inside the program; this is where they are found.
+    application().with_assets(Assets).run(move |cx: &mut App| {
         orion::init(cx);
+        orion::app::show_in_dock();
 
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
@@ -40,6 +45,7 @@ fn main() {
             let workspace = cx.new(|cx| {
                 let mut workspace = Workspace::new(window, cx);
                 workspace.use_settings(settings_file.clone(), settings, cx);
+                workspace.use_sessions(session::default_folder());
                 workspace.watch_disk(cx);
                 workspace.open_paths(paths, window, cx);
                 workspace

@@ -34,6 +34,7 @@ use super::{
 use crate::app::menus::{MenuState, menus};
 use crate::model::{
     paths::{display_name, workspace_name},
+    session::{self, Session},
     settings::{self, Settings, ThemeChoice},
     watch::{DiskChange, DiskWatcher},
     workspace_file,
@@ -99,6 +100,18 @@ pub struct Workspace {
     settings_window: Option<WindowHandle<SettingsPanel>>,
     /// Whether the Settings window was asked for and is not there yet.
     opening_settings: bool,
+    /// Where the terminals of each workspace are remembered between runs,
+    /// once [`Workspace::use_sessions`] has been called.
+    sessions: Option<Arc<session::Store>>,
+    /// Counts what was handed over to be remembered, so that what was
+    /// handed over last is what stays.
+    session_turn: u64,
+    /// Counts the times something else was opened, so that what is
+    /// remembered of one workspace is not brought back in the next.
+    session_opened: u64,
+    /// What is remembered of what was just opened is being read: until it
+    /// has been, there is nothing here to remember in its place.
+    restoring: bool,
 }
 
 impl Workspace {
@@ -124,6 +137,8 @@ impl Workspace {
                 SidebarEvent::FoldersChanged => {
                     window.set_window_title(&this.title(cx));
                     this.watch_folders(cx);
+                    // The same terminals, of other folders now.
+                    this.save_session(false, cx);
                 }
             },
         )
@@ -138,8 +153,15 @@ impl Workspace {
                 TerminalEvent::Left(ended) => {
                     this.keyboard_left_terminal(ended.as_ref(), window, cx)
                 }
+                TerminalEvent::Changed => this.save_session(true, cx),
             },
         )
+        .detach();
+        // However the app is quit, the terminals are there the next time.
+        cx.on_app_quit(|this, cx| {
+            this.save_session_now(cx);
+            async {}
+        })
         .detach();
         // With no choice of its own, the app goes dark and light with the
         // system.
@@ -165,6 +187,10 @@ impl Workspace {
             settings_file: None,
             settings_window: None,
             opening_settings: false,
+            sessions: None,
+            session_turn: 0,
+            session_opened: 0,
+            restoring: false,
         };
         this.apply_theme(cx);
         this
@@ -217,6 +243,141 @@ impl Workspace {
                 editor.focus_pane_at(editor.active_pane(), window, cx)
             });
         }
+    }
+
+    // ---- Remembering the terminals ----
+
+    /// Remembers the terminals of each workspace, and of each set of
+    /// folders opened without one, in a file of its own in `folder`, and
+    /// brings them back when it is opened again. Only `main.rs` calls
+    /// this with the app's own folder, so the UI test never touches what
+    /// is remembered for whoever runs it. Without it, terminals stay as
+    /// they are when something else is opened.
+    pub fn use_sessions(&mut self, folder: Option<PathBuf>) {
+        self.sessions = folder.map(|folder| Arc::new(session::Store::new(folder)));
+    }
+
+    /// What the terminals are remembered for: the workspace file, or
+    /// else the folders that are open.
+    fn session_key(&self, cx: &App) -> Option<session::Key> {
+        session::Key::of(self.workspace_file.as_deref(), &self.folders(cx))
+    }
+
+    /// The terminals and the panel they are in, as they are now.
+    fn session(&self, cx: &App) -> Session {
+        Session {
+            height: Some(self.panel_height),
+            ..self.terminals.read(cx).session()
+        }
+    }
+
+    /// What to remember now and what for, if there is anything to
+    /// remember it for, with its turn. No terminals are only something
+    /// to remember if `none_counts`: when the last one was just closed,
+    /// and not when there were none to begin with, or what is remembered
+    /// of folders that were just added would be forgotten.
+    fn session_to_save(
+        &mut self,
+        none_counts: bool,
+        cx: &App,
+    ) -> Option<(Arc<session::Store>, u64, session::Key, Session)> {
+        if self.restoring {
+            return None;
+        }
+        let store = self.sessions.clone()?;
+        let key = self.session_key(cx)?;
+        let session = self.session(cx);
+        if session.terminals.is_empty() && !none_counts {
+            return None;
+        }
+        self.session_turn += 1;
+        Some((store, self.session_turn, key, session))
+    }
+
+    /// Remembers the terminals as they are now, for the next time what is
+    /// open is opened. Written on a background thread.
+    fn save_session(&mut self, none_counts: bool, cx: &mut Context<Self>) {
+        let Some((store, turn, key, session)) = self.session_to_save(none_counts, cx) else {
+            return;
+        };
+        // Not being able to remember them is no reason to bother the
+        // user.
+        cx.background_spawn(async move {
+            store.save(turn, &key, &session).ok();
+        })
+        .detach();
+    }
+
+    /// The same, written before this returns. For when the app is about
+    /// to quit and nothing started now would be waited for.
+    pub fn save_session_now(&mut self, cx: &mut Context<Self>) {
+        if let Some((store, turn, key, session)) = self.session_to_save(false, cx) {
+            store.save(turn, &key, &session).ok();
+        }
+    }
+
+    /// What is open is about to be left for something else: gives what
+    /// to remember of its terminals, and ends them.
+    fn leave_session(&mut self, cx: &mut Context<Self>) -> Option<(u64, session::Key, Session)> {
+        // Without a place to remember them, they stay.
+        self.sessions.as_ref()?;
+        let leaving = self.session_to_save(false, cx);
+        // Nothing of what is opened next is remembered until what was
+        // remembered of it has been brought back.
+        self.restoring = true;
+        self.terminals
+            .update(cx, |terminals, cx| terminals.close_all(cx));
+        leaving.map(|(_, turn, key, session)| (turn, key, session))
+    }
+
+    /// Something else has been opened: remembers what was `left`, and
+    /// brings back the terminals that were there when what is open now
+    /// was last open.
+    fn enter_session(
+        &mut self,
+        left: Option<(u64, session::Key, Session)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(store) = self.sessions.clone() else {
+            return;
+        };
+        // Nothing of what was opened is remembered until what was
+        // remembered of it has been brought back.
+        self.restoring = true;
+        self.session_opened += 1;
+        let opened = self.session_opened;
+        let key = self.session_key(cx);
+        cx.spawn_in(window, async move |this, cx| {
+            let remembered = cx
+                .background_spawn(async move {
+                    // In this order: it may be the same that is opened
+                    // again.
+                    if let Some((turn, key, session)) = left {
+                        store.save(turn, &key, &session).ok();
+                    }
+                    key.and_then(|key| store.load(&key))
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                // Unless something else again was opened meanwhile.
+                if this.session_opened != opened {
+                    return;
+                }
+                this.restoring = false;
+                let Some(session) = remembered else {
+                    return;
+                };
+                if let Some(height) = session.height {
+                    this.panel_height = height.max(PANEL_MIN_HEIGHT);
+                }
+                this.terminals
+                    .update(cx, |terminals, cx| terminals.restore(session, window, cx));
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
     }
 
     // ---- Sizes ----
@@ -293,7 +454,11 @@ impl Workspace {
     }
 
     fn stop_dragging(&mut self, cx: &mut Context<Self>) {
-        if self.dragged.take().is_some() {
+        if let Some((dragged, _)) = self.dragged.take() {
+            // How tall the panel is, is remembered with its terminals.
+            if dragged == Dragged::Panel {
+                self.save_session(false, cx);
+            }
             cx.notify();
         }
     }
@@ -640,8 +805,10 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let left = self.leave_session(cx);
         self.close_folders(window, cx);
         self.add_folders(folders, window, cx);
+        self.enter_session(left, window, cx);
     }
 
     /// Adds `folders` to the ones that are open. A folder that is open
@@ -652,9 +819,15 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        // The first folders of a window with nothing open are opened, as
+        // much as added: their terminals of last time come back.
+        let first = !self.restoring && self.session_key(cx).is_none();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.add_folders(folders, cx));
         self.workspace_changed(window, cx);
+        if first && self.session_key(cx).is_some() {
+            self.enter_session(None, window, cx);
+        }
     }
 
     /// Opens the folders listed in the workspace file `file` in place of
@@ -666,9 +839,11 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let folders = workspace_file::load(&file)?;
+        let left = self.leave_session(cx);
         self.close_folders(window, cx);
         self.workspace_file = Some(file);
         self.add_folders(folders, window, cx);
+        self.enter_session(left, window, cx);
         Ok(())
     }
 
@@ -749,6 +924,8 @@ impl Workspace {
             .update(cx, |sidebar, cx| sidebar.set_workspace_name(name, cx));
         window.set_window_title(&self.title(cx));
         self.watch_folders(cx);
+        // The terminals are remembered for what is open now.
+        self.save_session(false, cx);
         cx.notify();
     }
 
@@ -809,6 +986,8 @@ impl Workspace {
             editor.unsaved_paths()
         });
         if unsaved.is_empty() {
+            // The window goes before the app is told to quit.
+            self.save_session_now(cx);
             return true;
         }
         let names: Vec<String> = unsaved.iter().map(|path| display_name(path)).collect();
@@ -878,7 +1057,9 @@ impl Render for Workspace {
             .read(cx)
             .is_open()
             .then(|| self.panel_height.min(self.most_panel(window)));
-        let menu_open = self.open_menu.is_some() || self.sidebar.read(cx).context_menu().is_some();
+        let menu_open = self.open_menu.is_some()
+            || self.sidebar.read(cx).context_menu().is_some()
+            || self.terminals.read(cx).menu_is_open();
         div()
             .size_full()
             .relative()
@@ -969,6 +1150,8 @@ impl Render for Workspace {
                         this.open_menu = None;
                         this.sidebar
                             .update(cx, |sidebar, cx| sidebar.close_context_menu(cx));
+                        this.terminals
+                            .update(cx, |terminals, cx| terminals.close_menu(cx));
                         cx.notify();
                     })
                 };

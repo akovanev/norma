@@ -1,5 +1,5 @@
 //! Syntax colouring: splits a line of code into tokens by kind, for Python,
-//! JavaScript, TypeScript, JSON, HTML, Markdown, Rust and C#.
+//! JavaScript, TypeScript, JSON, HTML, Markdown, Rust, C# and Go.
 //!
 //! Each language has a small hand-written lexer that reads one line at a
 //! time. What a line starts inside (a block comment, a triple-quoted
@@ -11,11 +11,12 @@
 //! grammar. See the notes on each for what they leave out.
 
 mod csharp;
+mod go;
 mod rust;
 
 use std::{ops::Range, path::Path};
 
-use self::{csharp::Cs, rust::Rust};
+use self::{csharp::Cs, go::Go, rust::Rust};
 use crate::buffer::Buffer;
 
 /// A line longer than this many bytes is not coloured: it would be read in
@@ -32,12 +33,13 @@ pub enum Language {
     Markdown,
     Rust,
     CSharp,
+    Go,
 }
 
 impl Language {
     /// The language of the file at `path`, going by its extension.
     pub fn of(path: &Path) -> Option<Self> {
-        const EXTENSIONS: [(&str, Language); 20] = [
+        const EXTENSIONS: [(&str, Language); 21] = [
             ("py", Language::Python),
             ("pyi", Language::Python),
             ("pyw", Language::Python),
@@ -58,6 +60,7 @@ impl Language {
             ("rs", Language::Rust),
             ("cs", Language::CSharp),
             ("csx", Language::CSharp),
+            ("go", Language::Go),
         ];
         let extension = path.extension()?.to_str()?;
         EXTENSIONS
@@ -109,6 +112,7 @@ enum State {
     Md(Md),
     Rust(Rust),
     Cs(Cs),
+    Go(Go),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -275,6 +279,13 @@ fn lex(language: Language, state: State, line: &str, out: &mut Vec<Token>) -> St
                 _ => Cs::Code,
             };
             State::Cs(csharp::csharp(lexer, state))
+        }
+        Language::Go => {
+            let state = match state {
+                State::Go(state) => state,
+                _ => Go::Code,
+            };
+            State::Go(go::go(lexer, state))
         }
     }
 }
@@ -1453,7 +1464,8 @@ mod tests {
         assert_eq!(Language::of(Path::new("index.html")), Some(Language::Html));
         assert_eq!(Language::of(Path::new("main.rs")), Some(Language::Rust));
         assert_eq!(Language::of(Path::new("App.cs")), Some(Language::CSharp));
-        assert_eq!(Language::of(Path::new("main.go")), None);
+        assert_eq!(Language::of(Path::new("main.go")), Some(Language::Go));
+        assert_eq!(Language::of(Path::new("main.zig")), None);
         assert_eq!(Language::of(Path::new("Makefile")), None);
     }
 
@@ -1748,6 +1760,7 @@ mod tests {
                 Language::CSharp,
                 "var é = 'ü' + @\"ñ\"\"ö\" + $\"\"\"✓\"\"\"; // é",
             ),
+            (Language::Go, "é := 'ü' + `ñ` + \"ö\\é\" /* ✓ */ 'é // é"),
         ];
         for (language, line) in samples {
             let mut out = Vec::new();
@@ -1958,6 +1971,231 @@ mod tests {
         );
         // A string in plain quotes ends with its line.
         has(Language::CSharp, "a = \"open\nb", &[("b", Variable)]);
+    }
+
+    #[test]
+    fn go_words_calls_and_types() {
+        has(
+            Language::Go,
+            "func (s *Server) Handle(w http.ResponseWriter, r *http.Request) error { // h",
+            &[
+                ("func", Keyword),
+                ("s", Variable),
+                ("Server", Type),
+                ("Handle", Function),
+                ("w", Variable),
+                ("http", Variable),
+                ("ResponseWriter", Type),
+                ("Request", Type),
+                ("error", Type),
+                ("// h", Comment),
+            ],
+        );
+        has(
+            Language::Go,
+            "for i, b := range []byte(s) { if b == nil { go run(); defer fmt.Println(len(xs), true, iota) } }",
+            &[
+                ("for", Control),
+                ("range", Control),
+                ("byte", Type),
+                ("if", Control),
+                ("nil", Keyword),
+                ("go", Control),
+                ("run", Function),
+                ("defer", Control),
+                ("fmt", Variable),
+                ("Println", Function),
+                ("len", Function),
+                ("true", Keyword),
+                ("iota", Keyword),
+            ],
+        );
+        // The names that `type` and `func` give, and a function that
+        // starts with a capital.
+        has(
+            Language::Go,
+            "type celsius float64; func Map[T any](xs []T) map[string]chan int { return NewMap(xs) }",
+            &[
+                ("type", Keyword),
+                ("celsius", Type),
+                ("float64", Type),
+                ("Map", Function),
+                ("T", Type),
+                ("any", Type),
+                ("map", Keyword),
+                ("string", Type),
+                ("chan", Keyword),
+                ("return", Control),
+                ("NewMap", Function),
+            ],
+        );
+        for word in [
+            "break",
+            "default",
+            "func",
+            "interface",
+            "select",
+            "case",
+            "defer",
+            "go",
+            "map",
+            "struct",
+            "chan",
+            "else",
+            "goto",
+            "package",
+            "switch",
+            "const",
+            "fallthrough",
+            "if",
+            "range",
+            "type",
+            "continue",
+            "for",
+            "import",
+            "return",
+            "var",
+        ] {
+            let found = tokens(Language::Go, word);
+            assert!(matches!(found[0].1, Keyword | Control), "{found:?}");
+        }
+    }
+
+    #[test]
+    fn go_types_of_another_package_go_by_what_is_around() {
+        has(
+            Language::Go,
+            "var c http.Client; ds := []time.Duration{}; func f(o ...grpc.Option) io.Reader {}",
+            &[
+                ("Client", Type),
+                ("Duration", Type),
+                ("Option", Type),
+                ("Reader", Type),
+            ],
+        );
+        has(
+            Language::Go,
+            "c := &http.Client{Timeout: d}; func g(names ...string, opts ...Option)",
+            &[
+                ("Client", Type),
+                ("Timeout", Variable),
+                ("string", Type),
+                ("Option", Type),
+            ],
+        );
+        // A name before its type is not one, but a type before a brace,
+        // a bracket or a comma is.
+        has(
+            Language::Go,
+            "Next *Node; Items []Item; Shape interface { Area() }; x := Point{}; var p Point",
+            &[
+                ("Next", Variable),
+                ("Node", Type),
+                ("Items", Variable),
+                ("Item", Type),
+                ("Shape", Type),
+                ("Point", Type),
+            ],
+        );
+        // A field is a name, also when it is multiplied or returned.
+        has(
+            Language::Go,
+            "if r.Body == nil { return a.Width * b.Height + a.Width*b.Depth + resp.Size }",
+            &[
+                ("Body", Variable),
+                ("Width", Variable),
+                ("Height", Variable),
+                ("Depth", Variable),
+                ("Size", Variable),
+            ],
+        );
+    }
+
+    #[test]
+    fn go_numbers() {
+        for number in [
+            "1_000", "0x1F", "0X_ff", "0o17", "0b1010", "017", "1.5", "1.", ".5", "1e-3",
+            "6.02E+23", "0x1p-2", "0x1.8P+3", "2i", "2.5i", "0x1fi",
+        ] {
+            let found = tokens(Language::Go, &format!("x = {number} + y"));
+            assert_eq!(found[1], (number.to_string(), Number), "{found:?}");
+            assert_eq!(found[2], ("y".to_string(), Variable), "{found:?}");
+        }
+        // The sign of an exponent is part of the number only after its
+        // letter: `e` is a digit in hex.
+        has(
+            Language::Go,
+            "a = 0x1e+2 - 1e+x; b = xs[1:2]",
+            &[
+                ("0x1e", Number),
+                ("2", Number),
+                ("1e", Number),
+                ("1", Number),
+            ],
+        );
+    }
+
+    #[test]
+    fn go_strings_and_comments_run_over_lines() {
+        has(
+            Language::Go,
+            "a := `one \\n \"two\"\nthree` + \"x\\\"y\" + 'a' + '\\'' + '\\u00e9' + 'é'; b",
+            &[
+                ("`one \\n \"two\"", String),
+                ("three`", String),
+                ("\"x\\\"y\"", String),
+                ("'a'", String),
+                ("'\\''", String),
+                ("'\\u00e9'", String),
+                ("'é'", String),
+                ("b", Variable),
+            ],
+        );
+        // A tag is a raw string.
+        has(
+            Language::Go,
+            "Name string `json:\"name\"` /* c\nd */ e",
+            &[
+                ("Name", Variable),
+                ("string", Type),
+                ("`json:\"name\"`", String),
+                ("/* c", Comment),
+                ("d */", Comment),
+                ("e", Variable),
+            ],
+        );
+        // Block comments do not nest, and a string in plain quotes ends
+        // with its line.
+        has(
+            Language::Go,
+            "/* a /* b */ c */ d = \"open\ne",
+            &[("/* a /* b */", Comment), ("c", Variable), ("e", Variable)],
+        );
+    }
+
+    #[test]
+    fn go_is_read_again_from_a_change_on() {
+        let mut buffer = Buffer::new("a := 1\ns := `\ntext\n`\nb := 2\n/*\nc */ d");
+        let mut highlighter = Highlighter::default();
+        highlighter.set_language(Some(Language::Go));
+        let mut out = Vec::new();
+        highlighter.tokens(&buffer, 2, &mut out);
+        assert_eq!(out[0].kind, String);
+        highlighter.tokens(&buffer, 6, &mut out);
+        assert_eq!((out[0].kind, out[1].kind), (Comment, Variable));
+        assert_eq!(highlighter.starts[2], State::Go(Go::RawStr));
+        assert_eq!(highlighter.starts[6], State::Go(Go::BlockComment));
+
+        // Taking away the opening backtick turns the string inside out.
+        let start = crate::buffer::Position::new(1, 5);
+        let end = crate::buffer::Position::new(1, 6);
+        buffer.replace(start, end, "");
+        highlighter.invalidate_from(buffer.take_changed_from().unwrap());
+        assert_eq!(highlighter.starts.len(), 2);
+        highlighter.tokens(&buffer, 2, &mut out);
+        assert_eq!(out[0].kind, Variable);
+        highlighter.tokens(&buffer, 4, &mut out);
+        assert_eq!(out[0].kind, String);
     }
 
     #[test]

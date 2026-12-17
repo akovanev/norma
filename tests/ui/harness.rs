@@ -48,7 +48,8 @@ impl Ui {
 
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
-            Arc::new(()),
+            // The icons, as `main.rs` gives them to the app.
+            Arc::new(orion::ui::icons::Assets),
             gpui_platform::current_headless_renderer,
         );
         cx.update(orion::init);
@@ -149,6 +150,11 @@ impl Ui {
         fs::write(
             code.join("Program.cs"),
             "using System;\n\nnamespace Shapes\n{\n    /* A circle,\n       which is round. */\n    public class Circle : IShape\n    {\n        private readonly double _radius = 1.5;\n\n        public double Area() => Math.PI * _radius * _radius;\n\n        public override string ToString()\n        {\n            var text = @\"a \"\"round\"\" one\nthat runs on\";\n            return $\"{text}: {Area():F2}\";\n        }\n    }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            code.join("server.go"),
+            "// Package shapes draws shapes.\npackage shapes\n\nimport (\n\t\"fmt\"\n\t\"net/http\"\n)\n\n/* A circle,\n   which is round. */\ntype Circle struct {\n\tName   string  `json:\"name\"`\n\tRadius float64 `json:\"radius\"`\n}\n\nconst usage = `a \"round\" one\nthat runs on`\n\nfunc (c *Circle) Area() float64 {\n\treturn 3.14 * c.Radius * c.Radius\n}\n\nfunc serve(w http.ResponseWriter, r *http.Request) {\n\tfor i, b := range []byte(usage) {\n\t\tif b == '\\n' || i > 0x1F {\n\t\t\tbreak\n\t\t}\n\t}\n\tc := &Circle{Name: \"c\", Radius: 1.5e-1}\n\tfmt.Fprintln(w, len(c.Name), c.Area(), nil)\n}\n",
         )
         .unwrap();
         fs::write(
@@ -350,6 +356,25 @@ impl Ui {
     pub fn click(&mut self, x: f32, y: f32) {
         self.mouse_down(x, y, false);
         self.mouse_up(x, y);
+    }
+
+    /// Clicks twice in the same place, the second click counted as such.
+    pub fn double_click(&mut self, x: f32, y: f32) {
+        self.click(x, y);
+        let position = point(px(x), px(y));
+        self.send(PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+            first_mouse: false,
+        }));
+        self.send(PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position,
+            modifiers: Modifiers::default(),
+            click_count: 2,
+        }));
     }
 
     pub fn shift_click(&mut self, x: f32, y: f32) {
@@ -559,6 +584,28 @@ impl Ui {
             let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
             editor.files().iter().map(|file| name(&file.path)).collect()
         })
+    }
+
+    /// What the tabs of the active pane are called, in order: files and
+    /// comparisons alike.
+    pub fn tab_titles(&mut self) -> Vec<String> {
+        self.editor(|editor, _, _| editor.tab_titles())
+    }
+
+    /// The rows of the comparison being shown, each after `-`, `+` or a
+    /// space; `None` when a file is shown, or nothing.
+    pub fn diff_rows(&mut self) -> Option<Vec<String>> {
+        self.editor(|editor, _, _| editor.diff_rows())
+    }
+
+    /// Waits for git to have been asked about the file being shown and
+    /// its text to have been compared, then gives what the gutter marks
+    /// beside each row of the pane at `pane`.
+    pub fn row_changes(&mut self, pane: usize) -> String {
+        self.wait_until("the changed lines to be marked", |ui| {
+            ui.editor(|editor, _, _| editor.changes_are_marked())
+        });
+        self.editor(|editor, _, _| editor.row_changes(pane))
     }
 
     /// Left, right and vertical centre of the tab at `index`, in the window.

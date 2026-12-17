@@ -1,0 +1,2 @@
+// The icon of the executable. GPUI's windows load the icon numbered 1.
+1 ICON "orion.ico"

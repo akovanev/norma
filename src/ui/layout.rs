@@ -7,6 +7,11 @@ pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 140.;
 /// what git says.
 pub const SIDEBAR_SWITCH_HEIGHT: f32 = 30.;
 pub(crate) const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
+/// The buttons at the right end of the row above the tree (New File, New
+/// Folder): how wide and tall each is, and how far the last one is from
+/// the sidebar's right edge, the line along it included.
+pub(crate) const TREE_BUTTON_SIZE: f32 = 22.;
+pub(crate) const TREE_BUTTONS_RIGHT: f32 = 9.;
 /// What is always left for the text, however wide the sidebar and however
 /// tall the panel under the text are dragged.
 pub(crate) const EDITOR_MIN_WIDTH: f32 = 200.;
@@ -48,6 +53,18 @@ pub fn settings_row_center_y(index: usize) -> f32 {
 pub fn row_center_y(index: usize, in_window_menu: bool) -> f32 {
     let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
     menu_bar + SIDEBAR_SWITCH_HEIGHT + SIDEBAR_HEADER_HEIGHT + ROW_HEIGHT * (index as f32 + 0.5)
+}
+
+/// The middle of the button at `index` of the row above the tree (0 is New
+/// File, 1 is New Folder), in a sidebar `sidebar_width` wide. For tests
+/// that click on them.
+pub fn tree_button_center(index: usize, sidebar_width: f32, in_window_menu: bool) -> (f32, f32) {
+    let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
+    let from_right = TREE_BUTTONS_RIGHT + TREE_BUTTON_SIZE * (1.5 - index as f32);
+    (
+        sidebar_width - from_right,
+        menu_bar + SIDEBAR_SWITCH_HEIGHT + SIDEBAR_HEADER_HEIGHT / 2.,
+    )
 }
 
 /// Vertical centre of the in-window menu bar.

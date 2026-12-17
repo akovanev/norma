@@ -8,6 +8,7 @@
 //! Set `ORION_SCREENSHOTS=<dir>` to also save what the window shows at
 //! points along the way as PNG files (macOS and Linux only).
 
+mod changes;
 mod context_menu;
 mod editing;
 mod finding;
@@ -45,6 +46,11 @@ fn main() {
         (
             "tree: an open menu swallows clicks",
             tree::menu_swallows_clicks,
+        ),
+        ("tree: an icon for each kind of file", tree::icons),
+        (
+            "tree: the New File and New Folder buttons",
+            tree::new_buttons,
         ),
         (
             "viewing: text, binary and long files",
@@ -112,11 +118,32 @@ fn main() {
             source_control::committing,
         ),
         (
+            "changes: marks beside the lines that differ from git's",
+            changes::gutter_marks,
+        ),
+        (
+            "changes: what changed in a file, from the list",
+            changes::comparing,
+        ),
+        (
+            "changes: a file left to settle by a merge",
+            changes::conflicts,
+        ),
+        (
             "terminals: drawing, resizing, tabs and buttons",
             terminals::drawing,
         ),
         #[cfg(unix)]
         ("terminals: a real shell", terminals::a_shell),
+        (
+            "terminals: names typed on the tabs, and their menu",
+            terminals::renaming,
+        ),
+        #[cfg(unix)]
+        (
+            "terminals: there again when a workspace is opened again",
+            terminals::remembering,
+        ),
         (
             "theming: dark, light and the system's",
             theming::dark_and_light,

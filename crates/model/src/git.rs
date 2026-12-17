@@ -17,10 +17,13 @@
 use std::{
     borrow::Cow,
     collections::HashMap,
-    io,
+    fs,
+    io::{self, BufRead, BufReader, Read, Write},
     path::{Path, PathBuf},
     process::{Command, Output, Stdio},
 };
+
+use crate::buffer::MAX_FILE_SIZE;
 
 /// How a file differs from what git has.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -447,6 +450,164 @@ pub fn push(root: &Path) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("There is no remote named origin to push to."))?,
     };
     done(online(root).args(["push", "--set-upstream", remote, &branch]))
+}
+
+/// Which of the texts git keeps of a file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Kept {
+    /// What is staged: what the next commit takes. For a file with nothing
+    /// staged, that is what the last commit has.
+    Index,
+    /// What the last commit has.
+    Head,
+}
+
+/// The text of a file as it is somewhere: as git keeps it, or on disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileText {
+    Text(String),
+    /// Not there: a file git has not been told of, one that is deleted,
+    /// one in no repository; or there is no git.
+    Missing,
+    /// Not text.
+    Binary,
+    /// Too large to be worth comparing; holds the size in bytes.
+    TooLarge(u64),
+}
+
+impl FileText {
+    /// What `bytes`, the whole of a file, are.
+    fn of(bytes: Vec<u8>) -> Self {
+        if bytes.len() as u64 > MAX_FILE_SIZE {
+            return FileText::TooLarge(bytes.len() as u64);
+        }
+        if bytes.contains(&0) {
+            return FileText::Binary;
+        }
+        // As a file that is opened: what is not UTF-8 is shown as "�".
+        FileText::Text(match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(error) => String::from_utf8_lossy(error.as_bytes()).into_owned(),
+        })
+    }
+}
+
+/// The text git keeps of the file at `file`, a path inside `folder`, which
+/// is any folder of a work tree. An error only for what git should have
+/// been able to tell and could not. Blocking.
+pub fn file_text(folder: &Path, file: &Path, kept: Kept) -> io::Result<FileText> {
+    // Git's own way of naming a file in the index or in a commit, from the
+    // folder it is run in. It separates folders with `/` on every system.
+    let inside: Vec<Cow<str>> = file
+        .components()
+        .map(|part| part.as_os_str().to_string_lossy())
+        .collect();
+    let name = format!(
+        "{}:./{}",
+        match kept {
+            Kept::Index => "",
+            Kept::Head => "HEAD",
+        },
+        inside.join("/")
+    );
+    // The names are given a line each.
+    if name.contains('\n') || inside.is_empty() {
+        return Ok(FileText::Missing);
+    }
+    // Asked this way, git says of a file it does not have that it is
+    // missing, in so many words whatever the language, and that is not a
+    // failure.
+    let mut command = git(folder);
+    command
+        .args(["cat-file", "--batch"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    let mut child = match command.spawn() {
+        Ok(child) => child,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(FileText::Missing),
+        Err(error) => return Err(error),
+    };
+    if let Some(mut names) = child.stdin.take() {
+        // Git may have given up already; what it said tells why.
+        names.write_all(name.as_bytes()).ok();
+        names.write_all(b"\n").ok();
+    }
+    let Some(said) = child.stdout.take() else {
+        return Ok(FileText::Missing);
+    };
+    let mut said = BufReader::new(said);
+    // "<name of the object> <kind> <size>", a line break, then that many
+    // bytes; or "<what was asked for> missing".
+    let mut heading = Vec::new();
+    said.read_until(b'\n', &mut heading)?;
+    if heading.is_empty() {
+        // Not a word: git gave up, and said why where errors go.
+        drop(said);
+        let output = child.wait_with_output()?;
+        let why = String::from_utf8_lossy(&output.stderr);
+        let nothing_kept =
+            output.status.success() || why.contains("not a git repository") || !folder.is_dir();
+        return if nothing_kept {
+            Ok(FileText::Missing)
+        } else {
+            Err(failure(&output))
+        };
+    }
+    let heading = String::from_utf8_lossy(&heading);
+    let mut words = heading.trim_end().rsplitn(3, ' ');
+    let size = words.next().and_then(|size| size.parse::<u64>().ok());
+    let text = match (size, words.next()) {
+        // A file too large to compare is not read at all, and of one that
+        // is not text only the start.
+        (Some(size), Some("blob")) if size > MAX_FILE_SIZE => Ok(FileText::TooLarge(size)),
+        (Some(size), Some("blob")) => text_from(&mut said, size),
+        // Missing, or a folder, or a repository inside this one.
+        _ => Ok(FileText::Missing),
+    };
+    // Whatever git still has to say is not waited for.
+    drop(said);
+    child.kill().ok();
+    child.wait().ok();
+    text
+}
+
+/// How much of the start of a text is looked at to tell that it is not
+/// one, before the rest is read.
+const SNIFF_LEN: u64 = 8 * 1024;
+
+/// Reads a file of `size` bytes from `from` and says what it is.
+fn text_from(mut from: impl Read, size: u64) -> io::Result<FileText> {
+    let mut bytes = Vec::with_capacity(size as usize);
+    from.by_ref()
+        .take(SNIFF_LEN.min(size))
+        .read_to_end(&mut bytes)?;
+    if bytes.contains(&0) {
+        return Ok(FileText::Binary);
+    }
+    let rest = size.saturating_sub(bytes.len() as u64);
+    from.take(rest).read_to_end(&mut bytes)?;
+    Ok(FileText::of(bytes))
+}
+
+/// The text of the file at `path` as it is on disk. Blocking.
+pub fn working_text(path: &Path) -> io::Result<FileText> {
+    let size = match fs::metadata(path) {
+        Ok(found) if found.is_file() => found.len(),
+        // A folder has no text: a repository inside this one is listed as
+        // if it were a file.
+        Ok(_) => return Ok(FileText::Missing),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(FileText::Missing),
+        Err(error) => return Err(error),
+    };
+    if size > MAX_FILE_SIZE {
+        return Ok(FileText::TooLarge(size));
+    }
+    match fs::File::open(path) {
+        Ok(file) => text_from(file, size),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(FileText::Missing),
+        Err(error) => Err(error),
+    }
 }
 
 /// A git command to run in `folder` that talks to another machine. There
@@ -1207,6 +1368,128 @@ mod tests {
                 (inside.to_str().unwrap(), entry.staged, entry.unstaged)
             })
             .collect()
+    }
+
+    #[test]
+    fn the_text_git_keeps_of_a_file() {
+        let files = [
+            ("a.txt", "one\ntwo\n"),
+            ("src/deep/b c.txt", "deep\n"),
+            ("image.bin", "a\0b"),
+        ];
+        let Some(dir) = repo("texts", &files) else {
+            return;
+        };
+        let text = |text: &str| FileText::Text(text.to_string());
+        let a = Path::new("a.txt");
+        // Changed, staged, changed again: three texts of one file.
+        write(&dir.join("a.txt"), "one\nstaged\n");
+        do_git(&dir, &["add", "a.txt"]);
+        write(&dir.join("a.txt"), "one\nworking\n");
+        assert_eq!(file_text(&dir, a, Kept::Head).unwrap(), text("one\ntwo\n"));
+        assert_eq!(
+            file_text(&dir, a, Kept::Index).unwrap(),
+            text("one\nstaged\n")
+        );
+        assert_eq!(
+            working_text(&dir.join("a.txt")).unwrap(),
+            text("one\nworking\n")
+        );
+
+        // Asked from the folder the file is in, or from the top.
+        let deep = dir.join("src/deep");
+        assert_eq!(
+            file_text(&deep, Path::new("b c.txt"), Kept::Index).unwrap(),
+            text("deep\n")
+        );
+        assert_eq!(
+            file_text(&dir, Path::new("src/deep/b c.txt"), Kept::Head).unwrap(),
+            text("deep\n")
+        );
+
+        // A file git has not been told of, and one that is not there.
+        write(&dir.join("new.txt"), "new\n");
+        let new = Path::new("new.txt");
+        assert_eq!(
+            file_text(&dir, new, Kept::Index).unwrap(),
+            FileText::Missing
+        );
+        assert_eq!(file_text(&dir, new, Kept::Head).unwrap(), FileText::Missing);
+        do_git(&dir, &["add", "new.txt"]);
+        assert_eq!(file_text(&dir, new, Kept::Index).unwrap(), text("new\n"));
+        assert_eq!(file_text(&dir, new, Kept::Head).unwrap(), FileText::Missing);
+        let nowhere = Path::new("nowhere.txt");
+        assert_eq!(
+            file_text(&dir, nowhere, Kept::Index).unwrap(),
+            FileText::Missing
+        );
+        assert_eq!(working_text(&dir.join(nowhere)).unwrap(), FileText::Missing);
+
+        // A deleted file is still kept; a folder is not a file.
+        fs::remove_file(dir.join("src/deep/b c.txt")).unwrap();
+        fs::remove_dir(&deep).unwrap();
+        assert_eq!(
+            file_text(&dir, Path::new("src/deep/b c.txt"), Kept::Index).unwrap(),
+            text("deep\n")
+        );
+        assert_eq!(
+            file_text(&deep, Path::new("b c.txt"), Kept::Index).unwrap(),
+            FileText::Missing
+        );
+        assert_eq!(
+            file_text(&dir, Path::new("src"), Kept::Index).unwrap(),
+            FileText::Missing
+        );
+        assert_eq!(working_text(&dir.join("src")).unwrap(), FileText::Missing);
+
+        // What is not text, also when that shows only far into it.
+        let mut late = vec![b'a'; SNIFF_LEN as usize * 2];
+        late.push(0);
+        fs::write(dir.join("late.bin"), &late).unwrap();
+        do_git(&dir, &["add", "late.bin"]);
+        let late = Path::new("late.bin");
+        assert_eq!(
+            file_text(&dir, late, Kept::Index).unwrap(),
+            FileText::Binary
+        );
+        assert_eq!(working_text(&dir.join(late)).unwrap(), FileText::Binary);
+        // A long text is read whole.
+        let long = "a line of text\n".repeat(20_000);
+        write(&dir.join("long.txt"), &long);
+        do_git(&dir, &["add", "long.txt"]);
+        let kept = file_text(&dir, Path::new("long.txt"), Kept::Index).unwrap();
+        assert_eq!(kept, FileText::Text(long));
+        let image = Path::new("image.bin");
+        assert_eq!(
+            file_text(&dir, image, Kept::Index).unwrap(),
+            FileText::Binary
+        );
+        assert_eq!(working_text(&dir.join(image)).unwrap(), FileText::Binary);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn git_keeps_no_text_outside_a_repository_or_before_a_commit() {
+        let Some(dir) = temp_dir("no-texts") else {
+            return;
+        };
+        write(&dir.join("a.txt"), "one\n");
+        let a = Path::new("a.txt");
+        assert_eq!(file_text(&dir, a, Kept::Index).unwrap(), FileText::Missing);
+        assert_eq!(file_text(&dir, a, Kept::Head).unwrap(), FileText::Missing);
+        assert_eq!(
+            file_text(&dir.join("missing"), a, Kept::Index).unwrap(),
+            FileText::Missing
+        );
+        // A repository without a commit has an index and no head.
+        do_git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        do_git(&dir, &["add", "a.txt"]);
+        assert_eq!(
+            file_text(&dir, a, Kept::Index).unwrap(),
+            FileText::Text("one\n".to_string())
+        );
+        assert_eq!(file_text(&dir, a, Kept::Head).unwrap(), FileText::Missing);
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

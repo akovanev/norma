@@ -15,9 +15,13 @@ use gpui::{
 use super::{
     editor::Editor,
     git_view::{Git, state_color},
-    layout::{INDENT, ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_HEIGHT},
-    theme::theme,
-    tree_actions::{ContextMenu, NameInput},
+    icons::{FOLDER_OPEN, NEW_FILE, NEW_FOLDER, icon, icon_path},
+    layout::{
+        INDENT, ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_HEIGHT, TREE_BUTTON_SIZE,
+        TREE_BUTTONS_RIGHT,
+    },
+    theme::{icon_color, theme},
+    tree_actions::{ContextMenu, NameInput, TreeCommand},
 };
 use crate::{
     app::actions::OpenFolder,
@@ -434,12 +438,23 @@ impl Sidebar {
                 div()
                     .h(px(SIDEBAR_HEADER_HEIGHT))
                     .flex_none()
-                    .px_3()
+                    .pl_3()
+                    // The sidebar's own line at its right edge is the
+                    // other pixel of `TREE_BUTTONS_RIGHT`.
+                    .pr(px(TREE_BUTTONS_RIGHT - 1.))
                     .flex()
                     .items_center()
                     .text_size(px(11.))
                     .text_color(theme.text_muted)
-                    .child(div().truncate().child(title)),
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    // Where `layout::tree_button_center` says they are.
+                    .child(tree_button("new-file", NEW_FILE, TreeCommand::NewFile, cx))
+                    .child(tree_button(
+                        "new-folder",
+                        NEW_FOLDER,
+                        TreeCommand::NewFolder,
+                        cx,
+                    )),
             )
             .children(
                 self.name_input
@@ -511,6 +526,33 @@ impl Render for Sidebar {
     }
 }
 
+/// A button of the row above the tree, which does what the item `command`
+/// of the context menu does, in the folder that is selected.
+fn tree_button(
+    id: &'static str,
+    picture: &'static str,
+    command: TreeCommand,
+    cx: &mut Context<Sidebar>,
+) -> Stateful<Div> {
+    let theme = theme();
+    div()
+        .id(id)
+        .size(px(TREE_BUTTON_SIZE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.selected))
+        // On the click, not the press: the press is what closes a name
+        // field that is open, and this opens the next one.
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, window, cx| this.new_item(command, window, cx)),
+        )
+        .child(icon(picture, theme.text))
+}
+
 fn render_row(
     index: usize,
     row: &Row,
@@ -554,6 +596,16 @@ fn render_row(
                 .text_color(theme.text_muted)
                 .child(chevron),
         )
+        // What kind of thing it is, in the colour of its kind whatever
+        // git says of the name.
+        .child(icon(
+            if row.is_dir && row.expanded {
+                FOLDER_OPEN
+            } else {
+                icon_path(row.icon)
+            },
+            icon_color(row.icon),
+        ))
         .child(
             div()
                 .flex_1()

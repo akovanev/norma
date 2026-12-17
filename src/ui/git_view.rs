@@ -16,6 +16,7 @@ use gpui::{
 
 use super::{
     alert,
+    editor::DiffSource,
     layout::{ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT},
     sidebar::Sidebar,
     theme::theme,
@@ -172,6 +173,17 @@ impl Sidebar {
                 this.git.reading = false;
                 this.git.rows = rows_of(&repos);
                 this.git.repos = repos;
+                // What git has staged of the open files may be another
+                // text now.
+                let editor = this.editor.clone();
+                editor.update(cx, |editor, cx| {
+                    let listed = |path: &Path| {
+                        matches!(this.git_state(path, false), Some(PathState::Changed(_)))
+                    };
+                    editor.git_changed(listed, cx);
+                    // And what is shown of how files changed follows.
+                    editor.refresh_diffs(|path, staged| this.diff_source(path, staged), cx);
+                });
                 if std::mem::take(&mut this.git.stale) {
                     this.refresh_git(cx);
                 }
@@ -690,9 +702,52 @@ impl Sidebar {
         .detach();
     }
 
-    /// Shows the file of the row at `index` of the list in the editor.
+    /// Shows what changed in the file of the row at `index` of the list,
+    /// in the editor: what is staged against the last commit for a row
+    /// under Staged Changes, the file against what is staged for one
+    /// under Changes.
     pub fn open_git_row(&mut self, index: usize, cx: &mut Context<Self>) {
+        let Some(GitRow::File { path, staged, .. }) = self.git.rows.get(index) else {
+            return;
+        };
+        if let Some(source) = self.diff_source(path, *staged) {
+            self.editor
+                .update(cx, |editor, cx| editor.open_diff(source, cx));
+        }
+    }
+
+    /// Which changes of the file at `path` to show, the staged ones or the
+    /// others, if git lists it as changed that way.
+    fn diff_source(&self, path: &Path, staged: bool) -> Option<DiffSource> {
+        let status = self.git.repos.iter().find(|repo| repo.contains(path))?;
+        let entry = status.entries.iter().find(|entry| entry.path == path)?;
+        let change = if staged {
+            entry.staged?
+        } else {
+            entry.unstaged?
+        };
+        // What is staged of a renamed file is compared with the file it
+        // was.
+        let renamed_from = entry
+            .renamed_from
+            .as_ref()
+            .filter(|_| staged)
+            .and_then(|old| Some(status.relative(old)?.into_owned()));
+        Some(DiffSource {
+            root: status.root.clone(),
+            path: path.to_path_buf(),
+            inside: status.relative(path)?.into_owned(),
+            renamed_from,
+            staged,
+            change,
+        })
+    }
+
+    /// Shows the file itself of the row at `index` of the list in the
+    /// editor.
+    pub fn open_git_file(&mut self, index: usize, cx: &mut Context<Self>) {
         if let Some(GitRow::File { path, change, .. }) = self.git.rows.get(index)
+            // A file that is gone can't be shown.
             && *change != Change::Deleted
         {
             let path = path.clone();
@@ -944,11 +999,15 @@ impl Sidebar {
                     .pl(px(20.))
                     .cursor_pointer()
                     .hover(|style| style.bg(theme.hover))
-                    .on_click(
-                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    // A click shows what changed in the file; the second
+                    // click of two shows the file.
+                    .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                        if event.click_count() > 1 {
+                            this.open_git_file(index, cx)
+                        } else {
                             this.open_git_row(index, cx)
-                        }),
-                    )
+                        }
+                    }))
                     .child(
                         div()
                             .flex_none()

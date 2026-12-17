@@ -12,6 +12,8 @@
 //! - `rows` is the rows the text is drawn in, wrapped or not.
 //! - `display` is how a line is drawn and measured.
 //! - `commands` is what the keyboard, mouse and menus do to the text.
+//! - `changes` marks the lines that differ from what git has staged.
+//! - `diff_view` shows what changed in a file, in a tab of its own.
 //! - `find` is the bar for finding and replacing text in the file.
 //! - `folding` folds parts of the text away under their first line.
 //! - `input` receives typed text from the system, including text composed
@@ -19,7 +21,9 @@
 //! - `saving` writes changes to disk, by itself a moment after each one,
 //!   and closes files without losing any.
 
+mod changes;
 mod commands;
+mod diff_view;
 pub(crate) mod display;
 mod find;
 mod folding;
@@ -43,6 +47,9 @@ use gpui::{
     uniform_list,
 };
 
+use self::changes::Changes;
+use self::diff_view::DiffView;
+pub use self::diff_view::{DIFF_HEADER_HEIGHT, DIFF_OPEN_RIGHT, DIFF_OPEN_WIDTH, DiffSource};
 use self::panes::PaneResize;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
 use self::{
@@ -99,6 +106,8 @@ pub struct OpenFile {
     auto_save: Option<Task<()>>,
     /// The file is to be read again once the write going on is done.
     read_again: bool,
+    /// How the text differs from what git has staged.
+    changes: Changes,
 }
 
 pub enum Content {
@@ -126,6 +135,7 @@ impl OpenFile {
             next_write: None,
             auto_save: None,
             read_again: false,
+            changes: Changes::default(),
         }
     }
 
@@ -156,6 +166,9 @@ impl OpenFile {
 /// A tab: an open file as one pane shows it. Two panes showing the same
 /// file each have their own place in it.
 struct Tab {
+    /// The file it shows. For a tab that shows what changed in a file
+    /// instead, the name of that comparison, which is no open file's: see
+    /// `diff_view`.
     file: FileId,
     /// The selected text; just the caret when nothing is selected.
     selection: Selection,
@@ -217,6 +230,9 @@ enum Goal {
 pub struct Editor {
     /// The open files, in the order they were opened.
     files: Vec<OpenFile>,
+    /// What is being shown of how files changed, each in a tab or several.
+    /// Not open files: nothing here is ever saved.
+    diffs: Vec<DiffView>,
     /// The panes, from left to right. There is always one, even with
     /// nothing open.
     panes: Vec<Pane>,
@@ -246,6 +262,13 @@ pub struct Editor {
     width: Rc<Cell<Pixels>>,
     /// The line between two panes is being dragged.
     resizing: Option<PaneResize>,
+    /// The open files git is to be asked about: what it has staged of
+    /// them.
+    bases_wanted: Vec<FileId>,
+    /// The comparisons whose texts are to be read again.
+    diffs_wanted: Vec<FileId>,
+    /// Git is being asked right now. One question at a time.
+    asking_git: bool,
 }
 
 /// The tab being shown in the pane at `pane`, and the file it shows. Takes
@@ -276,6 +299,7 @@ impl Editor {
         .detach();
         let mut editor = Self {
             files: Vec::new(),
+            diffs: Vec::new(),
             panes: Vec::new(),
             active_pane: 0,
             next_id: 0,
@@ -289,6 +313,9 @@ impl Editor {
             quitting_unsaved: false,
             width: Rc::default(),
             resizing: None,
+            bases_wanted: Vec::new(),
+            diffs_wanted: Vec::new(),
+            asking_git: false,
         };
         let pane = editor.new_pane(cx);
         editor.panes.push(pane);
@@ -510,6 +537,7 @@ impl Editor {
                     Err(error) => Content::Failed(error.to_string()),
                 };
                 file.highlighter = Highlighter::default();
+                file.changes.reloaded();
                 // The text may be shorter than what was shown before, and
                 // its rows are not the rows of the old text.
                 this.clamp_selections(id);
@@ -524,6 +552,8 @@ impl Editor {
                     this.composing = None;
                     this.goal = None;
                 }
+                // What git has of it, to mark the lines that differ.
+                this.want_base(id, cx);
                 cx.notify();
             })
             .ok();
@@ -643,6 +673,7 @@ impl Editor {
 
     /// Follows a file or folder that was renamed from `old` to `new`.
     pub fn renamed(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        let mut moved = Vec::new();
         for file in &mut self.files {
             if let Ok(rest) = file.path.strip_prefix(old) {
                 file.path = if rest.as_os_str().is_empty() {
@@ -650,7 +681,13 @@ impl Editor {
                 } else {
                     new.join(rest)
                 };
+                moved.push(file.id);
             }
+        }
+        // Git knows a file by its name: under the new one it has another
+        // text, or none.
+        for id in moved {
+            self.want_base(id, cx);
         }
         cx.notify();
     }
@@ -738,6 +775,10 @@ impl Editor {
     ) -> Option<AnyElement> {
         let word_wrap = self.word_wrap;
         let index = self.pane_index(pane)?;
+        // The lines that differ from what git has are marked in the gutter.
+        if let Some(id) = self.shown_at(index).map(|(_, file)| file.id) {
+            self.mark_changes(id, cx);
+        }
         let (tab, file) = shown_in(&mut self.panes, index, &mut self.files)?;
         let buffer = file.buffer()?;
         let gutter_width = gutter_width(buffer.line_count());
@@ -789,28 +830,47 @@ impl Editor {
     }
 
     /// What to draw in the gutter beside each of the rows `rows` of the
-    /// pane `pane`: nothing for a row that carries a line on.
-    fn row_marks(&self, pane: PaneId, rows: Range<usize>) -> Vec<Option<RowMark>> {
+    /// pane `pane`, as many of them as there are.
+    fn row_marks(&self, pane: PaneId, rows: Range<usize>) -> Vec<RowMark> {
         let shown = self
             .pane_index(pane)
             .and_then(|index| self.shown_at(index))
-            .and_then(|(tab, file)| Some((tab, file.buffer()?)));
-        let Some((tab, buffer)) = shown else {
+            .and_then(|(tab, file)| Some((tab, file.marks(), file.buffer()?)));
+        let Some((tab, marks, buffer)) = shown else {
             return Vec::new();
         };
         let count = tab.rows.count(buffer);
-        rows.map(|row| {
-            let (line, row_in_line) = tab.rows.line_at(row);
-            (row < count && row_in_line == 0).then(|| RowMark {
-                number: line + 1,
-                folded: if tab.rows.is_folded(line) {
-                    Some(true)
-                } else {
-                    fold::can_fold(buffer, line).then_some(false)
-                },
+        let lines = buffer.line_count();
+        rows.take_while(|row| *row < count)
+            .map(|row| {
+                let (line, row_in_line) = tab.rows.line_at(row);
+                let first = row_in_line == 0;
+                let last = row + 1 >= count || tab.rows.line_at(row + 1).0 != line;
+                let folded = tab.rows.is_folded(line);
+                // A line with others folded away under it stands for them
+                // too: what is changed there shows on it.
+                let hidden = folded
+                    .then(|| fold::region_end(buffer, line))
+                    .flatten()
+                    .map_or(line + 1..line + 1, |end| line + 1..end + 1);
+                RowMark {
+                    // A row that carries a line on has no number.
+                    number: first.then_some(line + 1),
+                    folded: match first {
+                        false => None,
+                        true if folded => Some(true),
+                        true => fold::can_fold(buffer, line).then_some(false),
+                    },
+                    changed: marks.change_at(line).is_some() || marks.changed_in(hidden.clone()),
+                    deleted_above: first && marks.deleted_before(line),
+                    // Lines gone from the end of the file, or from among
+                    // the lines folded away.
+                    deleted_below: last
+                        && (marks.deleted_in(hidden)
+                            || (line + 1 == lines && marks.deleted_before(lines))),
+                }
             })
-        })
-        .collect()
+            .collect()
     }
 
     /// The coloured pieces of line `line` of the file being shown, as their
@@ -1084,6 +1144,10 @@ impl Editor {
             .shown_at(index)
             .is_some_and(|(_, file)| file.buffer().is_some());
         let find_bar = (active && self.find.open && has_text).then(|| self.render_find(window, cx));
+        // A tab that shows what changed in a file, not a file.
+        if let Some(diff) = self.render_diff(index, cx) {
+            return area.child(self.render_tab_row(index, cx)).child(diff);
+        }
         let Some((_, file)) = self.shown_at(index) else {
             return area;
         };

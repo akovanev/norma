@@ -58,6 +58,16 @@ pub fn languages() {
     assert!(method.contains("double:Type") && method.contains("Area:Function"));
     ui.screenshot("csharp");
 
+    ui.click_row("server.go");
+    assert_eq!(ui.colors(9), "   which is round. */:Comment");
+    // A raw string runs over lines.
+    assert_eq!(ui.colors(16), "that runs on`:String");
+    let method = ui.colors(18);
+    assert!(method.contains("Circle:Type") && method.contains("Area:Function"));
+    let served = ui.colors(22);
+    assert!(served.contains("ResponseWriter:Type") && served.contains("Request:Type"));
+    ui.screenshot("go");
+
     // A file in no known language is left plain.
     ui.click_row("notes.txt");
     assert_eq!(ui.colors(0), "");

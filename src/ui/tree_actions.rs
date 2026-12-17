@@ -172,6 +172,10 @@ impl Sidebar {
                 Some(CopyPath),
                 Some(Reveal),
             ],
+            // The empty part stands for the workspace as a whole.
+            None if self.folder_to_remove().is_some() => {
+                vec![Some(AddFolder), Some(RemoveFolder)]
+            }
             None => vec![Some(AddFolder)],
         };
         if let Some(target) = &target {
@@ -199,6 +203,11 @@ impl Sidebar {
             // The workspace shows the picker, as for the same item of its menu.
             (TreeCommand::AddFolder, _) => window.dispatch_action(Box::new(AddFolder), cx),
             (TreeCommand::RemoveFolder, Some(target)) => self.remove_folder(target.root, cx),
+            (TreeCommand::RemoveFolder, None) => {
+                if let Some(root) = self.folder_to_remove() {
+                    self.remove_folder(root, cx)
+                }
+            }
             (TreeCommand::NewFile, Some(target)) => {
                 self.ask_for_name(NameFor::NewFile, &target, window, cx)
             }
@@ -216,6 +225,52 @@ impl Sidebar {
             // The rest are for the list of changes; see `run_git_command`.
             (_, _) => {}
         }
+    }
+
+    /// Where the buttons above the tree make a new file or folder: the
+    /// selected folder, or the folder the selected file is in, or the
+    /// first folder of the workspace when nothing is selected. `None`
+    /// with no folder open.
+    pub fn new_item_target(&self) -> Option<Target> {
+        let rows = self.tree.rows();
+        let row = match &self.selected {
+            // What is selected may be out of sight in a folder that was
+            // closed since; then it is the nearest folder still listed.
+            Some((root, selected)) => selected.ancestors().find_map(|path| {
+                rows.iter()
+                    .find(|row| row.is_dir && row.root == *root && row.path == path)
+            }),
+            None => None,
+        };
+        let row = row.or_else(|| rows.first())?;
+        Some(Target {
+            root: row.root,
+            path: row.path.clone(),
+            is_dir: true,
+            is_root: row.depth == 0,
+        })
+    }
+
+    /// What the New File and New Folder buttons above the tree do: the
+    /// same as those items of the context menu, in [`Self::new_item_target`].
+    pub fn new_item(&mut self, command: TreeCommand, window: &mut Window, cx: &mut Context<Self>) {
+        self.context_menu = None;
+        if let Some(target) = self.new_item_target() {
+            self.run_tree_command(command, Some(target), window, cx);
+        }
+    }
+
+    /// The folder that Remove Folder from Workspace takes out when the menu
+    /// was opened on the empty part of the sidebar: the one the selected row
+    /// is in, or the only one there is. With several folders and nothing
+    /// selected there is no saying which is meant.
+    fn folder_to_remove(&self) -> Option<RootId> {
+        if let Some((root, _)) = &self.selected {
+            return Some(*root);
+        }
+        let mut roots = self.tree.rows().iter().filter(|row| row.depth == 0);
+        let only = roots.next()?;
+        roots.next().is_none().then_some(only.root)
     }
 
     /// Takes one of the folders out of the workspace. Nothing on disk is

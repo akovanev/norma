@@ -18,6 +18,8 @@ use std::{
     sync::Arc,
 };
 
+use crate::file_icon::FileIcon;
+
 /// Names that are never shown, as in most editors.
 const HIDDEN: &[&str] = &[".git", ".DS_Store", "Thumbs.db"];
 
@@ -76,6 +78,9 @@ pub struct Row {
     pub expanded: bool,
     /// The folder could not be read (it is missing, or permission is denied).
     pub unreadable: bool,
+    /// The icon drawn beside the name, worked out once when the row is
+    /// listed rather than each time it is drawn.
+    pub icon: FileIcon,
 }
 
 /// Identifies a root folder for as long as the tree exists. Unlike its
@@ -142,6 +147,7 @@ impl FileTree {
             is_dir: true,
             expanded: true,
             unreadable: false,
+            icon: FileIcon::Folder,
         });
         self.expanded.insert((root, path.clone()));
         self.roots.push(path.clone());
@@ -331,6 +337,7 @@ impl FileTree {
                 }
                 Row {
                     path,
+                    icon: FileIcon::of(&entry.name, entry.is_dir),
                     name: entry.name,
                     root: *root,
                     depth,

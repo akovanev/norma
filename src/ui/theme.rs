@@ -8,7 +8,7 @@ use std::sync::{
 
 use gpui::{Hsla, rgb};
 
-use crate::model::syntax::TokenKind;
+use crate::model::{file_icon::FileIcon, syntax::TokenKind};
 
 pub(crate) struct Theme {
     pub background: Hsla,
@@ -26,6 +26,10 @@ pub(crate) struct Theme {
     pub found: Hsla,
     pub warning: Hsla,
     pub error: Hsla,
+    /// The icons beside names in the tree, which are one colour each: a
+    /// folder's, then orange, yellow, blue, cyan, green, purple, red and
+    /// grey for the kinds of file (`icon_color`).
+    icons: [u32; 9],
     /// Names of files by what git says of them.
     pub git_modified: Hsla,
     pub git_added: Hsla,
@@ -33,6 +37,14 @@ pub(crate) struct Theme {
     pub git_deleted: Hsla,
     pub git_conflicted: Hsla,
     pub git_ignored: Hsla,
+    /// Beside a line that differs from what git has, and where lines that
+    /// git has are gone.
+    pub line_changed: Hsla,
+    pub lines_deleted: Hsla,
+    /// Behind a line that was put in, and one that was taken out, where
+    /// two texts are compared.
+    pub diff_added: Hsla,
+    pub diff_removed: Hsla,
     /// The sixteen colours programs in a terminal ask for by number: black,
     /// red, green, yellow, blue, magenta, cyan, white, then the bright ones.
     pub ansi: [Hsla; 16],
@@ -72,12 +84,19 @@ static DARK: LazyLock<Theme> = LazyLock::new(|| Theme {
     found: rgb(0x5a4a1f).into(),
     warning: rgb(0xcca700).into(),
     error: rgb(0xf48771).into(),
+    icons: [
+        0xc09553, 0xe37933, 0xcbcb41, 0x519aba, 0x4fc1d9, 0x8dc149, 0xa074c4, 0xe05561, 0x8f969e,
+    ],
     git_modified: rgb(0xe2c08d).into(),
     git_added: rgb(0x81b88b).into(),
     git_untracked: rgb(0x73c991).into(),
     git_deleted: rgb(0xc74e39).into(),
     git_conflicted: rgb(0xe4676b).into(),
     git_ignored: rgb(0x6c6c6c).into(),
+    line_changed: rgb(0x2ea043).into(),
+    lines_deleted: rgb(0xf85149).into(),
+    diff_added: rgb(0x26392b).into(),
+    diff_removed: rgb(0x4b1f1f).into(),
     ansi: [
         0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
         0xf14c4c, 0x23d18b, 0xf5f543, 0x3b8eea, 0xd670d6, 0x29b8db, 0xffffff,
@@ -115,12 +134,19 @@ static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
     found: rgb(0xf8e2a0).into(),
     warning: rgb(0x8e5f00).into(),
     error: rgb(0xb3261e).into(),
+    icons: [
+        0xa97b2c, 0xc4560f, 0x8a7a00, 0x2f6f9f, 0x0f7f95, 0x4c8a1e, 0x7b4bb0, 0xb3262c, 0x6b7178,
+    ],
     git_modified: rgb(0x895503).into(),
     git_added: rgb(0x51720b).into(),
     git_untracked: rgb(0x007100).into(),
     git_deleted: rgb(0xad0707).into(),
     git_conflicted: rgb(0xad0707).into(),
     git_ignored: rgb(0x9a9a9a).into(),
+    line_changed: rgb(0x2da44e).into(),
+    lines_deleted: rgb(0xd1242f).into(),
+    diff_added: rgb(0xdcefd9).into(),
+    diff_removed: rgb(0xfad7d4).into(),
     // Darker than the usual ones where those would not show on white.
     ansi: [
         0x000000, 0xcd3131, 0x107c10, 0x949800, 0x0451a5, 0xbc05bc, 0x0598bc, 0xe5e5e5, 0x666666,
@@ -172,6 +198,22 @@ pub(crate) fn is_dark() -> bool {
 /// them.
 pub(crate) fn set_dark(dark: bool) {
     IS_DARK.store(dark, Ordering::Relaxed);
+}
+
+/// The colour of the icon of a kind of file.
+pub(crate) fn icon_color(icon: FileIcon) -> Hsla {
+    let index = match icon {
+        FileIcon::Folder => 0,
+        FileIcon::Rust | FileIcon::Html => 1,
+        FileIcon::JavaScript | FileIcon::Json | FileIcon::Lock => 2,
+        FileIcon::Python | FileIcon::TypeScript | FileIcon::Css => 3,
+        FileIcon::Go | FileIcon::Markdown => 4,
+        FileIcon::CSharp | FileIcon::Shell => 5,
+        FileIcon::Image => 6,
+        FileIcon::Git => 7,
+        FileIcon::Config | FileIcon::Text | FileIcon::File => 8,
+    };
+    rgb(theme().icons[index]).into()
 }
 
 /// The colour of a piece of code, by what it is.

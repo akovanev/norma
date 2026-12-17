@@ -169,7 +169,8 @@ impl Editor {
     /// the same file at the same place, and takes the keyboard. Both show
     /// the one text; a change in either is a change in both.
     pub fn split(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((tab, _)) = self.shown() else {
+        // Whatever the tab shows: a file, or what changed in one.
+        let Some(tab) = self.panes[self.active_pane].tab() else {
             return;
         };
         let mut copy = Tab::new(tab.file);

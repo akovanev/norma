@@ -236,25 +236,34 @@ impl Editor {
         let pane = &self.panes[pane_index];
         let pane_id = pane.id;
         let id = pane.tabs[index].file;
-        let Some(file) = self.file_by_id(id) else {
-            return div().id(("tab", id.0));
+        let file = self.file_by_id(id);
+        // A tab that shows what changed in a file is called after that;
+        // it has nothing to save, so nothing is ever marked on it.
+        let label = match file {
+            Some(file) => display_name(&file.path),
+            None => match self.diff_title(id) {
+                Some(title) => title,
+                None => return div().id(("tab", id.0)),
+            },
         };
         let shown = index == pane.active;
         let in_active_pane = pane_index == self.active_pane;
-        let dirty = file.is_dirty();
+        let dirty = file.is_some_and(|file| file.is_dirty());
+        let problem = file.is_some_and(|file| file.problem.is_some());
         // Named after the pane and the file, not the tab's place, which
         // changes when a tab is dragged or closed.
         let group = SharedString::from(format!("tab-{}-{}", pane_id.0, id.0));
-        let label = SharedString::from(display_name(&file.path));
+        let label = SharedString::from(label);
         let preview = label.clone();
         // Files of the same name are told apart by their folders.
-        let name = file.path.file_name();
-        let folder = self
-            .files
-            .iter()
-            .any(|other| other.id != id && other.path.file_name() == name)
-            .then(|| file.path.parent().map(display_name))
-            .flatten();
+        let folder = file.and_then(|file| {
+            let name = file.path.file_name();
+            self.files
+                .iter()
+                .any(|other| other.id != id && other.path.file_name() == name)
+                .then(|| file.path.parent().map(display_name))
+                .flatten()
+        });
 
         // Where the × is. A dot there marks changes that are not saved yet;
         // on a file with nothing to save, the × shows only on the tab being
@@ -355,11 +364,7 @@ impl Editor {
                 }),
             )
             // An exclamation mark for changes that could not be saved.
-            .children(
-                file.problem
-                    .is_some()
-                    .then(|| div().text_color(theme.warning).child("!")),
-            )
+            .children(problem.then(|| div().text_color(theme.warning).child("!")))
             .child(label)
             .children(folder.map(|folder| {
                 div()

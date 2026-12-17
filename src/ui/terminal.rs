@@ -7,11 +7,11 @@
 use std::{cell::Cell, io, path::PathBuf, rc::Rc};
 
 use gpui::{
-    App, Bounds, ClickEvent, ClipboardItem, Context, Div, Element, ElementId, Entity, EventEmitter,
-    FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId, KeyDownEvent, LayoutId,
-    MouseButton, MouseDownEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString, Stateful,
-    Style, Task, TextAlign, TextRun, UnderlineStyle, Window, div, fill, font, outline, point,
-    prelude::*, px, relative, rgb, size,
+    AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, Element, ElementId, Entity,
+    EventEmitter, FocusHandle, FontWeight, GlobalElementId, Hsla, InspectorElementId, KeyDownEvent,
+    LayoutId, MouseButton, MouseDownEvent, Pixels, Point, ScrollEvent, ShapedLine, SharedString,
+    Stateful, Style, Task, TextAlign, TextRun, UnderlineStyle, Window, anchored, deferred, div,
+    fill, font, outline, point, prelude::*, px, relative, rgb, size,
 };
 
 use super::{
@@ -25,7 +25,11 @@ use crate::{
     app::actions::{
         CloseFile, Copy, Cut, Find, FindNext, FindPrevious, Paste, Redo, Replace, SelectAll, Undo,
     },
-    model::terminal::{self, Color, CursorShape, Mods, Options, Snapshot, Terminal},
+    model::{
+        session::{Session, TerminalEntry},
+        terminal::{self, Color, CursorShape, Mods, Options, Snapshot, Terminal},
+        text_field::TextField,
+    },
 };
 
 /// Room kept free to the left and right of the screen.
@@ -35,6 +39,8 @@ const SCROLLBACK: usize = 5_000;
 /// The size a terminal starts at, until it has been drawn and takes the
 /// size of the panel.
 const FIRST_SIZE: (u16, u16) = (80, 24);
+/// The longest name a terminal can be given, in characters.
+const LONGEST_NAME: usize = 100;
 
 /// What the panel tells whoever is listening.
 pub enum TerminalEvent {
@@ -42,6 +48,29 @@ pub enum TerminalEvent {
     /// is free for something else. With the keyboard focus of a terminal
     /// that ended by itself, which may be the one that had the keyboard.
     Left(Option<FocusHandle>),
+    /// Something that is remembered for the next time changed: which
+    /// terminals there are, their names, which is shown, whether the
+    /// panel is.
+    Changed,
+}
+
+/// What the menu of a tab can do to its terminal.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TabCommand {
+    Rename,
+    Close,
+}
+
+impl TabCommand {
+    /// The items of the menu, top to bottom.
+    pub const ALL: [TabCommand; 2] = [TabCommand::Rename, TabCommand::Close];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            TabCommand::Rename => "Rename…",
+            TabCommand::Close => "Close",
+        }
+    }
 }
 
 /// Names a terminal for as long as it is there: its place in the row of
@@ -60,6 +89,10 @@ struct Shell {
     number: usize,
     /// What it runs, for its tab until the program names itself.
     program: String,
+    /// The name the user gave it, which its tab then says instead.
+    custom: Option<String>,
+    /// The folder its shell was started in.
+    folder: Option<PathBuf>,
     terminal: Terminal,
     /// Keyboard focus of its screen.
     focus: FocusHandle,
@@ -95,6 +128,20 @@ pub struct TerminalPanel {
     folder: Option<PathBuf>,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
+    /// The terminal that is being given a name, and the name as typed so
+    /// far.
+    renaming: Option<(ShellId, TextField)>,
+    /// Keyboard focus of the field the name is typed in.
+    name_focus: FocusHandle,
+    /// The terminal whose tab was right-clicked, and where: its menu is
+    /// open there.
+    menu: Option<(ShellId, Point<Pixels>)>,
+    /// The terminals of last time, when the panel was hidden then: they
+    /// are started when it is first shown, as a first terminal is.
+    waiting: Option<Session>,
+    /// What there was when the app began to quit, after which there are
+    /// no shells to ask.
+    at_quit: Option<Session>,
 }
 
 impl EventEmitter<TerminalEvent> for TerminalPanel {}
@@ -103,6 +150,8 @@ impl TerminalPanel {
     pub fn new(cx: &mut Context<Self>) -> Self {
         // The shells go with the app, however it is quit.
         cx.on_app_quit(|this, _| {
+            // Whoever remembers them for the next time may ask after this.
+            this.at_quit = Some(this.session());
             this.shells.clear();
             async {}
         })
@@ -115,6 +164,11 @@ impl TerminalPanel {
             program: None,
             folder: None,
             selecting: false,
+            renaming: None,
+            name_focus: cx.focus_handle(),
+            menu: None,
+            waiting: None,
+            at_quit: None,
         }
     }
 
@@ -165,6 +219,13 @@ impl TerminalPanel {
         snapshot.lines.iter().map(|line| line_text(line)).collect()
     }
 
+    /// What was sent to the terminal being shown since this was last
+    /// asked, when it has no shell behind it. For tests.
+    pub fn take_written(&self) -> Vec<u8> {
+        let shell = self.shells.get(self.active);
+        shell.map_or(Vec::new(), |shell| shell.terminal.take_written())
+    }
+
     /// How many columns and rows the terminal being shown has.
     pub fn screen_size(&self) -> Option<(u16, u16)> {
         Some(self.shells.get(self.active)?.terminal.size())
@@ -191,10 +252,71 @@ impl TerminalPanel {
 
     /// Opens one more terminal, shows it and gives it the keyboard.
     pub fn new_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let id = ShellId(self.next_id);
+        self.end_renaming(true, cx);
+        // The ones of last time come first, as they were.
+        self.start_waiting(window, cx);
+        let folder = self.default_folder();
+        match self.start(folder.clone(), cx) {
+            Ok((id, terminal, woken)) => {
+                let number = self.next_number();
+                let program = self.program_name();
+                self.push(id, number, None, folder, terminal, program, Some(woken), cx);
+                self.show(self.shells.len() - 1, window, cx);
+                cx.emit(TerminalEvent::Changed);
+            }
+            Err(error) => self.explain(&error, window, cx),
+        }
+    }
+
+    /// Opens a terminal with no shell behind it that shows `output` as if
+    /// a program had written it. For tests of how the screen is drawn.
+    pub fn show_output(&mut self, output: &[u8], window: &mut Window, cx: &mut Context<Self>) {
+        self.end_renaming(true, cx);
+        let mut terminal = Terminal::detached(FIRST_SIZE.0, FIRST_SIZE.1, SCROLLBACK);
+        terminal.feed(output);
+        let (id, number) = (self.next_id(), self.next_number());
+        self.push(id, number, None, None, terminal, "output".into(), None, cx);
+        self.show(self.shells.len() - 1, window, cx);
+        cx.emit(TerminalEvent::Changed);
+    }
+
+    /// The folder a new terminal starts in, if it is there.
+    fn default_folder(&self) -> Option<PathBuf> {
+        self.folder.clone().filter(|folder| folder.is_dir())
+    }
+
+    /// What is run in a new terminal, for its tab.
+    fn program_name(&self) -> String {
+        match &self.program {
+            Some((program, _)) => program.clone(),
+            // The user's own shell, which is what the model starts.
+            None => std::env::var("SHELL")
+                .ok()
+                .filter(|shell| !shell.is_empty())
+                .unwrap_or_else(|| "shell".to_string()),
+        }
+    }
+
+    fn next_id(&mut self) -> ShellId {
+        self.next_id += 1;
+        ShellId(self.next_id - 1)
+    }
+
+    /// The number for the tab of one more terminal.
+    fn next_number(&self) -> usize {
+        let highest = self.shells.iter().map(|shell| shell.number).max();
+        highest.unwrap_or(0) + 1
+    }
+
+    /// Starts a shell in `folder`, and hears from it.
+    fn start(
+        &mut self,
+        folder: Option<PathBuf>,
+        cx: &mut Context<Self>,
+    ) -> io::Result<(ShellId, Terminal, Task<()>)> {
         let (woke, woken) = async_channel::bounded(1);
         let options = Options {
-            cwd: self.folder.clone().filter(|folder| folder.is_dir()),
+            cwd: folder,
             shell: self.program.clone(),
             cols: FIRST_SIZE.0,
             rows: FIRST_SIZE.1,
@@ -202,13 +324,10 @@ impl TerminalPanel {
         };
         // The shell's thread only says that there is news; what the news
         // is, is looked at on the main thread.
-        let started = Terminal::spawn(options, move || {
+        let terminal = Terminal::spawn(options, move || {
             woke.try_send(()).ok();
-        });
-        let terminal = match started {
-            Ok(terminal) => terminal,
-            Err(error) => return self.explain(&error, window, cx),
-        };
+        })?;
+        let id = self.next_id();
         let woken = cx.spawn(async move |this, cx| {
             while woken.recv().await.is_ok() {
                 if this.update(cx, |this, cx| this.woken(id, cx)).is_err() {
@@ -216,46 +335,28 @@ impl TerminalPanel {
                 }
             }
         });
-        let program = match &self.program {
-            Some((program, _)) => program.clone(),
-            // The user's own shell, which is what the model starts.
-            None => std::env::var("SHELL")
-                .ok()
-                .filter(|shell| !shell.is_empty())
-                .unwrap_or_else(|| "shell".to_string()),
-        };
-        self.add(terminal, program, Some(woken), window, cx);
+        Ok((id, terminal, woken))
     }
 
-    /// Opens a terminal with no shell behind it that shows `output` as if
-    /// a program had written it. For tests of how the screen is drawn.
-    pub fn show_output(&mut self, output: &[u8], window: &mut Window, cx: &mut Context<Self>) {
-        let mut terminal = Terminal::detached(FIRST_SIZE.0, FIRST_SIZE.1, SCROLLBACK);
-        terminal.feed(output);
-        self.add(terminal, "output".to_string(), None, window, cx);
-    }
-
-    fn add(
+    /// Adds a terminal after the others, without showing it.
+    #[allow(clippy::too_many_arguments)]
+    fn push(
         &mut self,
+        id: ShellId,
+        number: usize,
+        custom: Option<String>,
+        folder: Option<PathBuf>,
         terminal: Terminal,
         program: String,
         woken: Option<Task<()>>,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let id = ShellId(self.next_id);
-        self.next_id += 1;
-        let number = self
-            .shells
-            .iter()
-            .map(|shell| shell.number)
-            .max()
-            .unwrap_or(0)
-            + 1;
         self.shells.push(Shell {
             id,
             number,
             program: file_name(&program),
+            custom,
+            folder,
             terminal,
             focus: cx.focus_handle(),
             place: Rc::default(),
@@ -263,7 +364,118 @@ impl TerminalPanel {
             scroll_rest: 0.,
             _woken: woken,
         });
-        self.show(self.shells.len() - 1, window, cx);
+    }
+
+    // ---- Remembering ----
+
+    /// The terminals as they are to be remembered for the next time,
+    /// each with the folder its shell is in now where the system says,
+    /// and else the one it was started in.
+    pub fn session(&self) -> Session {
+        if let Some(session) = &self.at_quit {
+            return session.clone();
+        }
+        // Those not started yet are still there to be remembered.
+        if let (true, Some(waiting)) = (self.shells.is_empty(), &self.waiting) {
+            return waiting.clone();
+        }
+        Session {
+            terminals: self
+                .shells
+                .iter()
+                .map(|shell| TerminalEntry {
+                    number: shell.number,
+                    name: shell.custom.clone(),
+                    folder: shell.terminal.folder().or_else(|| shell.folder.clone()),
+                })
+                .collect(),
+            active: self.active,
+            shown: self.open,
+            height: None,
+        }
+    }
+
+    /// Brings back the terminals of last time: a shell is started for
+    /// each, in the folder it was in, with its name and number. If the
+    /// panel was hidden then, they wait until it is shown. Does nothing
+    /// when there are terminals already. The keyboard stays where it is.
+    pub fn restore(&mut self, session: Session, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shells.is_empty() || session.terminals.is_empty() {
+            return;
+        }
+        self.open = session.shown;
+        self.waiting = Some(session);
+        if self.open {
+            self.start_waiting(window, cx);
+        }
+        cx.notify();
+    }
+
+    /// How many terminals of last time are waiting for the panel to be
+    /// shown.
+    pub fn waiting(&self) -> usize {
+        let waiting = self.waiting.as_ref();
+        waiting.map_or(0, |session| session.terminals.len())
+    }
+
+    /// Starts the terminals of last time, if they are still waiting.
+    fn start_waiting(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(session) = self.waiting.take() else {
+            return;
+        };
+        let default = self.default_folder();
+        let program = self.program_name();
+        let (mut active, mut failed) = (0, None);
+        for (index, entry) in session.terminals.into_iter().enumerate() {
+            // One whose folder is gone starts where a new one would.
+            let folder = entry.folder.or_else(|| default.clone());
+            match self.start(folder.clone(), cx) {
+                Ok((id, terminal, woken)) => {
+                    // A number can be had once.
+                    let taken = self.shells.iter().any(|shell| shell.number == entry.number);
+                    let number = match (entry.number, taken) {
+                        (0, _) | (_, true) => self.next_number(),
+                        (number, false) => number,
+                    };
+                    let woken = Some(woken);
+                    let name = entry.name;
+                    self.push(
+                        id,
+                        number,
+                        name,
+                        folder,
+                        terminal,
+                        program.clone(),
+                        woken,
+                        cx,
+                    );
+                    if index == session.active {
+                        active = self.shells.len() - 1;
+                    }
+                }
+                Err(error) => failed = failed.or(Some(error)),
+            }
+        }
+        self.active = active;
+        if let Some(error) = failed {
+            self.explain(&error, window, cx);
+        }
+    }
+
+    /// Ends every terminal and forgets the ones that were waiting: what
+    /// is open is being left for something else.
+    pub fn close_all(&mut self, cx: &mut Context<Self>) {
+        self.end_renaming(false, cx);
+        self.menu = None;
+        self.waiting = None;
+        self.selecting = false;
+        self.active = 0;
+        self.open = false;
+        if !self.shells.is_empty() {
+            self.shells.clear();
+            cx.emit(TerminalEvent::Left(None));
+        }
+        cx.notify();
     }
 
     fn explain(&mut self, error: &io::Error, window: &mut Window, cx: &mut Context<Self>) {
@@ -272,9 +484,13 @@ impl TerminalPanel {
 
     /// Shows the terminal at `index` and gives it the keyboard.
     pub fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_renaming(true, cx);
         let Some(shell) = self.shells.get(index) else {
             return;
         };
+        if self.active != index || !self.open {
+            cx.emit(TerminalEvent::Changed);
+        }
         self.active = index;
         self.open = true;
         self.selecting = false;
@@ -285,11 +501,16 @@ impl TerminalPanel {
     /// Shows the panel if it is hidden and hides it if it is shown; opens
     /// a first terminal if there is none.
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_renaming(true, cx);
+        self.menu = None;
+        // The terminals of last time are the first ones, if there were any.
+        self.start_waiting(window, cx);
         if self.shells.is_empty() {
             self.new_terminal(window, cx);
         } else if self.open {
             self.open = false;
             cx.emit(TerminalEvent::Left(None));
+            cx.emit(TerminalEvent::Changed);
             cx.notify();
         } else {
             self.show(self.active, window, cx);
@@ -303,11 +524,14 @@ impl TerminalPanel {
             return;
         }
         let had_keyboard = self.has_keyboard(window);
+        self.end_renaming(true, cx);
+        self.menu = None;
         self.shells.remove(index);
         if index < self.active || self.active == self.shells.len() {
             self.active = self.active.saturating_sub(1);
         }
         self.selecting = false;
+        cx.emit(TerminalEvent::Changed);
         match self.shells.get(self.active) {
             Some(shell) if had_keyboard && self.open => window.focus(&shell.focus, cx),
             Some(_) => {}
@@ -318,9 +542,11 @@ impl TerminalPanel {
 
     /// Whether the keys typed go to one of the terminals.
     pub fn has_keyboard(&self, window: &Window) -> bool {
-        self.shells
-            .iter()
-            .any(|shell| shell.focus.is_focused(window))
+        self.name_focus.is_focused(window)
+            || self
+                .shells
+                .iter()
+                .any(|shell| shell.focus.is_focused(window))
     }
 
     fn index_of(&self, id: ShellId) -> Option<usize> {
@@ -340,9 +566,144 @@ impl TerminalPanel {
             if index < self.active || self.active == self.shells.len() {
                 self.active = self.active.saturating_sub(1);
             }
-            cx.emit(TerminalEvent::Left(Some(ended.focus)));
+            // Its name and its menu go with it. The keyboard may have
+            // been in the field its name was being typed in.
+            let mut had_keyboard = ended.focus.clone();
+            if self
+                .renaming
+                .as_ref()
+                .is_some_and(|(id, _)| *id == ended.id)
+            {
+                self.renaming = None;
+                had_keyboard = self.name_focus.clone();
+            }
+            if self.menu.is_some_and(|(id, _)| id == ended.id) {
+                self.menu = None;
+            }
+            cx.emit(TerminalEvent::Left(Some(had_keyboard)));
+            cx.emit(TerminalEvent::Changed);
         }
         cx.notify();
+    }
+
+    // ---- Names ----
+
+    /// Shows a field in the tab of the terminal at `index` to type a name
+    /// for it, and gives it the keyboard.
+    pub fn rename(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_renaming(true, cx);
+        self.menu = None;
+        let Some(shell) = self.shells.get(index) else {
+            return;
+        };
+        // The name it was given, to change; nothing to type a first one,
+        // as there is no way to select what is there and type over it.
+        let field = TextField::new(shell.custom.as_deref().unwrap_or(""));
+        self.renaming = Some((shell.id, field));
+        window.focus(&self.name_focus, cx);
+        cx.notify();
+    }
+
+    /// The name as typed so far, while one is being typed.
+    pub fn name_being_typed(&self) -> Option<&str> {
+        self.renaming.as_ref().map(|(_, field)| field.text())
+    }
+
+    /// Ends the typing of a name. The terminal gets the name if `keep`,
+    /// or its own name back if nothing but blanks was typed. Says whether
+    /// a name was being typed.
+    fn end_renaming(&mut self, keep: bool, cx: &mut Context<Self>) -> bool {
+        let Some((id, field)) = self.renaming.take() else {
+            return false;
+        };
+        let shell = self.shells.iter_mut().find(|shell| shell.id == id);
+        if let (true, Some(shell)) = (keep, shell) {
+            let name = field.text().trim();
+            let custom = (!name.is_empty()).then(|| name.to_string());
+            if shell.custom != custom {
+                shell.custom = custom;
+                cx.emit(TerminalEvent::Changed);
+            }
+        }
+        cx.notify();
+        true
+    }
+
+    /// Ends the typing of a name from the keyboard, which goes back to
+    /// the terminal being shown.
+    fn end_renaming_by_key(&mut self, keep: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.end_renaming(keep, cx);
+        if let (true, Some(shell)) = (self.open, self.shells.get(self.active)) {
+            window.focus(&shell.focus, cx);
+        }
+    }
+
+    fn name_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((_, field)) = &mut self.renaming else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        // Ctrl+Alt is how some keyboards type characters; plain Ctrl or the
+        // platform key means a shortcut.
+        let is_shortcut = modifiers.platform || (modifiers.control && !modifiers.alt);
+        match keystroke.key.as_str() {
+            "enter" => self.end_renaming_by_key(true, window, cx),
+            "escape" => self.end_renaming_by_key(false, window, cx),
+            "backspace" => field.backspace(),
+            "delete" => field.delete(),
+            "left" => field.move_left(),
+            "right" => field.move_right(),
+            "home" => field.move_to_start(),
+            "end" => field.move_to_end(),
+            // Tab types a character on some systems; a name has no use for it.
+            "tab" => {}
+            _ => match &keystroke.key_char {
+                Some(typed) if !is_shortcut => type_in_name(field, typed),
+                _ => return,
+            },
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn paste_name(&mut self, cx: &mut Context<Self>) {
+        let Some((_, field)) = &mut self.renaming else {
+            return;
+        };
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            type_in_name(field, text.lines().next().unwrap_or(""));
+            cx.notify();
+        }
+    }
+
+    // ---- The menu of a tab ----
+
+    /// Whether the menu of a tab is open.
+    pub fn menu_is_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn run_tab_command(
+        &mut self,
+        command: TabCommand,
+        id: ShellId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        match command {
+            TabCommand::Rename => self.rename(index, window, cx),
+            TabCommand::Close => self.close(index, window, cx),
+        }
     }
 
     // ---- Keys ----
@@ -445,11 +806,125 @@ impl TerminalPanel {
 
     // ---- Drawing ----
 
+    /// The field a name is typed in, in place of the name on its tab.
+    /// Outside the screen, so nothing typed here goes to the shell.
+    fn render_name_field(&self, shell: &Shell, field: &TextField, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let (before, after) = field.around_caret();
+        // With nothing typed, what the tab says by itself, which is what
+        // it will say again.
+        let rest = if field.text().is_empty() {
+            div().text_color(theme.text_muted).child(shell.own_name())
+        } else {
+            div().child(after.to_string())
+        };
+        let field = div()
+            .id(("terminal-name", shell.id.0))
+            .track_focus(&self.name_focus)
+            // The shortcuts that change the text of a file do nothing
+            // here, as in the sidebar's field.
+            .key_context("NameInput")
+            .on_key_down(cx.listener(Self::name_key_down))
+            // A click anywhere else keeps the name.
+            .on_mouse_down_out(cx.listener(|this, _: &MouseDownEvent, _, cx| {
+                this.end_renaming(true, cx);
+            }))
+            // A click in the field is not one on the tab.
+            .on_click(|_, _, cx| cx.stop_propagation())
+            .on_action(|_: &Copy, _, _| {})
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste_name(cx)))
+            .on_action(cx.listener(|this, _: &CloseFile, window, cx| {
+                this.end_renaming_by_key(false, window, cx)
+            }));
+        div().child(
+            ignoring_file_actions(field)
+                .w(px(140.))
+                .h(px(20.))
+                .px_1()
+                .flex()
+                .items_center()
+                .overflow_hidden()
+                .cursor_text()
+                .bg(theme.background)
+                .text_color(theme.text)
+                .border_1()
+                .border_color(theme.accent)
+                .rounded_sm()
+                .child(
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .child(before.to_string()),
+                )
+                .child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme.text))
+                .child(rest.flex_none().whitespace_nowrap()),
+        )
+    }
+
+    /// The menu of the tab that was right-clicked.
+    fn render_menu(
+        &self,
+        id: ShellId,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = theme();
+        let items = TabCommand::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, command)| {
+                div()
+                    .id(("terminal-menu-item", index))
+                    .px_3()
+                    .py_1()
+                    .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.menu = None;
+                        cx.notify();
+                        this.run_tab_command(command, id, window, cx);
+                    }))
+                    .child(command.label())
+            });
+        let list = div()
+            .min_w(px(160.))
+            .py_1()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .text_color(theme.text)
+            .text_size(px(13.))
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .shadow_md()
+            .occlude()
+            .children(items);
+        // Opens at the mouse, moved as needed to fit inside the window,
+        // over what covers the rest of the window while it is open.
+        deferred(
+            anchored()
+                .position(position)
+                .snap_to_window_with_margin(px(4.))
+                .child(list),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+
     fn render_header(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme();
         let tabs = self.shells.iter().enumerate().map(|(index, shell)| {
             let shown = index == self.active;
             let id = shell.id;
+            let name = match &self.renaming {
+                Some((renamed, field)) if *renamed == id => {
+                    self.render_name_field(shell, field, cx)
+                }
+                _ => div()
+                    .max_w(px(160.))
+                    .truncate()
+                    .child(SharedString::from(shell.name())),
+            };
             let group = SharedString::from(format!("terminal-tab-{}", id.0));
             let close = div()
                 .id(("close-terminal", id.0))
@@ -490,17 +965,32 @@ impl TerminalPanel {
                         tab.border_color(theme.sidebar).text_color(theme.text_muted)
                     }
                 })
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    if let Some(index) = this.index_of(id) {
+                .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+                    let Some(index) = this.index_of(id) else {
+                        return;
+                    };
+                    if this
+                        .renaming
+                        .as_ref()
+                        .is_some_and(|(renamed, _)| *renamed == id)
+                    {
+                        // Its name is being typed already.
+                    } else if event.click_count() >= 2 {
+                        this.rename(index, window, cx);
+                    } else {
                         this.show(index, window, cx);
                     }
                 }))
-                .child(
-                    div()
-                        .max_w(px(160.))
-                        .truncate()
-                        .child(SharedString::from(shell.name())),
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.end_renaming(true, cx);
+                        this.menu = Some((id, event.position));
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
                 )
+                .child(name)
                 .child(close)
         });
         let button = |id: &'static str, label: &'static str| {
@@ -556,20 +1046,7 @@ impl TerminalPanel {
 
     fn render_screen(&self, shell: &Shell, cx: &mut Context<Self>) -> Stateful<Div> {
         let panel = cx.entity();
-        // These mean something to the text of a file, not to a shell, and
-        // would otherwise be done to the file behind the panel.
-        let ignored = |screen: Stateful<Div>| {
-            screen
-                .on_action(|_: &Undo, _, _| {})
-                .on_action(|_: &Redo, _, _| {})
-                .on_action(|_: &Cut, _, _| {})
-                .on_action(|_: &SelectAll, _, _| {})
-                .on_action(|_: &Find, _, _| {})
-                .on_action(|_: &Replace, _, _| {})
-                .on_action(|_: &FindNext, _, _| {})
-                .on_action(|_: &FindPrevious, _, _| {})
-        };
-        ignored(
+        ignoring_file_actions(
             div()
                 .id(("terminal", shell.id.0))
                 .relative()
@@ -609,7 +1086,11 @@ impl Render for TerminalPanel {
             .bg(theme.background)
             .border_t_1()
             .border_color(theme.border)
-            .child(self.render_header(cx));
+            .child(self.render_header(cx))
+            .children(
+                self.menu
+                    .map(|(id, position)| self.render_menu(id, position, cx)),
+            );
         match self.shells.get(self.active) {
             Some(shell) => panel.child(self.render_screen(shell, cx)),
             None => panel,
@@ -618,9 +1099,14 @@ impl Render for TerminalPanel {
 }
 
 impl Shell {
-    /// What its tab says: its number and the program that is running, as
-    /// the program names itself or else as it was started.
+    /// What its tab says: the name the user gave it, or else its own.
     fn name(&self) -> String {
+        self.custom.clone().unwrap_or_else(|| self.own_name())
+    }
+
+    /// The name it has by itself: its number and the program that is
+    /// running, as the program names itself or else as it was started.
+    fn own_name(&self) -> String {
         let title = self.terminal.title().filter(|title| !title.is_empty());
         format!(
             "{}: {}",
@@ -645,6 +1131,31 @@ impl Shell {
             (across.round().max(0.) as usize).min(columns as usize),
         )
     }
+}
+
+/// Keeps what means something to the text of a file, not to a shell or to
+/// a name, from being done to the file behind the panel.
+fn ignoring_file_actions(element: Stateful<Div>) -> Stateful<Div> {
+    element
+        .on_action(|_: &Undo, _, _| {})
+        .on_action(|_: &Redo, _, _| {})
+        .on_action(|_: &Cut, _, _| {})
+        .on_action(|_: &SelectAll, _, _| {})
+        .on_action(|_: &Find, _, _| {})
+        .on_action(|_: &Replace, _, _| {})
+        .on_action(|_: &FindNext, _, _| {})
+        .on_action(|_: &FindPrevious, _, _| {})
+}
+
+/// Types `text` in the field of a name, as far as a name may be long.
+fn type_in_name(field: &mut TextField, text: &str) {
+    let room = LONGEST_NAME.saturating_sub(field.text().chars().count());
+    let text: String = text
+        .chars()
+        .filter(|character| !character.is_control())
+        .take(room)
+        .collect();
+    field.insert(&text);
 }
 
 /// The two ends of a selection, the earlier one first.

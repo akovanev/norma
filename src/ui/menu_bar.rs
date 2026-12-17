@@ -4,11 +4,7 @@ use gpui::{
     ClickEvent, Context, Div, OwnedMenu, OwnedMenuItem, SharedString, deferred, div, prelude::*, px,
 };
 
-use super::{
-    layout::MENU_BAR_HEIGHT,
-    theme::theme,
-    workspace::{Popup, Workspace},
-};
+use super::{layout::MENU_BAR_HEIGHT, theme::theme, workspace::Workspace};
 
 impl Workspace {
     pub(crate) fn render_menu_bar(&self, cx: &mut Context<Self>) -> Div {
@@ -36,7 +32,7 @@ impl Workspace {
                             .hover(|style| style.bg(theme.hover))
                             .when(open, |title| title.bg(theme.selected))
                             .on_click(cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                                this.popup = Some(Popup::Menu(index));
+                                this.open_menu = Some(index);
                                 cx.notify();
                             }))
                             .child(menu.name.clone()),
@@ -73,7 +69,7 @@ impl Workspace {
                             .py_1()
                             .hover(|style| style.bg(theme.accent).text_color(gpui::white()))
                             .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.popup = None;
+                                this.open_menu = None;
                                 cx.notify();
                                 window.dispatch_action(action.boxed_clone(), cx);
                             }))

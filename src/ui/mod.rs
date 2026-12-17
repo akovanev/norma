@@ -3,7 +3,7 @@
 pub mod editor;
 pub mod layout;
 mod menu_bar;
-mod sidebar;
+pub mod sidebar;
 pub(crate) mod theme;
 pub mod tree_actions;
 pub mod workspace;

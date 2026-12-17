@@ -13,10 +13,14 @@ use gpui::{
 };
 
 use super::{
+    alert,
+    sidebar::{Sidebar, SidebarEvent},
     theme::theme,
-    workspace::{Popup, Workspace},
 };
-use crate::model::{file_ops, file_tree::RootId, paths::display_name, text_field::TextField};
+use crate::{
+    app::actions::AddFolder,
+    model::{file_ops, file_tree::RootId, paths::display_name, text_field::TextField},
+};
 
 /// Where deleted things go on this system.
 const TRASH: &str = if cfg!(target_os = "macos") {
@@ -102,7 +106,7 @@ pub struct NameInput {
     pub error: Option<String>,
 }
 
-impl Workspace {
+impl Sidebar {
     /// Opens the context menu for the row at `index`, or for the empty part
     /// of the sidebar.
     pub(crate) fn open_context_menu(
@@ -155,11 +159,11 @@ impl Workspace {
         if let Some(target) = &target {
             self.selected = Some((target.root, target.path.clone()));
         }
-        self.popup = Some(Popup::Context(ContextMenu {
+        self.context_menu = Some(ContextMenu {
             position,
             target,
             items,
-        }));
+        });
         cx.notify();
     }
 
@@ -173,10 +177,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) {
         match (command, target) {
-            (TreeCommand::AddFolder, _) => self.prompt_to_add_folders(window, cx),
-            (TreeCommand::RemoveFolder, Some(target)) => {
-                self.remove_folder(target.root, window, cx)
-            }
+            // The workspace shows the picker, as for the same item of its menu.
+            (TreeCommand::AddFolder, _) => window.dispatch_action(Box::new(AddFolder), cx),
+            (TreeCommand::RemoveFolder, Some(target)) => self.remove_folder(target.root, cx),
             (TreeCommand::NewFile, Some(target)) => {
                 self.ask_for_name(NameFor::NewFile, &target, window, cx)
             }
@@ -197,7 +200,7 @@ impl Workspace {
 
     /// Takes one of the folders out of the workspace. Nothing on disk is
     /// touched, and a file that is open stays open.
-    pub fn remove_folder(&mut self, root: RootId, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn remove_folder(&mut self, root: RootId, cx: &mut Context<Self>) {
         self.tree.remove_root(root);
         if self.selected.as_ref().is_some_and(|(id, _)| *id == root) {
             self.selected = None;
@@ -209,7 +212,7 @@ impl Workspace {
         {
             self.name_input = None;
         }
-        window.set_window_title(&self.title());
+        cx.emit(SidebarEvent::FoldersChanged);
         cx.notify();
     }
 
@@ -335,7 +338,7 @@ impl Workspace {
         self.name_input = None;
         self.selected = Some((root, path.clone()));
         match purpose {
-            NameFor::NewFile => self.open_file(path, cx),
+            NameFor::NewFile => self.editor.update(cx, |editor, cx| editor.open(path, cx)),
             NameFor::NewFolder => {}
             NameFor::Rename(old) => {
                 // An open file may be the renamed one, or inside it.
@@ -388,7 +391,7 @@ impl Workspace {
                 .await;
             this.update_in(cx, |this, window, cx| match result {
                 Ok(()) => this.deleted(&path, cx),
-                Err(error) => this.explain(
+                Err(error) => alert(
                     &format!("“{}” could not be deleted.", display_name(&path)),
                     &error.to_string(),
                     window,
@@ -442,7 +445,7 @@ impl Workspace {
                 .py_1()
                 .hover(|style| style.bg(theme.accent).text_color(gpui::white()))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    this.popup = None;
+                    this.context_menu = None;
                     cx.notify();
                     this.run_tree_command(command, target.clone(), window, cx);
                 }))

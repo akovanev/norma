@@ -229,6 +229,11 @@ pub struct Buffer {
     /// The next edit starts a new undo step even if it carries on from the
     /// one before.
     undo_group_closed: bool,
+    /// Counts the changes made to the text.
+    revision: u64,
+    /// The first line changed since [`Buffer::take_changed_from`] was last
+    /// called.
+    changed_from: Option<usize>,
 }
 
 impl Buffer {
@@ -263,6 +268,8 @@ impl Buffer {
             next_edit_id: 0,
             saved_edit: None,
             undo_group_closed: false,
+            revision: 0,
+            changed_from: None,
         };
         buffer.find_widest_line();
         buffer
@@ -398,6 +405,18 @@ impl Buffer {
         Some(Selection::caret(end))
     }
 
+    /// A number that is different after every change to the text, for
+    /// noticing that something worked out from the text is out of date.
+    pub fn revision(&self) -> u64 {
+        self.revision
+    }
+
+    /// The first line that was changed since this was last called, if any
+    /// was. Lines before it are as they were.
+    pub fn take_changed_from(&mut self) -> Option<usize> {
+        self.changed_from.take()
+    }
+
     /// Whether the buffer differs from what was last saved or loaded.
     pub fn is_dirty(&self) -> bool {
         self.undo.last().map(|edit| edit.id) != self.saved_edit
@@ -489,6 +508,11 @@ impl Buffer {
     /// line endings in `text` as they are. Returns the position after what
     /// was inserted.
     fn splice(&mut self, start: Position, end: Position, text: &str) -> Position {
+        self.revision += 1;
+        self.changed_from = Some(
+            self.changed_from
+                .map_or(start.line, |line| line.min(start.line)),
+        );
         let prefix = &self.lines[start.line].text[..start.offset];
         let suffix = &self.lines[end.line].text[end.offset..];
         let last_ending = self.lines[end.line].ending;

@@ -1,0 +1,11 @@
+[package]
+name = "orion-model"
+version = "0.1.0"
+edition = "2024"
+description = "What Orion knows and does, without the window: text, folders, files."
+
+# No UI framework in here, so all of it is tested without a window.
+[dependencies]
+serde = { version = "1.0.230", features = ["derive"] }
+serde_json = "1.0.157"
+trash = "5.4.2"

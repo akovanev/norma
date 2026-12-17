@@ -15,6 +15,7 @@ use gpui::{
 use orion::ui::{
     editor::{AUTO_SAVE_DELAY, Content, Editor},
     layout,
+    sidebar::Sidebar,
     tree_actions::TreeCommand,
     workspace::{Picker, Workspace},
 };
@@ -45,19 +46,21 @@ impl Ui {
         );
         cx.update(orion::init);
         let window = cx
-            .open_window(size(px(900.), px(560.)), |_, cx| {
+            .open_window(size(px(900.), px(560.)), |window, cx| {
                 cx.new(|cx| {
-                    let mut workspace = Workspace::new(cx);
+                    let mut workspace = Workspace::new(window, cx);
                     // Test the in-window menu on every platform.
                     workspace.set_in_window_menu(true, cx);
                     // Delete for real instead of filling the Trash with test
                     // files.
-                    workspace.set_trash(|path| {
-                        if path.is_dir() {
-                            fs::remove_dir_all(path)
-                        } else {
-                            fs::remove_file(path)
-                        }
+                    workspace.sidebar().update(cx, |sidebar, _| {
+                        sidebar.set_trash(|path| {
+                            if path.is_dir() {
+                                fs::remove_dir_all(path)
+                            } else {
+                                fs::remove_file(path)
+                            }
+                        })
                     });
                     workspace
                 })
@@ -96,6 +99,44 @@ impl Ui {
         .unwrap();
         fs::write(root.join("unicode.txt"), "héllo wörld\r\nsecond ✓ line\r\n").unwrap();
         root
+    }
+
+    /// Makes the folder `code` in the scenario's folder, with a file in
+    /// each language that is coloured, and returns its path.
+    pub fn code(&self) -> PathBuf {
+        let code = self.temp.join("code");
+        fs::create_dir_all(&code).unwrap();
+        fs::write(
+            code.join("app.py"),
+            "import os\nfrom typing import List\n\n\n@dataclass\nclass Greeter(Base):\n    \"\"\"Says hello.\n\n    Twice, if asked.\n    \"\"\"\n\n    LIMIT = 0x1f\n\n    def greet(self, name: str, times=2) -> List[str]:\n        # One line each.\n        if not name:\n            return []\n        return [f\"hello {name}\" for _ in range(times)]\n",
+        )
+        .unwrap();
+        fs::write(
+            code.join("app.js"),
+            "import { readFile } from 'node:fs';\n\n/* Counts the words\n   in a file. */\nexport async function count(path, limit = 10) {\n\tconst text = await readFile(path, \"utf8\");\n\tconst words = text.split(/\\s+/g).filter(Boolean);\n\tif (words.length / 2 > limit) {\n\t\tconsole.log(`many: ${words.length} in\n${path}`);\n\t}\n\treturn new Map([[path, words.length]]); // done\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            code.join("shapes.ts"),
+            "export interface Shape {\n  readonly name: string;\n  area(): number;\n}\n\ntype Id = number | undefined;\n\nexport class Circle implements Shape {\n  readonly name = \"circle\";\n  constructor(private radius: number) {}\n  area(): number {\n    return Math.PI * this.radius ** 2;\n  }\n}\n\nconst shapes: Array<Shape> = [new Circle(1.5)];\n",
+        )
+        .unwrap();
+        fs::write(
+            code.join("package.json"),
+            "{\n  \"name\": \"orion\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"retries\": -3,\n  \"tags\": [\"editor\", null, 1.5e3],\n  // Not strictly JSON.\n  \"scripts\": { \"test\": \"cargo test\" }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            code.join("index.html"),
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <!-- The page\n       of the app. -->\n  <title>Orion &amp; friends</title>\n  <style>\n    body { margin: 0; color: #ccc; /* grey */ }\n  </style>\n  <script>\n    const greet = (name) => `hello ${name}`;\n    document.title = greet('you'); // set\n  </script>\n</head>\n<body class=main data-x='1'>\n  <a href=\"docs.html\"\n     title=\"The docs\">Docs</a><br/>\n</body>\n</html>\n",
+        )
+        .unwrap();
+        fs::write(
+            code.join("notes.md"),
+            "# Notes\n\nSome *emphasis*, some **strong words** and `code`, in a snake_case_name.\n\n- [x] a [link](https://example.com) and <https://example.org>\n- [ ] plain https://example.net too\n1. numbered\n\n> quoted text\n\n```sh\n# not a heading\ncargo run\n```\n\n<!-- hidden\n     comment -->\n---\n## Second heading\n",
+        )
+        .unwrap();
+        code
     }
 
     /// Makes the folder `docs` in the scenario's folder, with one file.
@@ -161,8 +202,8 @@ impl Ui {
 
     /// The labels of the open context menu, with "-" for dividing lines.
     pub fn context_menu(&mut self) -> Option<Vec<&'static str>> {
-        self.workspace(|workspace, _, _| {
-            workspace.context_menu().map(|menu| {
+        self.sidebar(|sidebar, _, _| {
+            sidebar.context_menu().map(|menu| {
                 menu.items
                     .iter()
                     .map(|item| item.map_or("-", TreeCommand::label))
@@ -206,8 +247,8 @@ impl Ui {
     /// The name being typed in the sidebar and what is said to be wrong
     /// with it, if the name field is showing.
     pub fn name_input(&mut self) -> Option<(String, Option<String>)> {
-        self.workspace(|workspace, _, _| {
-            workspace
+        self.sidebar(|sidebar, _, _| {
+            sidebar
                 .name_input()
                 .map(|input| (input.field.text().to_string(), input.error.clone()))
         })
@@ -233,6 +274,26 @@ impl Ui {
             modifiers: Modifiers::default(),
             click_count: 1,
         }));
+    }
+
+    /// Moves the mouse to a place with the left button held down.
+    pub fn mouse_move(&mut self, x: f32, y: f32) {
+        self.send(PlatformInput::MouseMove(MouseMoveEvent {
+            position: point(px(x), px(y)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }));
+    }
+
+    /// Drags the tab at index `from` onto the one at index `to`.
+    pub fn drag_tab(&mut self, from: usize, to: usize) {
+        let (left, _, y) = self.tab(from);
+        let (to_left, _, _) = self.tab(to);
+        let (x, to_x) = (left + 10., to_left + 10.);
+        self.mouse_down(x, y, false);
+        self.mouse_move(x + 20., y);
+        self.mouse_move(to_x, y);
+        self.mouse_up(to_x, y);
     }
 
     pub fn click(&mut self, x: f32, y: f32) {
@@ -308,9 +369,8 @@ impl Ui {
     }
 
     pub fn rows(&mut self) -> Vec<String> {
-        let window = self.window;
-        self.cx.update(|cx| {
-            let rows = window.read(cx).unwrap().tree().rows();
+        self.sidebar(|sidebar, _, _| {
+            let rows = sidebar.tree().rows();
             rows.iter().map(|row| row.name.to_string()).collect()
         })
     }
@@ -335,6 +395,28 @@ impl Ui {
             .unwrap();
         self.draw();
         result
+    }
+
+    /// Calls a method of the sidebar, which holds the tree of folders.
+    pub fn sidebar<R>(
+        &mut self,
+        update: impl FnOnce(&mut Sidebar, &mut Window, &mut Context<Sidebar>) -> R,
+    ) -> R {
+        self.workspace(|workspace, window, cx| {
+            workspace
+                .sidebar()
+                .clone()
+                .update(cx, |sidebar, cx| update(sidebar, window, cx))
+        })
+    }
+
+    /// The name of the selected row of the tree, if one is selected.
+    pub fn selected_row(&mut self) -> Option<String> {
+        self.sidebar(|sidebar, _, _| {
+            sidebar
+                .selected()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+        })
     }
 
     /// The workspace file that is open, if any.
@@ -387,6 +469,29 @@ impl Ui {
                 .map(|index| buffer.line(index).to_string())
                 .collect()
         })
+    }
+
+    /// The coloured pieces of line `line` (0-based) of the open file, as
+    /// `text:Kind` joined by spaces.
+    pub fn colors(&mut self, line: usize) -> String {
+        self.editor(|editor, _, _| {
+            editor
+                .line_tokens(line)
+                .into_iter()
+                .map(|(text, kind)| format!("{text}:{kind:?}"))
+                .collect::<Vec<_>>()
+                .join(" ")
+        })
+    }
+
+    /// What the find bar says it found, or `None` when it is not showing.
+    pub fn found(&mut self) -> Option<String> {
+        self.editor(|editor, _, _| editor.is_finding().then(|| editor.find_summary()))
+    }
+
+    /// The selected text of the open file.
+    pub fn selected(&mut self) -> Option<String> {
+        self.editor(|editor, _, _| editor.file()?.selected_text())
     }
 
     /// Where the caret is: 0-based line and byte offset in it.
@@ -489,6 +594,12 @@ pub fn shortcut(key: char) -> &'static str {
         ('x', false) => "ctrl-x",
         ('v', true) => "cmd-v",
         ('v', false) => "ctrl-v",
+        ('f', true) => "cmd-f",
+        ('f', false) => "ctrl-f",
+        ('g', true) => "cmd-g",
+        ('g', false) => "f3",
+        ('G', true) => "cmd-shift-g",
+        ('G', false) => "shift-f3",
         _ => panic!("no shortcut for {key}"),
     }
 }

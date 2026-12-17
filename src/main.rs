@@ -28,7 +28,7 @@ fn main() {
         };
         cx.open_window(options, |window, cx| {
             let workspace = cx.new(|cx| {
-                let mut workspace = Workspace::new(cx);
+                let mut workspace = Workspace::new(window, cx);
                 workspace.open_paths(paths, window, cx);
                 workspace
             });

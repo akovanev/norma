@@ -2,13 +2,68 @@
 
 use gpui::{
     Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
-    div, prelude::*, px,
+    Window, div, prelude::*, px,
 };
 
-use super::{Editor, display::HEADER_HEIGHT};
+use super::{Editor, FileId, display::HEADER_HEIGHT};
 use crate::{model::paths::display_name, ui::theme::theme};
 
+/// A tab that is being dragged along the row.
+#[derive(Clone, Copy)]
+struct DraggedTab(FileId);
+
+/// What follows the mouse while a tab is dragged: its name.
+struct TabPreview {
+    name: SharedString,
+}
+
+impl Render for TabPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme();
+        div()
+            .h(px(HEADER_HEIGHT - 4.))
+            .px_3()
+            .flex()
+            .items_center()
+            .bg(theme.selected)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .text_color(theme.text)
+            .text_size(px(13.))
+            .opacity(0.9)
+            .child(self.name.clone())
+    }
+}
+
 impl Editor {
+    /// Moves the tab of the file `id` to the place `to` in the row, counted
+    /// as the row will be afterwards. The file being shown stays shown.
+    pub fn move_tab(&mut self, id: FileId, to: usize, cx: &mut Context<Self>) {
+        let Some(from) = self.index_of(id) else {
+            return;
+        };
+        let to = to.min(self.files.len() - 1);
+        if from == to {
+            return;
+        }
+        let shown = self.files.get(self.active).map(|file| file.id);
+        let file = self.files.remove(from);
+        self.files.insert(to, file);
+        if let Some(index) = shown.and_then(|shown| self.index_of(shown)) {
+            self.active = index;
+        }
+        cx.notify();
+    }
+
+    /// Moves the dragged tab `id` to where the tab of `onto` is, which
+    /// makes room by moving towards where the dragged one came from.
+    fn drop_tab(&mut self, id: FileId, onto: FileId, cx: &mut Context<Self>) {
+        if let Some(to) = self.index_of(onto) {
+            self.move_tab(id, to, cx);
+        }
+    }
+
     /// Shows the file whose tab is `step` tabs to the right of the one
     /// being shown (to the left if negative), going round at the ends.
     pub fn show_neighbour(&mut self, step: isize, cx: &mut Context<Self>) {
@@ -40,6 +95,10 @@ impl Editor {
             .bg(theme().sidebar)
             .overflow_x_scroll()
             .track_scroll(&self.tabs_scroll)
+            // A tab dropped on the empty part of the row goes to the end.
+            .on_drop(cx.listener(|this, dragged: &DraggedTab, _, cx| {
+                this.move_tab(dragged.0, usize::MAX, cx)
+            }))
             .children((0..self.files.len()).map(|index| self.render_tab(index, cx)))
     }
 
@@ -49,7 +108,11 @@ impl Editor {
         let id = file.id;
         let shown = index == self.active;
         let dirty = file.is_dirty();
-        let group = SharedString::from(format!("tab-{index}"));
+        // Named after the file, not its place, which changes when a tab is
+        // dragged or closed.
+        let group = SharedString::from(format!("tab-{}", id.0));
+        let label = SharedString::from(display_name(&file.path));
+        let preview = label.clone();
         // Files of the same name are told apart by their folders.
         let name = file.path.file_name();
         let folder = self
@@ -63,7 +126,7 @@ impl Editor {
         // on a file with nothing to save, the × shows only on the tab being
         // shown or under the mouse.
         let close = div()
-            .id(("close-tab", index))
+            .id(("close-tab", id.0))
             .w(px(18.))
             .h(px(18.))
             .flex_none()
@@ -85,7 +148,7 @@ impl Editor {
             .child(if dirty { "●" } else { "×" });
 
         div()
-            .id(index)
+            .id(("tab", id.0))
             .group(group.clone())
             .h_full()
             .flex_none()
@@ -117,6 +180,21 @@ impl Editor {
             .on_click(
                 cx.listener(move |this, _: &ClickEvent, window, cx| this.activate(id, window, cx)),
             )
+            // Tabs are put in another order by dragging one onto another.
+            .on_drag(DraggedTab(id), move |_, _, _, cx| {
+                let name = preview.clone();
+                cx.new(|_| TabPreview { name })
+            })
+            .drag_over::<DraggedTab>(move |style, dragged, _, _| {
+                if dragged.0 == id {
+                    style
+                } else {
+                    style.bg(theme.selected)
+                }
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                this.drop_tab(dragged.0, id, cx)
+            }))
             // The middle button closes a tab.
             .on_mouse_down(
                 MouseButton::Middle,
@@ -128,7 +206,7 @@ impl Editor {
                     .is_some()
                     .then(|| div().text_color(theme.warning).child("!")),
             )
-            .child(SharedString::from(display_name(&file.path)))
+            .child(label)
             .children(folder.map(|folder| {
                 div()
                     .text_size(px(11.))

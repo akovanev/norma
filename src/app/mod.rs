@@ -64,6 +64,16 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Copy, cx| in_editor(cx, |editor, _, cx| editor.copy(cx)));
     cx.on_action(|_: &Paste, cx| in_editor(cx, |editor, window, cx| editor.paste(window, cx)));
     cx.on_action(|_: &SelectAll, cx| in_editor(cx, |editor, _, cx| editor.select_all(cx)));
+    cx.on_action(|_: &Find, cx| in_editor(cx, |editor, window, cx| editor.open_find(window, cx)));
+    cx.on_action(|_: &FindNext, cx| {
+        in_editor(cx, |editor, window, cx| editor.find_next(window, cx))
+    });
+    cx.on_action(|_: &FindPrevious, cx| {
+        in_editor(cx, |editor, window, cx| editor.find_previous(window, cx))
+    });
+    cx.on_action(|_: &CloseFind, cx| {
+        in_editor(cx, |editor, window, cx| editor.close_find(window, cx))
+    });
 }
 
 /// Runs `update` on the workspace window, once the current event is over.

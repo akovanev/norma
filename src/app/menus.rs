@@ -32,6 +32,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(copy, Copy, None),
         KeyBinding::new(paste, Paste, None),
         KeyBinding::new(select_all, SelectAll, None),
+        KeyBinding::new(main("cmd-f", "ctrl-f"), Find, None),
+        KeyBinding::new(main("cmd-g", "f3"), FindNext, None),
+        KeyBinding::new(main("cmd-shift-g", "shift-f3"), FindPrevious, None),
     ];
     if mac {
         bindings.push(KeyBinding::new("cmd-q", Quit, None));
@@ -46,6 +49,12 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         bindings.push(KeyBinding::new(keys, NoAction, typing_a_name));
     }
 
+    // The same while typing what to find, except for pasting, which goes
+    // into the find bar.
+    for keys in [undo, redo, cut, copy, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, Some("FindInput")));
+    }
+
     // Keys that mean something only while the text has the focus.
     let editor = Some("Editor");
     bindings.extend([
@@ -55,6 +64,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Newline, editor),
         KeyBinding::new("shift-enter", Newline, editor),
         KeyBinding::new("tab", Indent, editor),
+        KeyBinding::new("escape", CloseFind, editor),
         KeyBinding::new("left", MoveLeft, editor),
         KeyBinding::new("right", MoveRight, editor),
         KeyBinding::new("up", MoveUp, editor),
@@ -124,6 +134,10 @@ pub fn menus() -> Vec<Menu> {
         MenuItem::os_action("Copy", Copy, OsAction::Copy),
         MenuItem::os_action("Paste", Paste, OsAction::Paste),
         MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        MenuItem::separator(),
+        MenuItem::action("Find…", Find),
+        MenuItem::action("Find Next", FindNext),
+        MenuItem::action("Find Previous", FindPrevious),
     ]);
     if cfg!(target_os = "macos") {
         vec![

@@ -5,13 +5,16 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, Pixels, Point, ShapedLine, SharedString, TextRun,
+    AnyElement, App, Bounds, HighlightStyle, Pixels, Point, ShapedLine, SharedString, TextRun,
     UniformListDecoration, Window, div, font, prelude::*, px,
 };
 
 use crate::{
-    model::buffer::{MAX_LINE_CHARS, TAB_WIDTH},
-    ui::theme::theme,
+    model::{
+        buffer::{MAX_LINE_CHARS, TAB_WIDTH},
+        syntax::Token,
+    },
+    ui::theme::{syntax_color, theme},
 };
 
 /// Height of the row of tabs.
@@ -146,6 +149,38 @@ pub(super) fn display_offset(line: &str, offset: usize) -> usize {
     }
 }
 
+/// The colours of `line` as it is drawn: each of `tokens`, which are in
+/// order, as a range of [`display_text`] of the line.
+pub(super) fn display_colors(line: &str, tokens: &[Token]) -> Vec<(Range<usize>, HighlightStyle)> {
+    let visible_end = cut_offset(line).unwrap_or(line.len());
+    let has_tabs = line.contains('\t');
+    // How much further along a place is drawn than it is in the line, for
+    // the tabs before it; counted as the tokens go by.
+    let mut counted_to = 0;
+    let mut shift = 0;
+    let mut shown = |offset: usize| {
+        if has_tabs {
+            let tabs = line.as_bytes()[counted_to..offset]
+                .iter()
+                .filter(|byte| **byte == b'\t')
+                .count();
+            shift += tabs * (TAB_WIDTH - 1);
+            counted_to = offset;
+        }
+        offset + shift
+    };
+    let mut colors = Vec::with_capacity(tokens.len());
+    for token in tokens {
+        if token.range.start >= visible_end {
+            break;
+        }
+        let start = shown(token.range.start);
+        let end = shown(token.range.end.min(visible_end));
+        colors.push((start..end, syntax_color(token.kind).into()));
+    }
+    colors
+}
+
 /// Converts a byte offset in [`display_text`] of `line` to the matching byte
 /// offset in `line`. An offset inside the spaces of a tab goes to the nearer
 /// side of the tab.
@@ -208,6 +243,44 @@ mod tests {
         assert_eq!(display_offset(&line, cut + 2), cut);
         assert_eq!(source_offset(&line, cut), cut);
         assert_eq!(source_offset(&line, 3), 2);
+    }
+
+    #[test]
+    fn colors_land_on_the_text_as_it_is_drawn() {
+        use crate::model::syntax::TokenKind;
+        // Drawn as "    é = 1    # ü".
+        let line = "\té = 1\t# ü";
+        let token = |range, kind| Token { range, kind };
+        let tokens = [
+            token(1..3, TokenKind::Variable),
+            token(6..7, TokenKind::Number),
+            token(8..line.len(), TokenKind::Comment),
+        ];
+        let ranges: Vec<Range<usize>> = display_colors(line, &tokens)
+            .into_iter()
+            .map(|(range, _)| range)
+            .collect();
+        let shown = display_text(line);
+        assert_eq!(ranges, [4..6, 9..10, 14..shown.len()]);
+        for (token, range) in tokens.iter().zip(&ranges) {
+            assert_eq!(range.start, display_offset(line, token.range.start));
+            assert_eq!(range.end, display_offset(line, token.range.end));
+            assert!(shown.is_char_boundary(range.start) && shown.is_char_boundary(range.end));
+        }
+
+        // A token that runs past where a long line is cut stops at the cut,
+        // and those after it are dropped.
+        let long = "é".repeat(MAX_LINE_CHARS + 5);
+        let cut = MAX_LINE_CHARS * 2;
+        let tokens = [
+            token(0..cut + 4, TokenKind::String),
+            token(cut + 4..long.len(), TokenKind::Comment),
+        ];
+        let ranges: Vec<Range<usize>> = display_colors(&long, &tokens)
+            .into_iter()
+            .map(|(range, _)| range)
+            .collect();
+        assert_eq!(ranges, vec![0..cut]);
     }
 
     #[test]

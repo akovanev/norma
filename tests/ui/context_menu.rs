@@ -116,11 +116,11 @@ pub fn file_operations() {
 
     // Once confirmed, the file goes, and so does its row. Deleting the
     // folder that holds the open file closes that file.
-    ui.workspace(|workspace, window, cx| workspace.delete(root.join("logo.png"), window, cx));
+    ui.sidebar(|sidebar, window, cx| sidebar.delete(root.join("logo.png"), window, cx));
     assert!(!root.join("logo.png").exists());
     assert!(!ui.rows().contains(&"logo.png".to_string()));
     assert_eq!(ui.file().as_deref(), Some("lib.rs: "));
-    ui.workspace(|workspace, window, cx| workspace.delete(root.join("src"), window, cx));
+    ui.sidebar(|sidebar, window, cx| sidebar.delete(root.join("src"), window, cx));
     assert!(!root.join("src").exists());
     assert!(!ui.rows().contains(&"src".to_string()));
     // The renamed file is still open in its tab, and is shown instead.

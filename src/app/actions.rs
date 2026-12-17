@@ -21,7 +21,11 @@ actions!(
         Cut,
         Copy,
         Paste,
-        SelectAll
+        SelectAll,
+        Find,
+        FindNext,
+        FindPrevious,
+        CloseFind
     ]
 );
 

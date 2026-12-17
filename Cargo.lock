@@ -3529,6 +3529,13 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui_platform",
+ "orion-model",
+]
+
+[[package]]
+name = "orion-model"
+version = "0.1.0"
+dependencies = [
  "serde",
  "serde_json",
  "trash",

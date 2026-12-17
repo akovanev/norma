@@ -4,6 +4,8 @@
 pub mod buffer;
 pub mod file_ops;
 pub mod file_tree;
+pub mod find;
 pub mod paths;
+pub mod syntax;
 pub mod text_field;
 pub mod workspace_file;

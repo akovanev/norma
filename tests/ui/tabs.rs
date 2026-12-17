@@ -182,18 +182,53 @@ pub fn auto_saving() {
         Some("README.md: changed while another file was shown|")
     );
 
+    // The same happens to every open file when the window comes back to
+    // the front, the one being shown included. One with changes of its own
+    // is left alone, and so is one that is gone from the disk.
+    fs::write(&readme, "changed while the window was behind\n").unwrap();
+    fs::write(&notes, "also changed\n").unwrap();
+    ui.editor(|editor, _, cx| editor.reload_changed(cx));
+    assert_eq!(
+        ui.file().as_deref(),
+        Some("README.md: changed while the window was behind|")
+    );
+    ui.click_tab(1);
+    assert_eq!(ui.file().as_deref(), Some("notes.txt: also changed|"));
+    ui.type_text("mine ");
+    fs::write(&notes, "changed again\n").unwrap();
+    let hidden = root.join("hidden.txt");
+    fs::rename(&readme, &hidden).unwrap();
+    ui.editor(|editor, _, cx| editor.reload_changed(cx));
+    assert_eq!(ui.file().as_deref(), Some("notes.txt: mine also changed|"));
+    ui.click_tab(0);
+    assert_eq!(
+        ui.file().as_deref(),
+        Some("README.md: changed while the window was behind|")
+    );
+    // Put back as the rest of the scenario expects them.
+    fs::rename(&hidden, &readme).unwrap();
+    ui.click_tab(1);
+    ui.key(shortcut('z'));
+    ui.key(shortcut('z'));
+    ui.editor(|editor, _, cx| editor.reload_changed(cx));
+    assert_eq!(ui.file().as_deref(), Some("notes.txt: changed again|"));
+    fs::write(&notes, "note 1 again\n").unwrap();
+    ui.click_tab(0);
+    ui.click_tab(1);
+    ui.click_tab(0);
+
     // A save that was about to happen does not bring back a deleted file.
     ui.click(TEXT_LEFT + 1., line_y(0));
     ui.type_text("y");
     assert!(ui.is_dirty(&readme));
-    ui.workspace(|workspace, window, cx| workspace.delete(readme.clone(), window, cx));
+    ui.sidebar(|sidebar, window, cx| sidebar.delete(readme.clone(), window, cx));
     ui.wait_for_auto_save();
     assert!(!readme.exists());
     assert_eq!(ui.tabs(), ["notes.txt"]);
 
     // Nor does it write a renamed file under its old name.
     let moved = root.join("moved.txt");
-    ui.click(TEXT_LEFT + 16. + 1., line_y(0));
+    ui.click(TEXT_LEFT + 1., line_y(0));
     ui.type_text("z");
     fs::rename(&notes, &moved).unwrap();
     ui.editor(|editor, _, cx| editor.renamed(&notes, &moved, cx));
@@ -201,4 +236,93 @@ pub fn auto_saving() {
     assert!(!notes.exists());
     assert!(on_disk(&moved).starts_with("znote 1 "));
     assert!(!ui.is_dirty(&moved));
+}
+
+pub fn following_and_dragging() {
+    let mut ui = Ui::new("tabs-following");
+    let root = ui.project();
+    let docs = ui.docs();
+    let deep = root.join("src/ui/deep.rs");
+    fs::write(&deep, "fn deep() {}\n").unwrap();
+    ui.open_folders(&[&root, &docs]);
+
+    // The tree selects the file being shown, whichever way it came to be.
+    ui.click_row("README.md");
+    ui.click_row("notes.txt");
+    ui.click_row("guide.md");
+    assert_eq!(ui.selected_row().as_deref(), Some("guide.md"));
+    ui.click_tab(0);
+    assert_eq!(ui.selected_row().as_deref(), Some("README.md"));
+    ui.key("ctrl-tab");
+    assert_eq!(ui.selected_row().as_deref(), Some("notes.txt"));
+    ui.key(shortcut('w'));
+    assert_eq!(ui.selected_row().as_deref(), Some("guide.md"));
+
+    // A file inside folders that are closed has them opened.
+    assert!(!ui.rows().contains(&"deep.rs".to_string()));
+    ui.workspace(|workspace, _, cx| workspace.open_file(deep.clone(), cx));
+    assert_eq!(ui.selected_row().as_deref(), Some("deep.rs"));
+    assert_eq!(
+        ui.rows()[..5],
+        ["project", "src", "ui", "deep.rs", "main.rs"]
+    );
+    ui.screenshot("revealed");
+
+    // Selecting a folder by hand is not undone, and a file outside the
+    // folders leaves nothing selected.
+    ui.click_row("docs");
+    assert_eq!(ui.selected_row().as_deref(), Some("docs"));
+    let outside = ui.temp.join("outside.txt");
+    fs::write(&outside, "outside\n").unwrap();
+    ui.workspace(|workspace, _, cx| workspace.open_file(outside.clone(), cx));
+    assert_eq!(ui.selected_row(), None);
+    ui.key(shortcut('w'));
+
+    // Dragging a tab onto another puts it there; the others make room.
+    ui.click_row("notes.txt");
+    ui.click_row("tabs.go");
+    assert_eq!(
+        ui.tabs(),
+        ["README.md", "guide.md", "deep.rs", "notes.txt", "tabs.go"]
+    );
+    let (left, _, y) = ui.tab(0);
+    let (to_left, _, _) = ui.tab(2);
+    let (x, to_x) = (left + 10., to_left + 10.);
+    ui.mouse_down(x, y, false);
+    ui.mouse_move(x + 20., y);
+    ui.mouse_move(to_x, y);
+    ui.screenshot("dragging");
+    ui.mouse_up(to_x, y);
+    assert_eq!(
+        ui.tabs(),
+        ["guide.md", "deep.rs", "README.md", "notes.txt", "tabs.go"]
+    );
+    // The file that was shown is still the one shown.
+    assert!(ui.file().unwrap().starts_with("tabs.go:"));
+
+    // Leftwards, and onto the empty end of the row.
+    ui.drag_tab(3, 0);
+    assert_eq!(
+        ui.tabs(),
+        ["notes.txt", "guide.md", "deep.rs", "README.md", "tabs.go"]
+    );
+    let (left, _, y) = ui.tab(1);
+    let x = left + 10.;
+    ui.mouse_down(x, y, false);
+    ui.mouse_move(x + 20., y);
+    ui.mouse_move(880., y);
+    ui.mouse_up(880., y);
+    assert_eq!(
+        ui.tabs(),
+        ["notes.txt", "deep.rs", "README.md", "tabs.go", "guide.md"]
+    );
+
+    // A press and release without moving is still a click.
+    ui.click_tab(1);
+    assert!(ui.file().unwrap().starts_with("deep.rs:"));
+    assert_eq!(
+        ui.tabs(),
+        ["notes.txt", "deep.rs", "README.md", "tabs.go", "guide.md"]
+    );
+    ui.screenshot("reordered");
 }

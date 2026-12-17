@@ -10,7 +10,9 @@
 
 mod context_menu;
 mod editing;
+mod finding;
 mod harness;
+mod highlighting;
 mod menus;
 mod selecting;
 mod tabs;
@@ -19,7 +21,7 @@ mod viewing;
 mod workspaces;
 
 fn main() {
-    let scenarios: [(&str, fn()); 18] = [
+    let scenarios: [(&str, fn()); 21] = [
         (
             "menus: open folder from the button, shortcut and menu",
             menus::open_folder,
@@ -57,8 +59,17 @@ fn main() {
             "editing: composed text and read-only files",
             editing::composing_and_read_only,
         ),
+        (
+            "highlighting: each language, and after edits",
+            highlighting::languages,
+        ),
+        ("finding: the find bar", finding::in_a_file),
         ("tabs: opening and closing files", tabs::opening_and_closing),
         ("tabs: changes are saved by themselves", tabs::auto_saving),
+        (
+            "tabs: the tree follows, and tabs are dragged",
+            tabs::following_and_dragging,
+        ),
         (
             "workspaces: several folders, save and open",
             workspaces::save_and_open,

@@ -375,6 +375,9 @@ impl Editor {
 
     /// Types what is on the clipboard.
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.find.focus.is_focused(window) {
+            return self.paste_into_find(window, cx);
+        }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             // Pasting is always its own undo step.
             if let Some(buffer) = self

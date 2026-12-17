@@ -8,19 +8,17 @@ use std::{
 };
 
 use gpui::{
-    Context, Entity, FocusHandle, MouseButton, MouseDownEvent, PathPromptOptions, PromptLevel,
-    Window, deferred, div, prelude::*, px,
+    App, Context, Entity, MouseButton, MouseDownEvent, PathPromptOptions, PromptLevel, Window,
+    deferred, div, prelude::*, px,
 };
 
 use super::{
     alert,
     editor::Editor,
+    sidebar::{Sidebar, SidebarEvent},
     theme::theme,
-    tree_actions::{ContextMenu, NameInput},
 };
 use crate::model::{
-    file_ops,
-    file_tree::{self, FileTree, RootId, ToRead},
     paths::{display_name, workspace_name},
     workspace_file,
 };
@@ -34,66 +32,66 @@ pub enum Picker {
     SaveWorkspace,
 }
 
-/// A menu that is open over the window. Only one can be open at a time.
-pub enum Popup {
-    /// The in-window menu with this index is dropped down.
-    Menu(usize),
-    /// The context menu of the folder tree.
-    Context(ContextMenu),
-}
-
 pub struct Workspace {
-    pub(crate) tree: FileTree,
-    /// Bumped every time the folders are replaced, so directory listings that
-    /// were still being read for the previous ones are thrown away.
-    pub(crate) generation: u64,
-    /// The selected row of the tree: its root folder and path.
-    pub(crate) selected: Option<(RootId, PathBuf)>,
     /// The workspace file the folders were opened from or last saved to.
     pub(crate) workspace_file: Option<PathBuf>,
+    /// The tree of open folders, on the left.
+    pub(crate) sidebar: Entity<Sidebar>,
     /// Shows the open file, to the right of the tree.
     pub(crate) editor: Entity<Editor>,
     /// Draw the menus inside the window (the OS has no global menu bar).
     pub(crate) in_window_menu: bool,
-    /// The menu that is open, if any.
-    pub(crate) popup: Option<Popup>,
-    /// The name being typed for a new or renamed file, if any.
-    pub(crate) name_input: Option<NameInput>,
-    /// Keyboard focus of the name field.
-    pub(crate) name_focus: FocusHandle,
-    /// How things are deleted. Tests replace it, to stay out of the real
-    /// Trash.
-    pub(crate) trash: fn(&Path) -> io::Result<()>,
+    /// Index of the in-window menu that is dropped down, if any.
+    pub(crate) open_menu: Option<usize>,
     /// The system pickers that have been shown, oldest first.
     pub(crate) pickers_shown: Vec<Picker>,
 }
 
 impl Workspace {
-    pub fn new(cx: &mut Context<Self>) -> Self {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let editor = cx.new(Editor::new);
-        // The tree marks files with unsaved changes, so it is drawn again
-        // whenever the editor changes.
-        cx.observe(&editor, |_, _, cx| cx.notify()).detach();
+        // Another program may have changed the open files while the window
+        // was behind it.
+        cx.observe_window_activation(window, |this, window, cx| {
+            if window.is_window_active() {
+                this.editor
+                    .update(cx, |editor, cx| editor.reload_changed(cx));
+            }
+        })
+        .detach();
+        let sidebar = cx.new(|cx| Sidebar::new(editor.clone(), cx));
+        // The sidebar's menu needs the rest of the window covered while it
+        // is open, which is drawn here.
+        cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &sidebar,
+            window,
+            |this, _, event: &SidebarEvent, window, cx| match event {
+                SidebarEvent::FoldersChanged => window.set_window_title(&this.title(cx)),
+            },
+        )
+        .detach();
         Self {
-            tree: FileTree::new(),
-            generation: 0,
-            selected: None,
             workspace_file: None,
+            sidebar,
             editor,
             // ORION_MENU_BAR=1 forces the in-window menu on macOS, to work on
             // it without a Windows machine.
             in_window_menu: !cfg!(target_os = "macos")
                 || std::env::var_os("ORION_MENU_BAR").is_some(),
-            popup: None,
-            name_input: None,
-            name_focus: cx.focus_handle(),
-            trash: file_ops::trash,
+            open_menu: None,
             pickers_shown: Vec::new(),
         }
     }
 
-    pub fn tree(&self) -> &FileTree {
-        &self.tree
+    /// The tree of open folders.
+    pub fn sidebar(&self) -> &Entity<Sidebar> {
+        &self.sidebar
+    }
+
+    /// The folders that are open.
+    pub fn folders(&self, cx: &App) -> Vec<PathBuf> {
+        self.sidebar.read(cx).tree().roots().to_vec()
     }
 
     /// The workspace file the folders were opened from or last saved to.
@@ -103,28 +101,7 @@ impl Workspace {
 
     /// Index of the in-window menu that is dropped down, if any.
     pub fn open_menu(&self) -> Option<usize> {
-        match self.popup {
-            Some(Popup::Menu(index)) => Some(index),
-            _ => None,
-        }
-    }
-
-    /// The context menu of the folder tree, if it is open.
-    pub fn context_menu(&self) -> Option<&ContextMenu> {
-        match &self.popup {
-            Some(Popup::Context(menu)) => Some(menu),
-            _ => None,
-        }
-    }
-
-    /// The name being typed for a new or renamed file, if any.
-    pub fn name_input(&self) -> Option<&NameInput> {
-        self.name_input.as_ref()
-    }
-
-    /// Replaces how things are deleted, so tests don't fill the real Trash.
-    pub fn set_trash(&mut self, trash: fn(&Path) -> io::Result<()>) {
-        self.trash = trash;
+        self.open_menu
     }
 
     /// The editor, which shows the open file to the right of the tree.
@@ -197,8 +174,8 @@ impl Workspace {
             .workspace_file
             .as_deref()
             .and_then(Path::parent)
-            .or(self.tree.roots().first().map(PathBuf::as_path))
             .map(Path::to_path_buf)
+            .or_else(|| self.folders(cx).into_iter().next())
             .or_else(std::env::home_dir)
             .unwrap_or_else(|| PathBuf::from("."));
         let suggested = self
@@ -270,13 +247,9 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        for folder in folders {
-            if let Some(read) = self.tree.add_root(folder) {
-                self.load(read, cx);
-            }
-        }
-        window.set_window_title(&self.title());
-        cx.notify();
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.add_folders(folders, cx));
+        self.workspace_changed(window, cx);
     }
 
     /// Opens the folders listed in the workspace file `file` in place of
@@ -319,10 +292,9 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let file = workspace_file::with_extension(file);
-        workspace_file::save(&file, self.tree.roots())?;
+        workspace_file::save(&file, &self.folders(cx))?;
         self.workspace_file = Some(file);
-        window.set_window_title(&self.title());
-        cx.notify();
+        self.workspace_changed(window, cx);
         Ok(())
     }
 
@@ -356,23 +328,30 @@ impl Workspace {
 
     /// Closes every folder, the workspace and the open files.
     pub(crate) fn close_folders(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.generation += 1;
-        self.tree = FileTree::new();
-        self.selected = None;
         self.workspace_file = None;
-        self.name_input = None;
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.close_folders(cx));
         // A file whose changes can't be saved stays open in its tab.
         self.editor
             .update(cx, |editor, cx| editor.close_all(window, cx));
     }
 
+    /// Shows the name of the workspace, or of its folders, wherever it is
+    /// shown, after either changed.
+    fn workspace_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let name = self.workspace_file.as_deref().map(workspace_name);
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_workspace_name(name, cx));
+        window.set_window_title(&self.title(cx));
+        cx.notify();
+    }
+
     /// The window title: the workspace, or else the folders that are open.
-    pub(crate) fn title(&self) -> String {
+    pub(crate) fn title(&self, cx: &App) -> String {
         let name = match &self.workspace_file {
             Some(file) => workspace_name(file),
             None => self
-                .tree
-                .roots()
+                .folders(cx)
                 .iter()
                 .map(|root| display_name(root))
                 .collect::<Vec<_>>()
@@ -383,31 +362,6 @@ impl Workspace {
         } else {
             format!("{name} — Orion")
         }
-    }
-
-    /// Reads a directory on a background thread and adds its entries to the
-    /// tree.
-    pub(crate) fn load(&mut self, read: ToRead, cx: &mut Context<Self>) {
-        let generation = self.generation;
-        cx.spawn(async move |this, cx| {
-            let listing = cx
-                .background_spawn({
-                    let dir = read.dir.clone();
-                    async move { file_tree::read_dir(&dir) }
-                })
-                .await;
-            this.update(cx, |this, cx| {
-                if this.generation != generation {
-                    return;
-                }
-                for subfolder in this.tree.set_children(&read, listing) {
-                    this.load(subfolder, cx);
-                }
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
     }
 
     /// Shows the file at `path` next to the tree.
@@ -510,6 +464,7 @@ impl Workspace {
 impl Render for Workspace {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme();
+        let menu_open = self.open_menu.is_some() || self.sidebar.read(cx).context_menu().is_some();
         div()
             .size_full()
             .relative()
@@ -526,15 +481,17 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(self.render_sidebar(cx))
+                    .child(self.sidebar.clone())
                     .child(self.editor.clone()),
             )
-            .when(self.popup.is_some(), |root| {
+            .when(menu_open, |root| {
                 // Covers the window under the open menu, so a click anywhere
                 // else closes the menu instead of reaching the UI.
                 let close = || {
                     cx.listener(|this, _: &MouseDownEvent, _window, cx| {
-                        this.popup = None;
+                        this.open_menu = None;
+                        this.sidebar
+                            .update(cx, |sidebar, cx| sidebar.close_context_menu(cx));
                         cx.notify();
                     })
                 };
@@ -549,9 +506,5 @@ impl Render for Workspace {
                         .on_mouse_down(MouseButton::Right, close()),
                 ))
             })
-            .children(
-                self.context_menu()
-                    .map(|menu| self.render_context_menu(menu, cx)),
-            )
     }
 }

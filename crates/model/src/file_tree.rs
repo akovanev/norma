@@ -186,6 +186,43 @@ impl FileTree {
         self.toggle(index)
     }
 
+    /// Opens every folder that `path` is inside, so that its row is shown
+    /// once they have been read. Returns the root it is under, and what to
+    /// read; `None` if it is in none of the roots. Under a root that is
+    /// inside another, it is shown in the inner one.
+    pub fn reveal(&mut self, path: &Path) -> Option<(RootId, Vec<ToRead>)> {
+        let index = (0..self.roots.len())
+            .filter(|index| path.starts_with(&self.roots[*index]) && path != self.roots[*index])
+            .max_by_key(|index| self.roots[*index].as_os_str().len())?;
+        let root = self.root_ids[index];
+        let root_path = self.roots[index].clone();
+        // The folders it is in, outermost first.
+        let mut folders: Vec<&Path> = path
+            .ancestors()
+            .skip(1)
+            .take_while(|folder| folder.starts_with(&root_path))
+            .collect();
+        folders.reverse();
+
+        let mut to_read = Vec::new();
+        for folder in folders {
+            let row = self
+                .rows
+                .iter()
+                .position(|row| row.root == root && row.path == folder);
+            match row {
+                Some(index) if !self.rows[index].expanded => to_read.extend(self.toggle(index)),
+                Some(_) => {}
+                // Not listed yet: it is opened when the folder it is in
+                // has been read.
+                None => {
+                    self.expanded.insert((root, folder.to_path_buf()));
+                }
+            }
+        }
+        Some((root, to_read))
+    }
+
     /// Expands or collapses the folder at `index`. Returns the directory to
     /// read when the folder was expanded.
     pub fn toggle(&mut self, index: usize) -> Option<ToRead> {
@@ -567,6 +604,36 @@ mod tests {
             dump(&tree),
             "p/\n  src/\n    main.rs\n  tests/\n  Cargo.toml\nsrc/"
         );
+    }
+
+    #[test]
+    fn revealing_a_file_opens_the_folders_it_is_in() {
+        let mut tree = FileTree::new();
+        let root = tree.add_root("/p".into()).unwrap();
+        tree.set_children(&root, Ok(vec![dir("a"), file("x")]));
+        assert_eq!(dump(&tree), "p/\n  a/\n  x");
+
+        // `a` is listed and is read now; `b` is opened when it turns up.
+        let (id, to_read) = tree.reveal(Path::new("/p/a/b/f.txt")).unwrap();
+        assert_eq!(id, root.root);
+        assert_eq!(to_read, [read(0, "/p/a")]);
+        let more = tree.set_children(&to_read[0], Ok(vec![dir("b"), dir("c")]));
+        assert_eq!(more, [read(0, "/p/a/b")]);
+        tree.set_children(&more[0], Ok(vec![file("f.txt")]));
+        assert_eq!(dump(&tree), "p/\n  a/\n    b/\n      f.txt\n    c/\n  x");
+
+        // Nothing to do for what is showing already, or for a file that is
+        // in none of the folders.
+        assert_eq!(tree.reveal(Path::new("/p/a/b/f.txt")).unwrap().1, []);
+        assert_eq!(tree.reveal(Path::new("/p/x")).unwrap().1, []);
+        assert!(tree.reveal(Path::new("/q/x")).is_none());
+        assert!(tree.reveal(Path::new("/p")).is_none());
+
+        // With one root inside another, the inner one shows it.
+        let inner = tree.add_root("/p/a".into()).unwrap();
+        let (id, to_read) = tree.reveal(Path::new("/p/a/b/f.txt")).unwrap();
+        assert_eq!(id, inner.root);
+        assert_eq!(to_read, []);
     }
 
     #[test]

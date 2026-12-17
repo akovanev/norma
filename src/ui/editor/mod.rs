@@ -5,6 +5,7 @@
 //! - `tabs` draws the row of tabs.
 //! - `display` is how a line is drawn and measured.
 //! - `commands` is what the keyboard, mouse and menus do to the text.
+//! - `find` is the bar for finding text in the file.
 //! - `input` receives typed text from the system, including text composed
 //!   with dead keys or an input method.
 //! - `saving` writes changes to disk, by itself a moment after each one,
@@ -12,6 +13,7 @@
 
 mod commands;
 mod display;
+mod find;
 mod input;
 mod saving;
 mod tabs;
@@ -23,21 +25,24 @@ use std::{
 
 use gpui::{
     Context, Div, ElementInputHandler, FocusHandle, ListHorizontalSizingBehavior, ScrollHandle,
-    Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px, uniform_list,
+    StyledText, Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px, uniform_list,
 };
 
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
 use self::{
     display::{
-        CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, LINE_HEIGHT, NOTES_HEIGHT, display_offset,
-        display_text, gutter_width, shape,
+        CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, LINE_HEIGHT, NOTES_HEIGHT, display_colors,
+        display_offset, display_text, gutter_width, shape,
     },
+    find::Find,
     saving::Write,
 };
 use super::theme::theme;
 use crate::model::{
     buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, ReadOnly, Selection},
     file_ops::{self, Stamp},
+    find as find_model,
+    syntax::{Highlighter, Language, TokenKind},
 };
 
 /// Names an open file for as long as it is open. Its place among the tabs
@@ -56,6 +61,8 @@ pub struct OpenFile {
     /// Where the text is scrolled to. New for every file, so each one starts
     /// at the top left.
     scroll: UniformListScrollHandle,
+    /// What is known of the text for colouring it.
+    highlighter: Highlighter,
     /// What the file looked like on disk when it was read or last saved.
     stamp: Option<Stamp>,
     /// Why the changes are not being saved by themselves, if they are not.
@@ -89,6 +96,7 @@ impl OpenFile {
             content: Content::Loading,
             selection: Selection::default(),
             scroll: UniformListScrollHandle::new(),
+            highlighter: Highlighter::default(),
             stamp: None,
             problem: None,
             writing: false,
@@ -144,6 +152,8 @@ pub struct Editor {
     /// A selection is being dragged out with the mouse.
     selecting: bool,
     focus: FocusHandle,
+    /// The find bar, and what was found.
+    find: Find,
     /// Text being composed with a dead key or an input method: a byte range
     /// of the line the caret is on.
     composing: Option<Range<usize>>,
@@ -171,6 +181,7 @@ impl Editor {
             tabs_scroll: ScrollHandle::new(),
             selecting: false,
             focus: cx.focus_handle(),
+            find: Find::new(cx.focus_handle()),
             composing: None,
             goal_column: None,
             quitting_unsaved: false,
@@ -293,6 +304,7 @@ impl Editor {
                     Ok(Loaded::TooLarge(size)) => Content::TooLarge(size),
                     Err(error) => Content::Failed(error.to_string()),
                 };
+                file.highlighter = Highlighter::default();
                 // The text may be shorter than what was shown before.
                 if let Content::Text(buffer) = &file.content {
                     file.selection = Selection {
@@ -300,6 +312,8 @@ impl Editor {
                         head: buffer.clamp(file.selection.head),
                     };
                 }
+                // What was found in the old text is not where it was.
+                this.forget_matches();
                 if this.file().is_some_and(|shown| shown.id == id) {
                     this.composing = None;
                     this.goal_column = None;
@@ -326,9 +340,12 @@ impl Editor {
                 .background_spawn(async move { file_ops::stamp(&path).ok() })
                 .await;
             this.update(cx, |this, cx| {
-                let changed = this
-                    .file_by_id(id)
-                    .is_some_and(|file| file.stamp != now && !file.writing);
+                // A file that is gone keeps showing what it held: that may
+                // be the last copy of it.
+                let changed = now.is_some()
+                    && this
+                        .file_by_id(id)
+                        .is_some_and(|file| file.stamp != now && !file.writing);
                 if changed {
                     this.load(id, cx);
                 }
@@ -336,6 +353,17 @@ impl Editor {
             .ok();
         })
         .detach();
+    }
+
+    /// Reads again every open file that something else has changed on disk
+    /// and that has no changes of its own. Called when the window comes
+    /// back to the front, which is when another program may have been at
+    /// them.
+    pub fn reload_changed(&mut self, cx: &mut Context<Self>) {
+        let ids: Vec<FileId> = self.files.iter().map(|file| file.id).collect();
+        for id in ids {
+            self.reload_if_changed(id, cx);
+        }
     }
 
     /// Takes away the tab of the file `id`, along with any changes in it
@@ -446,27 +474,92 @@ impl Editor {
             )
     }
 
-    fn render_lines(&self, range: Range<usize>, window: &mut Window) -> Vec<Div> {
+    /// The coloured pieces of line `line` of the file being shown, as their
+    /// text and kind. For tests.
+    pub fn line_tokens(&mut self, line: usize) -> Vec<(String, TokenKind)> {
+        let Some(file) = self.files.get_mut(self.active) else {
+            return Vec::new();
+        };
+        let Content::Text(buffer) = &mut file.content else {
+            return Vec::new();
+        };
+        file.highlighter.set_language(Language::of(&file.path));
+        if let Some(changed) = buffer.take_changed_from() {
+            file.highlighter.invalidate_from(changed);
+        }
+        let mut tokens = Vec::new();
+        file.highlighter.tokens(buffer, line, &mut tokens);
+        let text = buffer.line(line);
+        tokens
+            .into_iter()
+            .map(|token| (text[token.range].to_string(), token.kind))
+            .collect()
+    }
+
+    fn render_lines(&mut self, range: Range<usize>, window: &mut Window) -> Vec<Div> {
         let theme = theme();
-        let Some(file) = self.file() else {
+        let focused = self.focus.is_focused(window);
+        let Some(file) = self.files.get_mut(self.active) else {
             return Vec::new();
         };
-        let Some(buffer) = file.buffer() else {
+        let Content::Text(buffer) = &mut file.content else {
             return Vec::new();
         };
+        // The colours go by the name the file has now, and are worked out
+        // again from the first line changed since they were last drawn.
+        let highlighter = &mut file.highlighter;
+        highlighter.set_language(Language::of(&file.path));
+        if let Some(line) = buffer.take_changed_from() {
+            highlighter.invalidate_from(line);
+        }
+        let buffer = &*buffer;
+        let mut tokens = Vec::new();
+        let matches = self.find.matches.as_slice();
         let gutter_width = gutter_width(buffer.line_count());
         let selection = file.selection;
-        let focused = self.focus.is_focused(window);
         let range = range.start.min(buffer.line_count())..range.end.min(buffer.line_count());
+        let measuring = range.len() == 1;
 
         range
             .map(|index| {
                 let line = buffer.line(index);
                 let text = display_text(line);
+                // The list asks for the widest line by itself, to measure
+                // it, wherever it is in the file. Colours don't change its
+                // width, so it is not worth reading all the lines above it
+                // for, each time the text changes.
+                if measuring && !highlighter.has_reached(index) {
+                    tokens.clear();
+                } else {
+                    highlighter.tokens(buffer, index, &mut tokens);
+                }
+                let colors = display_colors(line, &tokens);
+                let line_matches = find_model::on_line(matches, index);
                 let needs_layout = selection.in_line(index, line.len()).is_some()
-                    || (focused && selection.head.line == index);
+                    || (focused && selection.head.line == index)
+                    || !line_matches.is_empty();
                 let shaped = needs_layout.then(|| shape(text.clone(), window));
 
+                // Every place the words being searched for are; the selected
+                // one is drawn as the selection, over this.
+                let found: Vec<Div> = line_matches
+                    .iter()
+                    .zip(std::iter::repeat(shaped.as_ref()))
+                    .filter_map(|(found, shaped)| {
+                        let shaped = shaped?;
+                        let start = shaped.x_for_index(display_offset(line, found.range.start));
+                        let end = shaped.x_for_index(display_offset(line, found.range.end));
+                        Some(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(gutter_width + start)
+                                .w(end - start)
+                                .h_full()
+                                .bg(theme.found),
+                        )
+                    })
+                    .collect();
                 let highlight = selection
                     .in_line(index, line.len())
                     .zip(shaped.as_ref())
@@ -506,8 +599,14 @@ impl Editor {
                     .pr_4()
                     .flex()
                     .items_center()
+                    .children(found)
                     .children(highlight)
-                    .child(div().flex_none().whitespace_nowrap().child(text))
+                    .child(
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .child(StyledText::new(text).with_highlights(colors)),
+                    )
                     .children(caret)
             })
             .collect()
@@ -515,9 +614,20 @@ impl Editor {
 }
 
 impl Render for Editor {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = theme();
         let area = div().flex_1().min_w_0().h_full().flex().flex_col();
+        // The bar is drawn beside the text, not inside it, so that keys
+        // typed in the bar are not also keys for the text.
+        let find_bar = if self.find.open && self.file().is_some_and(|file| file.buffer().is_some())
+        {
+            self.refresh_matches();
+            Some(self.render_find(window, cx))
+        } else {
+            // Nothing is marked in the text while the bar is hidden.
+            self.forget_matches();
+            None
+        };
         let Some(file) = self.file() else { return area };
 
         let body = match &file.content {
@@ -563,7 +673,18 @@ impl Render for Editor {
                     not_saved.map(|note| div().truncate().text_color(theme.warning).child(note)),
                 )
         });
-        area.child(self.render_tabs(cx)).child(body).children(notes)
+        area.child(self.render_tabs(cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .flex()
+                    .flex_col()
+                    .child(body)
+                    .children(find_bar),
+            )
+            .children(notes)
     }
 }
 

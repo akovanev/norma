@@ -1,21 +1,239 @@
-//! The left side of the window: the tree of open folders.
+//! The left side of the window: the tree of open folders. What its context
+//! menu does is in `tree_actions`.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
 
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent, SharedString, Stateful,
-    Window, div, prelude::*, px, uniform_list,
+    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton,
+    MouseDownEvent, ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use super::{
+    editor::Editor,
     layout::{INDENT, ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_WIDTH},
     theme::theme,
-    workspace::Workspace,
+    tree_actions::{ContextMenu, NameInput},
 };
 use crate::{
     app::actions::OpenFolder,
-    model::{file_tree::Row, paths::workspace_name},
+    model::{
+        file_ops,
+        file_tree::{self, FileTree, RootId, Row, ToRead},
+    },
 };
 
-impl Workspace {
+/// What the sidebar tells whoever is listening.
+pub enum SidebarEvent {
+    /// A folder was taken out of the workspace from the context menu.
+    FoldersChanged,
+}
+
+pub struct Sidebar {
+    pub(crate) tree: FileTree,
+    /// Bumped every time the folders are replaced, so directory listings that
+    /// were still being read for the previous ones are thrown away.
+    generation: u64,
+    /// The selected row of the tree: its root folder and path.
+    pub(crate) selected: Option<(RootId, PathBuf)>,
+    /// Where the tree is scrolled to.
+    scroll: UniformListScrollHandle,
+    /// The file the editor was showing when last looked at; the selection
+    /// follows it when it changes.
+    followed: Option<PathBuf>,
+    /// The selected row is to be scrolled into view once it is listed.
+    reveal_selected: bool,
+    /// Where files are shown, to open them in and to ask what is unsaved.
+    pub(crate) editor: Entity<Editor>,
+    /// The name of the workspace, shown above the tree, if the folders
+    /// are one.
+    workspace_name: Option<String>,
+    /// The context menu, if it is open.
+    pub(crate) context_menu: Option<ContextMenu>,
+    /// The name being typed for a new or renamed file, if any.
+    pub(crate) name_input: Option<NameInput>,
+    /// Keyboard focus of the name field.
+    pub(crate) name_focus: FocusHandle,
+    /// How things are deleted. Tests replace it, to stay out of the real
+    /// Trash.
+    pub(crate) trash: fn(&Path) -> io::Result<()>,
+}
+
+impl EventEmitter<SidebarEvent> for Sidebar {}
+
+impl Sidebar {
+    pub fn new(editor: Entity<Editor>, cx: &mut Context<Self>) -> Self {
+        // The tree marks files with unsaved changes, so it is drawn again
+        // whenever the editor changes.
+        cx.observe(&editor, |this, _, cx| {
+            this.follow_editor(cx);
+            cx.notify();
+        })
+        .detach();
+        Self {
+            scroll: UniformListScrollHandle::new(),
+            followed: None,
+            reveal_selected: false,
+            tree: FileTree::new(),
+            generation: 0,
+            selected: None,
+            editor,
+            workspace_name: None,
+            context_menu: None,
+            name_input: None,
+            name_focus: cx.focus_handle(),
+            trash: file_ops::trash,
+        }
+    }
+
+    pub fn tree(&self) -> &FileTree {
+        &self.tree
+    }
+
+    /// The context menu, if it is open.
+    pub fn context_menu(&self) -> Option<&ContextMenu> {
+        self.context_menu.as_ref()
+    }
+
+    pub fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The name being typed for a new or renamed file, if any.
+    pub fn name_input(&self) -> Option<&NameInput> {
+        self.name_input.as_ref()
+    }
+
+    /// Replaces how things are deleted, so tests don't fill the real Trash.
+    pub fn set_trash(&mut self, trash: fn(&Path) -> io::Result<()>) {
+        self.trash = trash;
+    }
+
+    /// Sets the name shown above the tree: that of the workspace, or
+    /// `None` for folders that are not one.
+    pub fn set_workspace_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.workspace_name = name;
+        cx.notify();
+    }
+
+    /// Adds `folders` to the ones that are open. A folder that is open
+    /// already is not added twice.
+    pub fn add_folders(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for folder in folders {
+            if let Some(read) = self.tree.add_root(folder) {
+                self.load(read, cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Closes every folder.
+    pub fn close_folders(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.tree = FileTree::new();
+        self.selected = None;
+        self.name_input = None;
+        self.context_menu = None;
+        cx.notify();
+    }
+
+    /// Selects the file the editor shows, when that has changed to another.
+    fn follow_editor(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let shown = editor.file().map(|file| &file.path);
+        if shown == self.followed.as_ref() {
+            return;
+        }
+        self.followed = shown.cloned();
+        if let Some(path) = self.followed.clone() {
+            self.reveal(&path, cx);
+        }
+    }
+
+    /// Selects the row of the file at `path`, opening the folders it is in
+    /// and scrolling to it. A file in none of the folders leaves nothing
+    /// selected.
+    pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
+        // The row that was clicked to show it stays the selected one, even
+        // if another root shows the file too.
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|(_, selected)| selected == path)
+        {
+            return;
+        }
+        let Some((root, to_read)) = self.tree.reveal(path) else {
+            self.selected = None;
+            cx.notify();
+            return;
+        };
+        for read in to_read {
+            self.load(read, cx);
+        }
+        self.selected = Some((root, path.to_path_buf()));
+        self.reveal_selected = true;
+        self.scroll_to_selected();
+        cx.notify();
+    }
+
+    /// Scrolls to the selected row if that was asked for and the row is
+    /// listed by now.
+    fn scroll_to_selected(&mut self) {
+        if !self.reveal_selected {
+            return;
+        }
+        let Some((root, path)) = &self.selected else {
+            self.reveal_selected = false;
+            return;
+        };
+        let row = self
+            .tree
+            .rows()
+            .iter()
+            .position(|row| row.root == *root && row.path == *path);
+        if let Some(index) = row {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+            self.reveal_selected = false;
+        }
+    }
+
+    /// The selected row, as the name of its root folder and its path.
+    pub fn selected(&self) -> Option<&Path> {
+        self.selected.as_ref().map(|(_, path)| path.as_path())
+    }
+
+    /// Reads a directory on a background thread and adds its entries to the
+    /// tree.
+    pub(crate) fn load(&mut self, read: ToRead, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let listing = cx
+                .background_spawn({
+                    let dir = read.dir.clone();
+                    async move { file_tree::read_dir(&dir) }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                for subfolder in this.tree.set_children(&read, listing) {
+                    this.load(subfolder, cx);
+                }
+                this.scroll_to_selected();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     pub(crate) fn click_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
         // The keyboard now belongs to the tree, not to the text.
         window.blur(cx);
@@ -24,15 +242,16 @@ impl Workspace {
         };
         let path = row.path.clone();
         self.selected = Some((row.root, path.clone()));
+        self.reveal_selected = false;
         if !row.is_dir {
-            self.open_file(path, cx);
+            self.editor.update(cx, |editor, cx| editor.open(path, cx));
         } else if let Some(read) = self.tree.toggle(index) {
             self.load(read, cx);
         }
         cx.notify();
     }
 
-    pub(crate) fn render_sidebar(&self, cx: &mut Context<Self>) -> Div {
+    fn render_tree(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme();
         let sidebar = div()
             .w(px(SIDEBAR_WIDTH))
@@ -83,8 +302,8 @@ impl Workspace {
             );
         }
 
-        let title = match &self.workspace_file {
-            Some(file) => workspace_name(file).to_uppercase(),
+        let title = match &self.workspace_name {
+            Some(name) => name.to_uppercase(),
             None => "FOLDERS".to_string(),
         };
         sidebar
@@ -138,8 +357,20 @@ impl Workspace {
                             .collect()
                     }),
                 )
+                .track_scroll(&self.scroll)
                 .flex_1(),
             )
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The menu is drawn over the whole window, at the mouse.
+        let menu = self
+            .context_menu
+            .as_ref()
+            .map(|menu| self.render_context_menu(menu, cx));
+        self.render_tree(cx).children(menu)
     }
 }
 

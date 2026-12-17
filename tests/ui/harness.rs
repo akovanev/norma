@@ -537,6 +537,7 @@ impl Ui {
                     .map(|index| buffer.line(index))
                     .collect::<Vec<_>>()
                     .join("|"),
+                Content::Image(picture) => format!("picture {}", picture.label()),
                 Content::Binary => "binary".to_string(),
                 Content::TooLarge(_) => "too large".to_string(),
                 Content::Failed(reason) => format!("failed: {reason}"),

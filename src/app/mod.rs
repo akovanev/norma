@@ -45,6 +45,15 @@ pub fn init(cx: &mut App) {
             workspace.prompt_to_open_workspace(window, cx)
         })
     });
+    cx.on_action(|open: &OpenRecent, cx| {
+        let entry = open.entry.clone();
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.open_recent(entry, window, cx)
+        })
+    });
+    cx.on_action(|_: &ClearRecent, cx| {
+        in_workspace(cx, |workspace, _, cx| workspace.clear_recent(cx))
+    });
     cx.on_action(|_: &SaveWorkspace, cx| {
         in_workspace(cx, |workspace, window, cx| {
             workspace.save_workspace_or_prompt(window, cx)
@@ -149,6 +158,11 @@ pub fn init(cx: &mut App) {
             workspace.show_in_sidebar(SidebarView::Git, cx)
         })
     });
+    cx.on_action(|_: &FindInFiles, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.find_in_files(window, cx)
+        })
+    });
     cx.on_action(|_: &NewTerminal, cx| {
         in_workspace(cx, |workspace, window, cx| {
             workspace.new_terminal(window, cx)
@@ -186,6 +200,9 @@ pub fn init(cx: &mut App) {
     });
     cx.on_action(|_: &SplitEditor, cx| {
         in_editor(cx, |editor, window, cx| editor.split(window, cx))
+    });
+    cx.on_action(|_: &OpenPreviewToSide, cx| {
+        in_editor(cx, |editor, _, cx| editor.open_preview(cx))
     });
     cx.on_action(|_: &FocusNextPane, cx| {
         in_editor(cx, |editor, window, cx| {

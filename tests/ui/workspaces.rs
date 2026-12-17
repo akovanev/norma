@@ -12,12 +12,12 @@ pub fn save_and_open() {
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
 
-    // A second folder is added under the first; one that is open already
-    // is not added again.
+    // A second folder takes its place by name, here above the first; one
+    // that is open already is not added again.
     ui.workspace(|workspace, window, cx| {
         workspace.add_folders(vec![docs.clone(), root.clone()], window, cx)
     });
-    let both: Vec<&str> = PROJECT.into_iter().chain(["docs", "guide.md"]).collect();
+    let both: Vec<&str> = ["docs", "guide.md"].into_iter().chain(PROJECT).collect();
     assert_eq!(ui.rows(), both);
     // Adding a folder keeps the open file.
     assert!(ui.file().unwrap().starts_with("README.md"));
@@ -68,15 +68,14 @@ pub fn save_and_open() {
     ui.workspace(|workspace, window, cx| {
         workspace.open_paths(vec![docs.clone(), root.clone()], window, cx)
     });
-    let reversed: Vec<&str> = ["docs", "guide.md"].into_iter().chain(PROJECT).collect();
-    assert_eq!(ui.rows(), reversed);
+    assert_eq!(ui.rows(), both);
 
     // A folder of the workspace that has gone missing stays listed, so that
     // saving the workspace again does not silently drop it.
     fs::remove_dir_all(&docs).unwrap();
     ui.workspace(|workspace, window, cx| workspace.open_workspace(saved.clone(), window, cx))
         .unwrap();
-    let missing: Vec<&str> = PROJECT.into_iter().chain(["docs"]).collect();
+    let missing: Vec<&str> = ["docs"].into_iter().chain(PROJECT).collect();
     assert_eq!(ui.rows(), missing);
     ui.screenshot("missing-folder");
 }

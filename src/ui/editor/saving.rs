@@ -417,10 +417,11 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // A tab that shows what changed in a file has nothing to save.
-        if self.is_diff(id) {
+        // A tab that shows a view (what changed in a file, a preview)
+        // has nothing to save.
+        if self.is_view(id) {
             if let Some(pane) = self.pane_index(pane) {
-                self.close_diff_tab(pane, id, cx);
+                self.close_view_tab(pane, id, cx);
             }
             return;
         }
@@ -450,7 +451,7 @@ impl Editor {
     /// Closes every file, saving first. A file whose changes can't be saved
     /// stays open, marked in its tab.
     pub fn close_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.close_diffs(cx);
+        self.close_views(cx);
         let ids: Vec<FileId> = self.files.iter().map(|file| file.id).collect();
         for id in ids {
             let Some(file) = self.file_by_id(id) else {

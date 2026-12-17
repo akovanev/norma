@@ -37,6 +37,7 @@ actions!(
         ToggleTerminal,
         ShowExplorer,
         ShowGit,
+        FindInFiles,
         ToggleAssistant,
         NewChat,
         ShowChatHistory,
@@ -103,3 +104,19 @@ actions!(
 // Folding parts of the text away under their first line. They reach the
 // app wherever the keyboard focus is, as the first ones do.
 actions!(orion, [Fold, Unfold, FoldAll, UnfoldAll]);
+
+// Showing a file as a document beside it: Markdown, or an API's spec.
+actions!(orion, [OpenPreviewToSide]);
+
+// What was opened lately: File → Open Recent. They reach the app wherever
+// the keyboard focus is, as the first ones do.
+actions!(orion, [ClearRecent]);
+
+/// Opens again what was opened lately: one item of File → Open Recent.
+/// Carries the entry itself, not its place in the list, which may have
+/// changed by the time the action is handled.
+#[derive(Clone, PartialEq, gpui::Action)]
+#[action(namespace = orion, no_json)]
+pub struct OpenRecent {
+    pub entry: crate::model::recent::Entry,
+}

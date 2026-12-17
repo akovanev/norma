@@ -25,7 +25,7 @@ pub(crate) const PANEL_MIN_HEIGHT: f32 = 80.;
 pub const PANEL_HEADER_HEIGHT: f32 = 30.;
 /// How wide the assistant, to the right of the text, is until it is
 /// dragged.
-pub const ASSISTANT_WIDTH: f32 = 380.;
+pub const ASSISTANT_WIDTH: f32 = 520.;
 pub(crate) const ASSISTANT_MIN_WIDTH: f32 = 280.;
 pub(crate) const ROW_HEIGHT: f32 = 22.;
 pub(crate) const INDENT: f32 = 12.;

@@ -1,6 +1,7 @@
 //! What the Go menu does that takes more than the editor: choosing a file
 //! or a line in the palette, and looking through the open folders for a
-//! name (Go to Definition, Implementations, References).
+//! name (Go to Definition, Implementations, References). And going where
+//! a link in an answer of the assistant leads, which is the same.
 
 use std::path::PathBuf;
 
@@ -8,9 +9,14 @@ use gpui::{Context, Window, prelude::*};
 
 use super::{palette::PaletteEvent, workspace::Workspace};
 use crate::model::{
+    buffer::Position,
+    code_link::{self, Target},
     file_list,
     symbols::{self, MAX_PLACES, Place, Query},
 };
+
+/// A file larger than this is not read to find where a line of it starts.
+const MAX_READ: u64 = 8 * 1024 * 1024;
 
 impl Workspace {
     /// Shows the palette, to choose a file of the open folders by name.
@@ -71,6 +77,99 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Goes where a link in an answer leads, found on a background thread:
+    /// a file of the open folders (at its line, if it says one), or where
+    /// a name is declared in them, as Go to Definition does. What is not
+    /// found is said in the palette. Only the newest question is answered:
+    /// it shares its count with the name search.
+    pub fn follow_code_link(
+        &mut self,
+        target: Target,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let open = self.editor.read(cx).unsaved_texts();
+        let roots = self.folders(cx);
+        self.symbol_search += 1;
+        let search = self.symbol_search;
+        match target {
+            Target::File { path, line, column } => {
+                let written = path.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let found = cx
+                        .background_spawn(async move {
+                            let file = code_link::find_file(&path, &roots)?;
+                            // Where the line's text starts, or the column,
+                            // is read from the text; a file too large to
+                            // read is gone to at the start of the line.
+                            let position = line.map(|line| {
+                                open.iter()
+                                    .find(|(open, _)| *open == file)
+                                    .map(|(_, text)| text.clone())
+                                    .or_else(|| {
+                                        let size = std::fs::metadata(&file).ok()?.len();
+                                        (size <= MAX_READ).then_some(())?;
+                                        std::fs::read_to_string(&file).ok()
+                                    })
+                                    .map_or(Position::new(line.saturating_sub(1), 0), |text| {
+                                        code_link::position_in(&text, line, column)
+                                    })
+                            });
+                            Some((file, position))
+                        })
+                        .await;
+                    this.update_in(cx, |this, window, cx| {
+                        if this.symbol_search != search {
+                            return;
+                        }
+                        match found {
+                            Some((file, Some(position))) => this
+                                .editor
+                                .update(cx, |editor, cx| editor.go_to(file, position, window, cx)),
+                            Some((file, None)) => this.editor.update(cx, |editor, cx| {
+                                editor.open(file, cx);
+                                editor.focus_pane_at(editor.active_pane(), window, cx);
+                            }),
+                            // `response.json` was not a file: maybe a member.
+                            None if let Some(name) = code_link::as_name(&written) => {
+                                this.follow_code_link(name, window, cx)
+                            }
+                            None => {
+                                let title = format!("No file ‘{written}’ in the open folders");
+                                this.palette.update(cx, |palette, cx| {
+                                    palette.show_places(title, Vec::new(), window, cx)
+                                });
+                            }
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+            Target::Name { name, owner } => {
+                let shown = name.clone();
+                cx.spawn_in(window, async move |this, cx| {
+                    let places = cx
+                        .background_spawn(async move {
+                            let files: Vec<PathBuf> = file_list::list(&roots)
+                                .into_iter()
+                                .map(|file| file.path)
+                                .collect();
+                            code_link::find_name(&name, owner.as_deref(), &files, &open)
+                        })
+                        .await;
+                    this.update_in(cx, |this, window, cx| {
+                        if this.symbol_search == search {
+                            this.found_places(Query::Definitions, &shown, places, window, cx);
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
     }
 
     fn found_places(

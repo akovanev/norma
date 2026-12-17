@@ -242,6 +242,12 @@ impl Editor {
                 this.drop_tab(*dragged, id, usize::MAX, cx)
             }))
             .child(self.render_tabs(pane_index, cx))
+            // Before the buttons at the right end, which stay where they
+            // are whether it is there or not.
+            .children(
+                self.can_preview(pane_index)
+                    .then(|| self.render_preview_button(pane_index, cx)),
+            )
             .children(last.then(|| {
                 side_button(
                     "toggle-sidebar",
@@ -267,6 +273,47 @@ impl Editor {
                 .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleAssistant), cx))
             }))
             .child(self.render_split_button(pane_index, cx))
+    }
+
+    /// The button that shows a preview of the file of the pane at
+    /// `pane_index` in the pane to its right.
+    fn render_preview_button(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let pane = self.panes[pane_index].id;
+        let group = SharedString::from(format!("open-preview-{}", pane.0));
+        div()
+            .id(("open-preview", pane.0))
+            .w(px(TAB_BUTTON_WIDTH))
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .group(group.clone())
+            .child(
+                div()
+                    .w(px(24.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .group_hover(group, |style| style.bg(theme.hover))
+                    .child(icon(icons::PREVIEW, theme.text_muted)),
+            )
+            .tooltip(|_, cx| {
+                let hint = if cfg!(target_os = "macos") {
+                    "Open Preview to the Side (⌘K V)"
+                } else {
+                    "Open Preview to the Side (Ctrl+K V)"
+                };
+                cx.new(|_| Hint(hint)).into()
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // The pane the button is in, whichever had the keyboard.
+                this.focus_pane(pane, window, cx);
+                this.open_preview(cx);
+            }))
     }
 
     /// The button that shows the file of the pane at `pane_index` again in
@@ -359,7 +406,7 @@ impl Editor {
         // it has nothing to save, so nothing is ever marked on it.
         let label = match file {
             Some(file) => display_name(&file.path),
-            None => match self.diff_title(id) {
+            None => match self.view_title(id) {
                 Some(title) => title,
                 None => return div().id(("tab", id.0)),
             },

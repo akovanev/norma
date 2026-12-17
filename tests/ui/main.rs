@@ -20,7 +20,10 @@ mod harness;
 mod highlighting;
 mod menus;
 mod navigating;
+mod previewing;
+mod recent;
 mod resizing;
+mod searching;
 mod selecting;
 mod source_control;
 mod splitting;
@@ -110,6 +113,11 @@ fn main() {
             workspaces::save_and_open,
         ),
         (
+            "recent: listed, opened again, forgotten",
+            recent::opened_again,
+        ),
+        ("recent: kept between runs", recent::kept_between_runs),
+        (
             "context menu: copy path, rename, new, delete",
             context_menu::file_operations,
         ),
@@ -120,6 +128,10 @@ fn main() {
         (
             "resizing: the sidebar and the panes are dragged",
             resizing::dragging_the_lines,
+        ),
+        (
+            "searching: find in files, in every open folder",
+            searching::in_all_folders,
         ),
         (
             "source control: colours in the tree, the list of changes",
@@ -211,6 +223,20 @@ fn main() {
         (
             "assistant: hiding and showing the sidebar and the assistant",
             assistant::hiding_sides,
+        ),
+        ("previewing: a picture in its tab", previewing::pictures),
+        ("previewing: Markdown beside its text", previewing::markdown),
+        (
+            "previewing: Mermaid diagrams in Markdown",
+            previewing::diagrams,
+        ),
+        (
+            "previewing: OpenAPI specs beside their text",
+            previewing::specs,
+        ),
+        (
+            "assistant: links to files, lines and names in the code",
+            assistant::links,
         ),
     ];
     let only = std::env::var("ORION_UI_ONLY").ok();

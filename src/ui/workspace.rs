@@ -28,6 +28,7 @@ use super::{
         SIDEBAR_WIDTH,
     },
     palette::{Palette, PaletteEvent},
+    recent::RecentList,
     resize::{Edge, follow, grip},
     settings::SettingsPanel,
     sidebar::{Sidebar, SidebarEvent, SidebarView},
@@ -129,6 +130,8 @@ pub struct Workspace {
     pub(crate) palette: Entity<Palette>,
     /// Counts the looks for a name, so that only the newest is answered.
     pub(crate) symbol_search: u64,
+    /// What was opened lately (`recent.rs`).
+    pub(crate) recent: RecentList,
 }
 
 impl Workspace {
@@ -195,7 +198,7 @@ impl Workspace {
                 AssistantEvent::Left => this.editor.update(cx, |editor, cx| {
                     editor.focus_pane_at(editor.active_pane(), window, cx)
                 }),
-                AssistantEvent::OpenFile(path) => this.open_file(path.clone(), cx),
+                AssistantEvent::Follow(target) => this.follow_code_link(target.clone(), window, cx),
             },
         )
         .detach();
@@ -246,6 +249,7 @@ impl Workspace {
             restoring: false,
             palette,
             symbol_search: 0,
+            recent: RecentList::default(),
         };
         this.apply_theme(cx);
         this
@@ -605,8 +609,10 @@ impl Workspace {
                             - this.panel_height
                     }
                     Dragged::Assistant => {
+                        // From where the line is drawn, which a narrow
+                        // window may have kept short of the width.
                         f32::from(window.viewport_size().width - event.position.x)
-                            - this.assistant_width
+                            - this.assistant_width.min(this.most_assistant(window, cx))
                     }
                 };
                 this.dragged = Some((dragged, offset));
@@ -765,6 +771,7 @@ impl Workspace {
         cx.set_menus(menus(MenuState {
             word_wrap: editor.wraps_words(),
             wrap_tabs: editor.wraps_tabs(),
+            recent: self.recent().to_vec(),
         }));
         cx.notify();
     }
@@ -1053,9 +1060,14 @@ impl Workspace {
         // The first folders of a window with nothing open are opened, as
         // much as added: their terminals of last time come back.
         let first = !self.restoring && self.session_key(cx).is_none();
+        // Folders added to some that are open are not something opened.
+        let opened = self.folders(cx).is_empty();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.add_folders(folders, cx));
         self.workspace_changed(window, cx);
+        if opened {
+            self.remember_opened(cx);
+        }
         if first && self.session_key(cx).is_some() {
             self.enter_session(None, window, cx);
         }
@@ -1106,10 +1118,11 @@ impl Workspace {
         workspace_file::save(&file, &self.folders(cx))?;
         self.workspace_file = Some(file);
         self.workspace_changed(window, cx);
+        self.remember_opened(cx);
         Ok(())
     }
 
-    fn open_workspace_or_explain(
+    pub(crate) fn open_workspace_or_explain(
         &mut self,
         file: PathBuf,
         window: &mut Window,
@@ -1347,6 +1360,9 @@ impl Render for Workspace {
                                     .min_h_0()
                                     .flex()
                                     .child(self.editor.clone())
+                                    // With nothing open, what was opened
+                                    // lately, over the text.
+                                    .children(self.render_recent(cx))
                                     .children(panel_height.map(|_| {
                                         self.render_grip(
                                             "editor-grip-bottom",

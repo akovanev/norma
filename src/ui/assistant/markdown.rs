@@ -26,6 +26,7 @@ use super::{
 };
 use crate::{
     model::{
+        code_link::{self, Target},
         markdown::{self, Block, Inline, Span},
         syntax::{self, Language, TokenKind},
     },
@@ -46,10 +47,22 @@ pub(super) struct Prepared {
     pieces: Vec<Piece>,
 }
 
+/// Where a part of an answer leads when it is clicked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Link {
+    /// The address of a Markdown link: on the web, or a file.
+    Address(String),
+    /// Code that names a place in the code: a file, a line, a name.
+    Code(Target),
+}
+
 /// Text with the parts of it that are styled.
 struct Words {
     text: SharedString,
     spans: Vec<Span>,
+    /// The parts of it that are links, in order: Markdown's, and code that
+    /// looks like a place in the code (told from its text alone).
+    links: Vec<(Range<usize>, Link)>,
     /// Which of the answer's pieces of text it is.
     piece: usize,
 }
@@ -95,11 +108,26 @@ pub(super) fn prepare(text: &str) -> Prepared {
 /// A text of the answer, which is its next piece: `before` is between it
 /// and the one before it when they are copied.
 fn words(inline: Inline, before: String, pieces: &mut Vec<Piece>) -> Words {
+    let links = inline
+        .spans
+        .iter()
+        .filter_map(|span| {
+            let link = match &span.style.link {
+                Some(address) => Link::Address(address.clone()),
+                None if span.style.code => {
+                    Link::Code(code_link::of_code(inline.text.get(span.range.clone())?)?)
+                }
+                None => return None,
+            };
+            Some((span.range.clone(), link))
+        })
+        .collect();
     let text = SharedString::from(inline.text);
     pieces.push(Piece::new(text.clone(), before));
     Words {
         text,
         spans: inline.spans,
+        links,
         piece: pieces.len() - 1,
     }
 }
@@ -369,7 +397,7 @@ fn text(
     }
     let highlights = words.spans.iter().map(|span| {
         let style = &span.style;
-        let link = style.link.is_some();
+        let link = words.links.iter().any(|(range, _)| *range == span.range);
         (
             span.range.clone(),
             HighlightStyle {
@@ -398,26 +426,19 @@ fn text(
     let styled = marker
         .text(words.piece, &words.text, highlights.collect())
         .with_font_family_overrides(code);
-    let links: Vec<(Range<usize>, String)> = words
-        .spans
-        .iter()
-        .filter_map(|span| Some((span.range.clone(), span.style.link.clone()?)))
-        .collect();
-    if links.is_empty() {
+    if words.links.is_empty() {
         let placed = styled.layout().clone();
         return marker.spot(words.piece, placed, styled).into_any_element();
     }
     let panel = cx.weak_entity();
-    let (ranges, addresses): (Vec<_>, Vec<_>) = links.into_iter().unzip();
+    let (ranges, links): (Vec<_>, Vec<_>) = words.links.iter().cloned().unzip();
     let placed = styled.layout().clone();
     let linked =
         InteractiveText::new(("words", next(ids)), styled).on_click(ranges, move |index, _, cx| {
-            let Some(address) = addresses.get(index) else {
+            let Some(link) = links.get(index) else {
                 return;
             };
-            panel
-                .update(cx, |panel, cx| panel.follow_link(address, cx))
-                .ok();
+            panel.update(cx, |panel, cx| panel.follow(link, cx)).ok();
         });
     marker.spot(words.piece, placed, linked).into_any_element()
 }
@@ -592,6 +613,61 @@ mod tests {
             .filter(|block| matches!(block, Shown::Code { tokens, .. } if !tokens.is_empty()))
             .count();
         assert_eq!(coloured, 9);
+    }
+
+    /// The links of every text of the answer, in order.
+    fn links_of(blocks: &[Shown], out: &mut Vec<(String, Link)>) {
+        fn add(words: &Words, out: &mut Vec<(String, Link)>) {
+            for (range, link) in &words.links {
+                assert!(words.text.is_char_boundary(range.start), "{}", words.text);
+                assert!(words.text.is_char_boundary(range.end), "{}", words.text);
+                out.push((words.text[range.clone()].to_string(), link.clone()));
+            }
+        }
+        for block in blocks {
+            match block {
+                Shown::Heading { words, .. } | Shown::Paragraph(words) => add(words, out),
+                Shown::Table { head, rows } => head
+                    .iter()
+                    .chain(rows.iter().flatten())
+                    .for_each(|words| add(words, out)),
+                Shown::List { items, .. } => {
+                    items.iter().for_each(|(_, blocks)| links_of(blocks, out))
+                }
+                Shown::Quote(blocks) => links_of(blocks, out),
+                Shown::Code { .. } | Shown::Rule => {}
+            }
+        }
+    }
+
+    #[test]
+    fn code_that_names_a_place_is_a_link_however_much_has_come() {
+        let text = "См. `src/файл.rs:3` и `Тип::метод()`, не `true` и не `a b`; \
+                    [там](docs/😀.md#L2).\n\n- `parse_line()`\n\n| `View.draw` |\n|---|\n| x |\n";
+        let ends = text.char_indices().map(|(at, _)| at).chain([text.len()]);
+        for end in ends {
+            links_of(&prepare(&text[..end]).blocks, &mut Vec::new());
+        }
+        let mut links = Vec::new();
+        links_of(&prepare(text).blocks, &mut links);
+        let texts: Vec<&str> = links.iter().map(|(text, _)| text.as_str()).collect();
+        assert_eq!(
+            texts,
+            [
+                "src/файл.rs:3",
+                "Тип::метод()",
+                "там",
+                "parse_line()",
+                "View.draw"
+            ]
+        );
+        assert_eq!(links[2].1, Link::Address("docs/😀.md#L2".to_string()));
+        assert!(matches!(
+            &links[0].1,
+            Link::Code(Target::File { line: Some(3), .. })
+        ));
+        // The texts are what they were: only where they lead is added.
+        assert_eq!(prepare(text).pieces().len(), 4);
     }
 
     #[test]

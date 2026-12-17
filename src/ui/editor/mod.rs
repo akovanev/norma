@@ -13,7 +13,10 @@
 //! - `display` is how a line is drawn and measured.
 //! - `commands` is what the keyboard, mouse and menus do to the text.
 //! - `changes` marks the lines that differ from what git has staged.
-//! - `diff_view` shows what changed in a file, in a tab of its own.
+//! - `views` is what a tab that shows no file is: `diff_view` shows what
+//!   changed in a file, `preview` shows Markdown or an API's spec as a
+//!   document.
+//! - `image_view` reads and draws a picture file.
 //! - `find` is the bar for finding and replacing text in the file.
 //! - `folding` folds parts of the text away under their first line.
 //! - `navigation` goes to a line or a place, and back and forward.
@@ -28,12 +31,15 @@ mod diff_view;
 pub(crate) mod display;
 mod find;
 mod folding;
+mod image_view;
 mod input;
 mod navigation;
 mod panes;
+mod preview;
 mod rows;
 mod saving;
 mod tabs;
+mod views;
 
 use std::{
     cell::Cell,
@@ -44,15 +50,17 @@ use std::{
 
 use gpui::{
     AnyElement, Context, Div, ElementInputHandler, FocusHandle, HighlightStyle,
-    ListHorizontalSizingBehavior, MouseButton, Pixels, ScrollHandle, ShapedLine, SharedString,
-    Size, Stateful, StyledText, Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
-    uniform_list,
+    ListHorizontalSizingBehavior, ListState, MouseButton, Pixels, ScrollHandle, ShapedLine,
+    SharedString, Size, Stateful, StyledText, Task, UniformListScrollHandle, Window, canvas, div,
+    prelude::*, px, uniform_list,
 };
 
 use self::changes::Changes;
 use self::diff_view::DiffView;
 pub use self::diff_view::{DIFF_HEADER_HEIGHT, DIFF_OPEN_RIGHT, DIFF_OPEN_WIDTH, DiffSource};
+pub use self::image_view::Picture;
 use self::panes::PaneResize;
+use self::preview::Preview;
 pub(crate) use self::saving::writes_settled;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
 pub use self::tabs::Sides;
@@ -119,6 +127,8 @@ pub enum Content {
     /// Still being read from disk.
     Loading,
     Text(Buffer),
+    /// A picture, which is shown and never edited.
+    Image(Picture),
     /// Not text, so there is nothing to show.
     Binary,
     /// Too large to load; holds the size in bytes.
@@ -187,6 +197,9 @@ struct Tab {
     /// The caret is to be brought into view, to the middle, when next
     /// drawn: it was put there from elsewhere.
     center: bool,
+    /// Where a preview is scrolled to, and the heights of its parts; made
+    /// when the tab is first drawn.
+    list: Option<ListState>,
 }
 
 impl Tab {
@@ -198,6 +211,7 @@ impl Tab {
             rows: Rows::default(),
             pending: None,
             center: false,
+            list: None,
         }
     }
 }
@@ -245,6 +259,8 @@ pub struct Editor {
     /// What is being shown of how files changed, each in a tab or several.
     /// Not open files: nothing here is ever saved.
     diffs: Vec<DiffView>,
+    /// The previews of open files, each in a tab or several.
+    previews: Vec<Preview>,
     /// The panes, from left to right. There is always one, even with
     /// nothing open.
     panes: Vec<Pane>,
@@ -323,6 +339,7 @@ impl Editor {
         let mut editor = Self {
             files: Vec::new(),
             diffs: Vec::new(),
+            previews: Vec::new(),
             panes: Vec::new(),
             active_pane: 0,
             next_id: 0,
@@ -551,6 +568,15 @@ impl Editor {
         let Some(path) = self.file_by_id(id).map(|file| file.path.clone()) else {
             return;
         };
+        // A picture is shown, not read as text.
+        if image_view::is_picture(&path) {
+            return self.load_picture(id, cx);
+        }
+        self.load_text(id, path, cx);
+    }
+
+    /// Reads the file `id`, which is at `path`, as text, as `load` does.
+    fn load_text(&mut self, id: FileId, path: PathBuf, cx: &mut Context<Self>) {
         cx.spawn(async move |this, cx| {
             let read = cx
                 .background_spawn({
@@ -573,12 +599,17 @@ impl Editor {
                 let (loaded, stamp) = read;
                 file.stamp = stamp;
                 file.problem = None;
-                file.content = match loaded {
-                    Ok(Loaded::Text(buffer)) => Content::Text(buffer),
-                    Ok(Loaded::Binary) => Content::Binary,
-                    Ok(Loaded::TooLarge(size)) => Content::TooLarge(size),
-                    Err(error) => Content::Failed(error.to_string()),
-                };
+                let old = std::mem::replace(
+                    &mut file.content,
+                    match loaded {
+                        Ok(Loaded::Text(buffer)) => Content::Text(buffer),
+                        Ok(Loaded::Binary) => Content::Binary,
+                        Ok(Loaded::TooLarge(size)) => Content::TooLarge(size),
+                        Err(error) => Content::Failed(error.to_string()),
+                    },
+                );
+                // It was a picture before it was renamed.
+                image_view::forget_picture(old, cx);
                 file.highlighter = Highlighter::default();
                 file.changes.reloaded();
                 // The text may be shorter than what was shown before, and
@@ -686,7 +717,9 @@ impl Editor {
         let Some(index) = self.index_of(id) else {
             return;
         };
-        self.files.remove(index);
+        let file = self.files.remove(index);
+        image_view::forget_picture(file.content, cx);
+        self.close_previews_of(id, cx);
         // From the right, so that a pane that goes does not shift the ones
         // still to be looked at.
         for pane in (0..self.panes.len()).rev() {
@@ -1219,9 +1252,10 @@ impl Editor {
             .shown_at(index)
             .is_some_and(|(_, file)| file.buffer().is_some());
         let find_bar = (active && self.find.open && has_text).then(|| self.render_find(window, cx));
-        // A tab that shows what changed in a file, not a file.
-        if let Some(diff) = self.render_diff(index, cx) {
-            return area.child(self.render_tab_row(index, cx)).child(diff);
+        // A tab that shows a view (what changed in a file, a preview),
+        // not a file.
+        if let Some(view) = self.render_view(index, cx) {
+            return area.child(self.render_tab_row(index, cx)).child(view);
         }
         let Some((_, file)) = self.shown_at(index) else {
             // Nothing is open in it: the row is there all the same, for
@@ -1232,6 +1266,7 @@ impl Editor {
         let body = match &file.content {
             Content::Loading => div().flex_1(),
             Content::Text(_) => self.render_text(index, cx),
+            Content::Image(_) => self.render_picture(index).unwrap_or_else(|| div().flex_1()),
             Content::Binary => render_note("This file is binary, so it can't be shown.".into()),
             Content::TooLarge(size) => render_note(format!(
                 "This file is too large to show ({}; the limit is {}).",

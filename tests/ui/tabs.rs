@@ -262,9 +262,12 @@ pub fn following_and_dragging() {
     assert!(!ui.rows().contains(&"deep.rs".to_string()));
     ui.workspace(|workspace, _, cx| workspace.open_file(deep.clone(), cx));
     assert_eq!(ui.selected_row().as_deref(), Some("deep.rs"));
+    // The roots are in the order of their names: docs, then project.
     assert_eq!(
-        ui.rows()[..5],
-        ["project", "src", "ui", "deep.rs", "main.rs"]
+        ui.rows()[..7],
+        [
+            "docs", "guide.md", "project", "src", "ui", "deep.rs", "main.rs"
+        ]
     );
     ui.screenshot("revealed");
 

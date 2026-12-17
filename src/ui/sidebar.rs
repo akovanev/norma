@@ -20,6 +20,7 @@ use super::{
         INDENT, ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_HEIGHT, TREE_BUTTON_SIZE,
         TREE_BUTTONS_RIGHT,
     },
+    search_view::Search,
     theme::{icon_color, theme},
     tree_actions::{ContextMenu, NameInput, TreeCommand},
 };
@@ -46,13 +47,17 @@ pub enum SidebarView {
     Explorer,
     /// What is changed and what is staged, as git has it.
     Git,
+    /// Text looked for in every file of the open folders.
+    Search,
 }
 
 pub struct Sidebar {
-    /// Which of the two is shown.
+    /// Which of the views is shown.
     view: SidebarView,
     /// What git says of the open folders.
     pub(crate) git: Git,
+    /// What is looked for in the open folders, and what was found.
+    pub(crate) search: Search,
     pub(crate) tree: FileTree,
     /// Bumped every time the folders are replaced, so directory listings that
     /// were still being read for the previous ones are thrown away.
@@ -98,6 +103,7 @@ impl Sidebar {
         Self {
             view: SidebarView::Explorer,
             git: Git::default(),
+            search: Search::new(cx.focus_handle()),
             scroll: UniformListScrollHandle::new(),
             followed: None,
             reveal_selected: false,
@@ -154,6 +160,7 @@ impl Sidebar {
                 self.load(read, cx);
             }
         }
+        self.search_again(cx);
         self.refresh_git(cx);
         cx.notify();
     }
@@ -165,6 +172,7 @@ impl Sidebar {
         self.selected = None;
         self.name_input = None;
         self.context_menu = None;
+        self.forget_search();
         self.refresh_git(cx);
         cx.notify();
     }
@@ -372,6 +380,8 @@ impl Sidebar {
             .h(px(SIDEBAR_SWITCH_HEIGHT))
             .flex_none()
             .flex()
+            // A narrow sidebar cuts the last button off.
+            .overflow_hidden()
             .border_b_1()
             .border_color(theme.border)
             .child(button(
@@ -380,6 +390,7 @@ impl Sidebar {
                 SidebarView::Explorer,
             ))
             .child(button("show-git", self.git_label(), SidebarView::Git))
+            .child(button("show-search", "SEARCH".into(), SidebarView::Search))
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> Div {
@@ -521,6 +532,7 @@ impl Render for Sidebar {
             .child(match self.view {
                 SidebarView::Explorer => self.render_tree(cx),
                 SidebarView::Git => self.render_git(window, cx),
+                SidebarView::Search => self.render_search(window, cx),
             })
             .children(menu)
     }

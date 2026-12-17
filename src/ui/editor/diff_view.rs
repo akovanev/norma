@@ -381,16 +381,9 @@ impl Editor {
     }
 
     /// What the tabs of the active pane are called, in order: a file by
-    /// its name, a comparison by its title. For tests.
+    /// its name, a view by its title. For tests.
     pub fn tab_titles(&self) -> Vec<String> {
-        self.panes[self.active_pane]
-            .tabs
-            .iter()
-            .filter_map(|tab| match self.file_by_id(tab.file) {
-                Some(file) => Some(display_name(&file.path)),
-                None => self.diff_title(tab.file),
-            })
-            .collect()
+        self.pane_tab_titles(self.active_pane)
     }
 
     /// The rows of the comparison shown in the active pane, each with `-`

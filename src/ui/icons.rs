@@ -34,6 +34,8 @@ pub(crate) const PANEL_BOTTOM: &str = "icons/panel-bottom.svg";
 pub(crate) const PANEL_BOTTOM_OFF: &str = "icons/panel-bottom-off.svg";
 pub(crate) const PANEL_RIGHT: &str = "icons/panel-right.svg";
 pub(crate) const PANEL_RIGHT_OFF: &str = "icons/panel-right-off.svg";
+/// What opens a preview of the file beside it.
+pub(crate) const PREVIEW: &str = "icons/preview.svg";
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
@@ -65,6 +67,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "panel-bottom-off",
     "panel-right",
     "panel-right-off",
+    "preview",
     "rust",
     "python",
     "javascript",

@@ -288,6 +288,7 @@ impl Sidebar {
         {
             self.name_input = None;
         }
+        self.search_again(cx);
         cx.emit(SidebarEvent::FoldersChanged);
         cx.notify();
     }

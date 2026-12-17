@@ -18,11 +18,16 @@ use orion::ui::assistant::{
     ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow,
 };
 
+use orion::ui::layout::ASSISTANT_WIDTH;
+
 use crate::harness::{Ui, shortcut};
 
-/// The window, and the panel in it until it is dragged.
+/// The window, and the panel in it until it is dragged: as wide as it
+/// starts, but no wider than the text's 200 leave beside the sidebar's
+/// 260.
 const WINDOW: (f32, f32) = (900., 560.);
-const PANEL_LEFT: f32 = WINDOW.0 - 380.;
+const PANEL_WIDTH: f32 = 440.;
+const PANEL_LEFT: f32 = WINDOW.0 - PANEL_WIDTH;
 /// The row of tabs: under the menu bar.
 const TABS_Y: f32 = 28. + 15.;
 const FIRST_TAB: (f32, f32) = (PANEL_LEFT + 30., TABS_Y);
@@ -715,12 +720,13 @@ pub fn layout() {
     assert!(transcript(&mut ui)[1].starts_with("error: Claude Code is not installed"));
     assert!(!is_busy(&mut ui));
 
-    // The line between the text and the panel is dragged.
-    assert_eq!(width(&mut ui), 380.);
-    ui.drag((PANEL_LEFT + 1., 300.), (PANEL_LEFT - 39., 300.));
-    assert_eq!(width(&mut ui), 420.);
+    // The panel starts wider than the window has room for: it is drawn
+    // as wide as there is, and dragged from there.
+    assert_eq!(width(&mut ui), ASSISTANT_WIDTH);
+    ui.drag((PANEL_LEFT + 1., 300.), (PANEL_LEFT + 41., 300.));
+    assert_eq!(width(&mut ui), 400.);
     // The text keeps some room (200 beside the sidebar's 260).
-    ui.drag((WINDOW.0 - 420. - 1., 300.), (300., 300.));
+    ui.drag((WINDOW.0 - 400. - 1., 300.), (300., 300.));
     assert_eq!(width(&mut ui), 440.);
     ui.drag((WINDOW.0 - 440. + 1., 300.), (WINDOW.0 - 50., 300.));
     assert_eq!(width(&mut ui), 280.);
@@ -730,7 +736,7 @@ pub fn layout() {
     ui.drag((421., 300.), (261., 300.));
     assert_eq!(sidebar(&mut ui), 260.);
     ui.drag((WINDOW.0 - 280. - 1., 300.), (PANEL_LEFT - 1., 300.));
-    assert_eq!(width(&mut ui), 380.);
+    assert_eq!(width(&mut ui), PANEL_WIDTH);
 
     // The terminals are under the text, beside the panel.
     ui.terminals(|terminals, window, cx| terminals.show_output(b"$ cargo test", window, cx));
@@ -1611,7 +1617,7 @@ pub fn hiding_sides() {
     ui.click(WINDOW.0 - 34. - 17., 28. + 15.);
     assert!(assistant(&mut ui));
     ui.screenshot("assistant");
-    ui.click(WINDOW.0 - 380. - 34. - 17., 28. + 15.);
+    ui.click(PANEL_LEFT - 34. - 17., 28. + 15.);
     assert!(!assistant(&mut ui));
     // The keys go back to the text.
     ui.type_text("y");
@@ -1643,7 +1649,8 @@ pub fn hiding_sides() {
     assert!(!sidebar(&mut ui));
     ui.click(WINDOW.0 - 34. - 17., 28. + 15.);
     assert!(assistant(&mut ui));
-    ui.click(WINDOW.0 - 380. - 34. - 17., 28. + 15.);
+    // With no sidebar, as wide as it starts.
+    ui.click(WINDOW.0 - ASSISTANT_WIDTH - 34. - 17., 28. + 15.);
     assert!(!assistant(&mut ui));
     ui.click(WINDOW.0 - 34. * 2. - 17., 28. + 15.);
     assert!(terminal(&mut ui));
@@ -1655,7 +1662,7 @@ pub fn hiding_sides() {
     // The assistant is no wider for the sidebar being hidden.
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
-        380.
+        ASSISTANT_WIDTH
     );
     ui.screenshot("sidebar-hidden");
 }
@@ -1819,4 +1826,142 @@ pub fn history_tab() {
     ui.click(HISTORY.0, HISTORY.1);
     assert!(!open(&mut ui) && !tab(&mut ui));
     assert_eq!(active(&mut ui), 0);
+}
+
+/// Code in an answer that names a file, a line or a name is a link to
+/// that place in the open folders; so is a Markdown link to a file.
+pub fn links() {
+    let mut ui = Ui::new("assistant-links");
+    let root = ui.project();
+    let code = ui.code();
+    std::fs::write(
+        root.join("src/ui/view.rs"),
+        "struct View;\n\nimpl View {\n    fn draw(&self) {}\n}\n",
+    )
+    .unwrap();
+    std::fs::write(
+        code.join("other.py"),
+        "class Other:\n    def draw(self):\n        pass\n",
+    )
+    .unwrap();
+    ui.open_folders(&[&root, &code]);
+    ui.click_row("README.md");
+    ui.action(ToggleAssistant);
+    // Each in an answer of its own, so that each starts a part.
+    let links = [
+        "`notes.txt:3` has the third note.",
+        "`lib.rs:13:9` is in the other folder.",
+        "`View::draw` draws it.",
+        "`greet()` says hello.",
+        "`draw()` is in two places.",
+        "`src/gone.rs` is nowhere.",
+        "[The readme](README.md#L3) and `true` and `cargo test`.",
+    ];
+    ui.assistant(|assistant, _, cx| {
+        let events = links
+            .iter()
+            .enumerate()
+            .map(|(index, text)| said(&format!("m{index}/0"), text))
+            .collect();
+        assistant.hear(events, cx)
+    });
+    // Back to the start.
+    ui.scroll(PANEL_LEFT + 100., 200., 0., 5000.);
+    ui.screenshot("links");
+    // A little way into the first words of part `index`.
+    let start = |ui: &mut Ui, index: usize| {
+        let bounds = ui
+            .assistant(|assistant, _, _| assistant.part_bounds(index))
+            .expect("the part is in view");
+        (
+            f32::from(bounds.left()) + 20.,
+            f32::from(bounds.top()) + 12. + 9.,
+        )
+    };
+    let shown = |ui: &mut Ui| {
+        ui.editor(|editor, _, _| {
+            editor.file().map(|file| {
+                file.path
+                    .file_name()
+                    .unwrap()
+                    .to_string_lossy()
+                    .into_owned()
+            })
+        })
+    };
+    let palette = |ui: &mut Ui| {
+        ui.workspace(|workspace, _, cx| {
+            let palette = workspace.palette().read(cx);
+            palette
+                .is_open()
+                .then(|| (palette.title().to_string(), palette.rows()))
+        })
+    };
+
+    // A path and a line: the file, at the line.
+    let (x, y) = start(&mut ui, 0);
+    ui.click(x, y);
+    ui.wait_until("notes.txt to be shown", |ui| {
+        shown(ui).as_deref() == Some("notes.txt") && ui.caret() == (2, 0)
+    });
+    // A file of the other folder, by its name, at a line and a column.
+    let (x, y) = start(&mut ui, 1);
+    ui.click(x, y);
+    ui.wait_until("lib.rs to be shown", |ui| {
+        shown(ui).as_deref() == Some("lib.rs") && ui.caret() == (12, 8)
+    });
+    ui.screenshot("followed-path");
+    // A member of a type: where the type is, though another is declared
+    // with that name too.
+    let (x, y) = start(&mut ui, 2);
+    ui.click(x, y);
+    ui.wait_until("view.rs to be shown", |ui| {
+        shown(ui).as_deref() == Some("view.rs") && ui.caret() == (3, 7)
+    });
+    // And Back goes back to where the caret was.
+    ui.action(orion::app::actions::GoBack);
+    assert_eq!(shown(&mut ui).as_deref(), Some("lib.rs"));
+    assert_eq!(ui.caret(), (12, 8));
+    // A function, declared once.
+    let (x, y) = start(&mut ui, 3);
+    ui.click(x, y);
+    ui.wait_until("app.py to be shown", |ui| {
+        shown(ui).as_deref() == Some("app.py") && ui.caret() == (13, 8)
+    });
+    // Declared twice: the places to choose from.
+    let (x, y) = start(&mut ui, 4);
+    ui.click(x, y);
+    ui.wait_until("the places of draw", |ui| palette(ui).is_some());
+    let (title, rows) = palette(&mut ui).unwrap();
+    assert_eq!(title, "2 definitions of ‘draw’");
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    ui.screenshot("followed-name");
+    ui.key("escape");
+    // A file that is nowhere says so.
+    let (x, y) = start(&mut ui, 5);
+    ui.click(x, y);
+    ui.wait_until("no file", |ui| palette(ui).is_some());
+    assert_eq!(
+        palette(&mut ui).unwrap().0,
+        "No file ‘src/gone.rs’ in the open folders"
+    );
+    ui.key("escape");
+    // A Markdown link with a line.
+    let (x, y) = start(&mut ui, 6);
+    ui.click(x, y);
+    ui.wait_until("README.md at line 3", |ui| {
+        shown(ui).as_deref() == Some("README.md") && ui.caret() == (2, 1)
+    });
+
+    // A drag along a link selects it and goes nowhere.
+    let (x, y) = start(&mut ui, 0);
+    ui.drag((x, y), (x + 30., y));
+    assert!(
+        !ui.assistant(|assistant, _, _| assistant.selected_said())
+            .is_empty()
+    );
+    for _ in 0..5 {
+        ui.draw();
+    }
+    assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
 }

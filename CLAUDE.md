@@ -53,7 +53,9 @@ both (`default-members`).
     are indented), and which lines are folded.
   - `watch.rs` — hears of changes other programs make in the open folders
     (the `notify` crate), on a thread of its own.
-  - `file_tree.rs` — the tree of open folders, as a flat list of visible rows.
+  - `file_tree.rs` — the tree of open folders, as a flat list of visible
+    rows. The root folders are in the order of their names, capitals
+    aside (`root_order`), however and whenever they were added.
   - `file_list.rs` — every file in the open folders, expanded in the tree
     or not, for Go to File and the name search: skips `.git`,
     `node_modules` and folders with a `CACHEDIR.TAG` (Cargo's `target`),
@@ -63,7 +65,16 @@ both (`default-members`).
   - `symbols.rs` (and `symbols/tests.rs`) — where a name is declared,
     implemented and used, by name alone (no language server), from the
     lexers' tokens: `word_at`, `scan` for one text, `search` through the
-    files of the same languages. Blocking.
+    files of the same languages; `declarations` is every non-local
+    declaration of a name in files of any of those languages, for a name
+    with no file to ask in. Blocking.
+  - `text_search.rs` — Find in Files: every place some text is in the
+    files of the open folders (those `file_list` lists), with or without
+    regard to capitals and whole words (`find::Needle`, which `find.rs`
+    uses too), the unsaved texts of open files in place of the disk's.
+    Lines are counted as `Buffer` counts them. Each place keeps its range
+    in the line and a short piece of the line to show. Stops at 10,000
+    places, and between two files when told to (`cancelled`). Blocking.
   - `history.rs` — the places left behind, for Back and Forward: a path
     and a position each, following renames.
   - `file_icon.rs` — which icon a name gets (`FileIcon::of`): whole names
@@ -83,6 +94,11 @@ both (`default-members`).
     its terminals (number, name, folder, which is shown, whether the panel
     is, its height). One JSON file per workspace file or set of folders,
     in `sessions/` beside the settings; `Store` writes them, newest turn
+    wins. Blocking.
+  - `recent.rs` — what was opened lately, newest first, at most 10:
+    sets of folders (in the order opened) and workspace files, each
+    once (the same folders in another order are the same). Kept in
+    `recent.json` beside the settings; `Store` writes it, newest turn
     wins. Blocking.
   - `terminal.rs` and `terminal/` — a shell and the screen it draws on
     (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
@@ -104,16 +120,39 @@ both (`default-members`).
     `chats/<hash of the key>/<id>.json` beside the settings, a file each,
     naming the key it was kept for. `Store` writes them, newest turn
     wins; times are in milliseconds. Blocking.
+  - `code_link.rs` — what a place in the code named in an answer of the
+    assistant is: a path (with `:line`, `:line:column` or `#Lline`) or a
+    name (`name()`, `Type::name`), told from the text alone (`of_code`
+    for code, `of_address` for a link's address); and, blocking, the
+    file it means in the open folders (`find_file`), where in its text a
+    line and column are (`position_in`) and where a name is declared
+    (`find_name`, through `symbols::declarations`).
   - `markdown.rs` — Markdown as an answer is written in it, read into
     blocks, each with its text and where in it the text is styled.
+  - `mermaid.rs` — a Mermaid diagram (a block of code in the language
+    `mermaid`) drawn as SVG in the dark or the light colours, with its
+    size, by the `mermaid-rs-renderer` crate (its lenient reading, not
+    its strict one, which refuses what Mermaid draws); or what is wrong
+    with it. Blocking.
+  - `openapi.rs` (and `openapi/tests.rs`) — an OpenAPI or Swagger
+    document, JSON or YAML (the `serde_yaml_ng` crate), read for showing:
+    its title and servers, its operations by tag with their parameters,
+    body and responses, and its schemas. Keys stay in the order written;
+    a `$ref` is followed for a parameter, body or response, and a schema
+    is named, never expanded. Whatever the text, an answer, not a panic.
   - `text_area.rs` — the text of an input of several lines, the caret,
     the selection, undo: the message typed to the assistant.
   - `text_field.rs`, `paths.rs` — small helpers.
 - `src/ui/` — the window.
   - `workspace.rs` — root view: the workspace file, pickers, the title,
     watching the disk, quitting. `menu_bar.rs` is its in-window menu bar.
+  - `recent.rs` — what was opened lately, for the workspace: reading and
+    keeping the list (`use_recent`, `remember_opened`), opening an entry
+    again (`open_recent`), and, with nothing open, the list drawn where
+    the text would be (`render_recent`): Open Folder…, Open Workspace…
+    and the entries.
   - `sidebar.rs` — the `Sidebar` view: the row that switches between
-    Explorer and Git, the tree, its selection (which follows the file
+    Explorer, Git and Search, the tree, its selection (which follows the file
     being shown), reading folders, the New File and New Folder buttons
     above the tree and the icon beside each name. `tree_actions.rs` is its context menu
     and what the items do. `git_view.rs` is the colours git gives the
@@ -121,6 +160,10 @@ both (`default-members`).
     items of that menu, and the message and buttons that commit and push;
     a click on a row shows what changed in its file (`open_git_row`), a
     double click or the menu shows the file.
+  - `search_view.rs` — the sidebar's third view, Search (Find in Files):
+    the field, the Aa and W toggles, what was found, the list of it
+    grouped by file; a click on a place goes there (`Editor::go_to`), on a
+    file hides or shows its places. `Workspace::find_in_files` is here.
   - `icons.rs` — the icons: SVG files in `assets/icons/`, kept inside the
     program (`Assets`, GPUI's `AssetSource`), the file each kind is drawn
     from (`icon_path`), and `icon()` which draws one.
@@ -145,10 +188,17 @@ both (`default-members`).
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
     `PaletteEvent`. `navigate.rs` is what the workspace does for the Go
-    menu: opening the palette and running the name search.
+    menu: opening the palette and running the name search, and going
+    where a link in an answer of the assistant leads (`follow_code_link`).
   - `resize.rs` — the strips along the lines between parts of the window
     (`grip`) and hearing the mouse while one is dragged (`follow`).
   - `theme.rs` — the dark and the light colours, and which is in use.
+  - `markdown_view.rs` — Markdown drawn as a document for a preview:
+    prepared off the UI thread (`prepare`), a block at a time, with what
+    stands for each block to tell one that changed; and its Mermaid
+    diagrams made into pictures (`Diagrams`). The assistant still
+    draws its answers its own way (`assistant/markdown.rs`), with a
+    selection; nothing here is selectable.
   - `settings.rs` — the `SettingsPanel` view, the root of the Settings
     window (Orion → Settings… on macOS, File → Settings… elsewhere): the
     list of themes.
@@ -164,7 +214,10 @@ both (`default-members`).
     measured, and the gutter), `changes.rs` (the staged text of each open
     file, the marks beside the lines that differ from it, and the one
     queue git is asked through), `diff_view.rs` (the tab that shows what
-    changed in a file), `navigation.rs` (going to a line or a place,
+    changed in a file), `views.rs` (what a tab that shows no file is: a comparison or a
+    preview, and what closes and draws them), `preview.rs` (Markdown or
+    a spec drawn beside its text, following it as it is typed),
+    `image_view.rs` (a picture file read and drawn), `navigation.rs` (going to a line or a place,
     Back and Forward).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
   `system_menu.rs` keeps macOS from adding AutoFill and Start Dictation to
@@ -233,8 +286,10 @@ both (`default-members`).
   (`FileTree::shows`), or the tree would be rebuilt at every auto-save. A
   file with unsaved changes is never read again from disk.
 - **Root folders are identified by `RootId`, not by position.** Positions
-  shift when a folder is removed, and late directory reads would land in the
-  wrong place.
+  shift when a folder is added (it goes where its name puts it, not at the
+  end) or removed, and late directory reads would land in the wrong place.
+  "The first folder" (where Claude Code and a new terminal start) is the
+  first by name, and a workspace file is saved in that order.
 - **Global actions are handled in `app/mod.rs` through `in_workspace`, which
   defers.** An action can arrive while the window is mid-update; updating it
   again right then fails silently.
@@ -314,13 +369,52 @@ both (`default-members`).
 - **The split button is beside the row of tabs, not in it**: the row
   scrolls, and `pane_tab_bounds` counts its children.
 
-- **A tab may show a comparison, not a file.** Its `Tab::file` is then the
-  id of a `DiffView` in `Editor::diffs`, which no `OpenFile` has, so
-  everything that walks `files` skips it. Anything that walks `pane.tabs`
-  or takes a tab's id must handle both (`is_diff`); `shown()` and `file()`
-  are `None` on such a tab. A comparison is never saved or dirty, and
-  nothing typed reaches it: its body has the key context `Diff`, not
-  `Editor`.
+- **A tab may show a view, not a file: a comparison (`diff_view`) or a
+  preview (`preview`).** Its `Tab::file` is then the id of a `DiffView`
+  in `Editor::diffs` or a `Preview` in `Editor::previews`, which no
+  `OpenFile` has, so everything that walks `files` skips it. Anything
+  that walks `pane.tabs` or takes a tab's id must handle both: ask
+  `views.rs` (`is_view`, `view_title`, `close_view_tab`, `close_views`,
+  `render_view`), not each kind. `shown()` and `file()` are `None` on
+  such a tab. A view is never saved or dirty, and nothing typed reaches
+  it: its body has the key context `Diff` or `Preview`, not `Editor`.
+- **A picture is a file, not a view.** `Editor::load` sends a name that
+  ends in png, jpg, jpeg, gif, webp, bmp, ico, tif or tiff to
+  `load_picture`, which makes `Content::Image` on a background thread;
+  so it is open once, follows renames, closes when deleted and is read
+  again when it changes on disk. What is kept is a copy at most 2048
+  pixels a side; `forget_picture` takes it out of the windows' store
+  (`cx.drop_image`) when the file is closed or read again, or it stays
+  there. One that can't be decoded is read as text (`load_text`). An
+  SVG is text. A picture's body has the key context `Picture` and no
+  input handler.
+- **A preview follows the text of its file, not the disk.** It names
+  the file by `FileId` and is made again on a background thread when
+  the file's generation and revision are not the ones it was made of
+  (`refresh_preview`, called as it is drawn), one at a time, the newest
+  text winning. It closes with the file (`remove`). It opens in the
+  pane to the right and leaves the keyboard in the file. A text that
+  can't be read keeps what was shown, with a note under it.
+- **A diagram is made into a picture on the preview's background thread**
+  (`Diagrams::draw`, in `make`): the SVG from `model::mermaid`, then
+  pixels by GPUI's own renderer (`cx.svg_renderer()`, which knows the
+  system's fonts), at twice its size, at most 8 million pixels. A
+  diagram that is the same, in the same theme, is taken from the last
+  text, not made again, so typing elsewhere costs nothing; those no
+  longer shown, and all of a preview's when it closes, are taken out of
+  the windows' store (`cx.drop_image`). A preview made for the other
+  theme is made again when drawn (`made_dark`). The renderer is fed
+  every start of a diagram as it is typed, and a release build ends on
+  a panic: `every_start_of_a_diagram_is_read` is to be kept passing.
+- **A preview is a `list`, one per tab (`Tab::list`)**, so each pane
+  scrolls by itself. When it is made again, the lists are told only
+  which items changed (`remeasure_items`, or `splice` when the count
+  changed), never `reset`, which would scroll back to the top at every
+  key; except for the first text, where a splice at the top would push
+  the list to its end.
+- The preview button is after the tabs, before the buttons at the right
+  end, and only where the shown file can be previewed (`can_preview`):
+  the buttons clicked by position stay where they were.
 - **The marks beside the lines are against what is staged, and against the
   buffer, not the file on disk.** They are worked out on a background
   thread when a shown file's `revision` is not the one they are for
@@ -461,6 +555,19 @@ both (`default-members`).
 - **An answer is prepared once for each change of its text**
   (`markdown::prepare`), with nothing in it that depends on the colours:
   those are read as it is drawn.
+- **Whether code in an answer is a link is told from its text alone**,
+  as the answer is prepared (`code_link::of_code`, in `words`): never
+  the disk. A link is kept beside the spans (`Words::links`); the texts
+  and the pieces are as they were. Where it leads is found only when it
+  is clicked, by the workspace, on a background thread
+  (`follow_code_link`, which shares `symbol_search` with the name search,
+  so only the newest question is answered). The panel says only
+  `AssistantEvent::Follow`. A click that ends a selection (a drag, a
+  double click, Shift) follows nothing.
+- The assistant starts `ASSISTANT_WIDTH` (520) wide but is drawn no wider
+  than the window leaves beside the sidebar and the text: 440 in the UI
+  test's window. The tests click from `PANEL_WIDTH`, the width as drawn,
+  and dragging is measured from it too.
 - The buttons of the assistant (send and stop, the models; history
   and + at the end of its tabs), the rows of its menu and of its
   history, and the buttons of a card are clicked by position in
@@ -572,6 +679,52 @@ both (`default-members`).
 - The rows of the palette are clicked by position in
   `tests/ui/navigating.rs` (`palette_row`): its header and the gap under
   it decide where they are.
+- **Find in Files reads the disk on a background thread, at each
+  question**: no index is kept. It starts when typing pauses
+  (`SEARCH_DELAY`; the UI test advances the clock past it), or at once on
+  Enter, a toggle or a change of folders. Only the newest question is
+  answered (`asked`), and a newer one stops the older between two files
+  (`cancel`). The unsaved texts are taken once typing has paused.
+  Closing the folders forgets what was found; adding or removing one
+  asks again.
+- **The search field is typed in the sidebar, outside `Editor`**, in the
+  key context `SearchInput` (undo, cut, copy, select all bound to
+  `NoAction`; Paste goes into it), and swallows what acts on the file
+  (Find, Replace, the Go to actions, Close File). Cmd/Ctrl+Shift+F is
+  `NoAction` in `Terminal` where the main modifier is Ctrl.
+- The SEARCH button is the third of the sidebar's switch, after GIT,
+  whose label grows with the count of changes; the toggles and the
+  rows of the results are clicked by position in `tests/ui/searching.rs`
+  (`SEARCH_HEADER_PADDING`, `SEARCH_FIELD_HEIGHT`,
+  `SEARCH_STATUS_HEIGHT`, `SEARCH_ROW_HEIGHT`).
+- **What was opened lately is kept in the app's own folder** (`recent.json`
+  beside the settings). Only `main.rs` says where (`use_recent`), so the
+  UI test never reads or writes the list of whoever runs it; without it
+  the list is only kept while the app runs. Nothing is written until the
+  kept list has been read and what was opened meanwhile laid over it, or
+  a list of one would replace it.
+- **An entry is recorded when something is opened, not when it changes**:
+  the first folders of a window with nothing open (`add_folders`, which
+  Open Folder, the command line and the list go through), a workspace
+  file opened, and Save Workspace. Adding a folder to some that are open
+  is not. A list that did not change is not written and the menus are
+  not made again.
+- **Opening an entry looks at the disk first, on a background thread**,
+  before anything is closed: what is gone is taken out of the list and
+  what is open stays open; of a set of folders, those still there are
+  opened. Missing entries are not marked while listed.
+- **The menus are made in one place, `Workspace::update_menus`**, which
+  passes the list (`MenuState::recent`). Open Recent is the last item of
+  File, so the items above stay where `tests/ui/menus.rs` clicks them;
+  its items carry the entry itself (`OpenRecent`, an action with data,
+  `no_json`), not its place in the list. The in-window menu draws a
+  submenu in place, under its name.
+- The list shown with nothing open is drawn by the workspace over the
+  editor, under the row of tabs, so the buttons at its end stay there. It
+  is shown only with no folder, no workspace file and no tab. Its rows
+  are clicked by position in `tests/ui/recent.rs`
+  (`recent_row_center_y`), and so are the items of Open Recent in the
+  in-window menu.
 
 ## Checking UI work
 
@@ -738,8 +891,17 @@ platform behaviour.
   language are not selectable. A line break
   inside a paragraph is kept, not joined as Markdown has it; no nested
   styles across links, no footnotes, no HTML, a table's columns are all
-  as wide. A link to a file opens it, wherever in it; one that is not
-  there opens a tab that says so. The model chosen, the panel's width,
+  as wide. A link to a file, and code that looks like a path or a name, goes there:
+the file from any of the open folders (or by the end of its path), at
+its line and column if they are written, or where the name is declared,
+as Go to Definition goes (no language server; `Type::name` prefers the
+files where `Type` is declared). What is not found is said in the
+palette. Several files that end as written: the shortest path is taken,
+without asking. Whether code is a link is guessed from its text: any
+`CamelCase`, `snake_case` or `name()` is drawn as one, though it may be
+declared nowhere, and a plain word (`render`) is not, though it may be.
+Range ends (`#L10-L20`) are dropped. The first click of a double click
+follows the link. The model chosen, the panel's width,
   whether it or the sidebar is shown, and which chats were open are not
   remembered. Up and Down in the message go
   by the rows as drawn; Home and End by the line, not the row. Tried with
@@ -749,6 +911,46 @@ platform behaviour.
   with qwen3.6, from a probe), in the headless window and from a probe; never by hand in the
   real window, nor an input method in the message, nor on Windows, where
   ending Claude Code relies on closing what it reads from.
+- Find in Files: no regular expressions, no replace, no include or
+  exclude patterns, no `.gitignore` (it skips what Go to File skips).
+  Files that are not UTF-8 are passed over, though the editor opens
+  them; so are files over 2 MB. Listing the files is not stopped by a
+  newer question, only the reading of them. What was found is not
+  looked for again when files change on disk or are edited, only when
+  something is typed, a toggle or Enter is pressed, or the folders
+  change. Going to a place puts the caret at its start; the text found
+  is not selected. No keys move through the results (no F4, no arrows),
+  and they have no line numbers. In a narrow sidebar the switch cuts
+  SEARCH off. Only seen in the headless window: the native Edit menu
+  item, the real key chord and the light theme were never seen.
+- Recent: at most 10, never pruned of what is gone until it is opened.
+  The native Open Recent submenu on macOS was only compile-checked, never
+  seen; the in-window one draws the submenu inline and cuts long items
+  (no scrolling: ten entries make File about 700 px tall). `~` for the
+  home folder was checked by unit test only, not seen. A Clear chosen
+  before the kept list has been read at start is undone by it. Adding a
+  folder to an open set does not update its entry.
+- Pictures and previews: a picture is shown whole and fitted, with no
+  zoom or pan; a GIF or WebP shows its first frame only; a picture is
+  never edited. Previews are of Markdown and of OpenAPI/Swagger specs
+  only (no SVG or HTML). Mermaid diagrams are drawn by a crate of
+  Rust, not by Mermaid itself: what it lays out differently, or reads
+  differently, shows so (the kinds it knows, its fonts, its colours, not
+  the theme a diagram names in `%%{init}%%`); a diagram that can't be
+  read shows why, over its text. A diagram is a picture: its text can't
+  be selected, and it is not made larger when the pane is, only smaller.
+  The Markdown is read as the
+  assistant's answers are (a line break in a paragraph is kept, no
+  HTML, no pictures, no footnotes, a table's columns all as wide), and
+  drawn by a copy of the assistant's drawing (`markdown_view`), not the
+  same one. Nothing in a preview can be selected or copied but a block
+  of code. A link to `#a-heading` is not followed. A preview does not
+  scroll with its text, and its kind is the one its file had when it
+  was opened. Operations can't be folded; an external `$ref` (another
+  file) is shown by name. Ctrl+K V in a terminal on Windows opens a
+  preview instead of reaching the shell. Only seen in the headless
+  window; the button's tooltip and a link clicked with the mouse were
+  never tried.
 - The sizes dragged out (sidebar, panes) are not remembered.
 - Icons in the tree: one colour each, told from the name alone; none in
   tabs or the git list. The New File and New Folder buttons have no

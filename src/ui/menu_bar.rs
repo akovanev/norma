@@ -1,7 +1,8 @@
 //! The menu bar drawn inside the window, on systems without a global one.
 
 use gpui::{
-    ClickEvent, Context, Div, OwnedMenu, OwnedMenuItem, SharedString, deferred, div, prelude::*, px,
+    Action, AnyElement, ClickEvent, Context, Div, ElementId, OwnedMenu, OwnedMenuItem,
+    SharedString, Stateful, deferred, div, prelude::*, px,
 };
 
 use super::{layout::MENU_BAR_HEIGHT, theme::theme, workspace::Workspace};
@@ -65,31 +66,100 @@ impl Workspace {
                         name,
                         action,
                         checked,
+                        disabled,
                         ..
-                    } => {
-                        let action = action.boxed_clone();
-                        // An item that is on or off shows a tick when on.
-                        let name = if *checked {
-                            format!("✓ {name}")
-                        } else {
-                            name.to_string()
-                        };
-                        div()
-                            .id(("menu-item", index))
-                            .px_3()
-                            .py_1()
-                            .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
-                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                                this.open_menu = None;
-                                cx.notify();
-                                window.dispatch_action(action.boxed_clone(), cx);
-                            }))
-                            .child(SharedString::from(name))
-                            .into_any_element()
-                    }
-                    // Submenus are not needed yet; draw anything else as a divider.
-                    _ => div().my_1().h(px(1.)).bg(theme.border).into_any_element(),
+                    } => self
+                        .render_menu_item(
+                            ("menu-item", index).into(),
+                            name,
+                            action.as_ref(),
+                            *checked,
+                            *disabled,
+                            false,
+                            cx,
+                        )
+                        .into_any_element(),
+                    // A submenu is drawn in place, under its name, its
+                    // items set in.
+                    OwnedMenuItem::Submenu(submenu) => div()
+                        .flex()
+                        .flex_col()
+                        .child(
+                            div()
+                                .px_3()
+                                .py_1()
+                                .text_color(theme.text_muted)
+                                .child(submenu.name.clone()),
+                        )
+                        .children(submenu.items.iter().enumerate().map(|(inner, item)| {
+                            match item {
+                                OwnedMenuItem::Action {
+                                    name,
+                                    action,
+                                    checked,
+                                    disabled,
+                                    ..
+                                } => self
+                                    .render_menu_item(
+                                        SharedString::from(format!("menu-item-{index}-{inner}"))
+                                            .into(),
+                                        name,
+                                        action.as_ref(),
+                                        *checked,
+                                        *disabled || submenu.disabled,
+                                        true,
+                                        cx,
+                                    )
+                                    .into_any_element(),
+                                _ => divider(),
+                            }
+                        }))
+                        .into_any_element(),
+                    _ => divider(),
                 }
             }))
     }
+
+    /// One item of a menu, which does its action when clicked unless it is
+    /// `disabled`.
+    #[allow(clippy::too_many_arguments)]
+    fn render_menu_item(
+        &self,
+        id: ElementId,
+        name: &str,
+        action: &dyn Action,
+        checked: bool,
+        disabled: bool,
+        set_in: bool,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = theme();
+        let action = action.boxed_clone();
+        // An item that is on or off shows a tick when on.
+        let name = if checked {
+            format!("✓ {name}")
+        } else {
+            name.to_string()
+        };
+        let item = div()
+            .id(id)
+            .px_3()
+            .py_1()
+            .when(set_in, |item| item.pl_6().max_w(px(480.)).truncate())
+            .child(SharedString::from(name));
+        if disabled {
+            return item.text_color(theme.text_muted);
+        }
+        item.hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.open_menu = None;
+                cx.notify();
+                window.dispatch_action(action.boxed_clone(), cx);
+            }))
+    }
+}
+
+/// A line between groups of items, and what is drawn for anything else.
+fn divider() -> AnyElement {
+    div().my_1().h(px(1.)).bg(theme().border).into_any_element()
 }

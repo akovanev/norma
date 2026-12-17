@@ -136,7 +136,8 @@ impl FileTree {
         &self.rows
     }
 
-    /// Adds `path` as a root folder, shown expanded at the end of the tree.
+    /// Adds `path` as a root folder, shown expanded among the others in
+    /// the order of their names (capitals aside, then the whole path).
     /// Returns what to read to fill it, or `None` if it is a root already.
     pub fn add_root(&mut self, path: PathBuf) -> Option<ToRead> {
         if self.roots.contains(&path) {
@@ -144,21 +145,39 @@ impl FileTree {
         }
         let root = RootId(self.next_root_id);
         self.next_root_id += 1;
+        let key = root_order(&path);
+        let index = self
+            .roots
+            .iter()
+            .position(|other| root_order(other) > key)
+            .unwrap_or(self.roots.len());
+        // The rows of a root lie together, its own first.
+        let at = match self.root_ids.get(index) {
+            Some(next) => self
+                .rows
+                .iter()
+                .position(|row| row.root == *next)
+                .unwrap_or(self.rows.len()),
+            None => self.rows.len(),
+        };
         // A drive or `/` has no last component; show the whole path then.
         let name = path.file_name().unwrap_or(path.as_os_str());
-        self.rows.push(Row {
-            name: name.to_string_lossy().into(),
-            path: path.clone(),
-            root,
-            depth: 0,
-            is_dir: true,
-            expanded: true,
-            unreadable: false,
-            icon: FileIcon::Folder,
-        });
+        self.rows.insert(
+            at,
+            Row {
+                name: name.to_string_lossy().into(),
+                path: path.clone(),
+                root,
+                depth: 0,
+                is_dir: true,
+                expanded: true,
+                unreadable: false,
+                icon: FileIcon::Folder,
+            },
+        );
         self.expanded.insert((root, path.clone()));
-        self.roots.push(path.clone());
-        self.root_ids.push(root);
+        self.roots.insert(index, path.clone());
+        self.root_ids.insert(index, root);
         Some(ToRead { root, dir: path })
     }
 
@@ -369,6 +388,13 @@ impl FileTree {
     }
 }
 
+/// What root folders are ordered by: the name as shown, capitals aside,
+/// then the whole path, so that two of one name keep an order.
+fn root_order(path: &Path) -> (String, &Path) {
+    let name = path.file_name().unwrap_or(path.as_os_str());
+    (name.to_string_lossy().to_lowercase(), path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -551,10 +577,10 @@ mod tests {
         let mut tree = sample();
         let gone = tree.add_root("/gone".into()).unwrap();
         tree.set_children(&gone, Err(io::Error::from(io::ErrorKind::NotFound)));
-        assert_eq!(tree.roots(), [PathBuf::from("/p"), PathBuf::from("/gone")]);
-        let row = tree.rows().last().unwrap();
+        assert_eq!(tree.roots(), [PathBuf::from("/gone"), PathBuf::from("/p")]);
+        let row = tree.rows().first().unwrap();
         assert!(row.unreadable && !row.expanded);
-        assert_eq!(dump(&tree), format!("{SAMPLE}\ngone/"));
+        assert_eq!(dump(&tree), format!("gone/\n{SAMPLE}"));
     }
 
     #[test]
@@ -609,7 +635,7 @@ mod tests {
         // A listing requested before the removal does not fill the new one.
         tree.set_children(&read(1, "/b"), Ok(vec![file("stale.txt")]));
         tree.set_children(&again, Ok(vec![file("fresh.txt")]));
-        assert_eq!(dump(&tree), "a/\n  a.txt\nc/\n  c.txt\nb/\n  fresh.txt");
+        assert_eq!(dump(&tree), "a/\n  a.txt\nb/\n  fresh.txt\nc/\n  c.txt");
     }
 
     #[test]
@@ -750,5 +776,29 @@ mod tests {
         let entries = read_dir(&root).unwrap();
         fs::remove_dir_all(&root).unwrap();
         assert_eq!(entries, [dir("sub"), file("A.txt"), file("b.txt")]);
+    }
+
+    #[test]
+    fn roots_are_in_the_order_of_their_names() {
+        let mut tree = FileTree::new();
+        let web = tree.add_root("/x/web".into()).unwrap();
+        tree.set_children(&web, Ok(vec![file("index.html")]));
+        tree.add_root("/y/Api".into()).unwrap();
+        let docs = tree.add_root("/z/docs".into()).unwrap();
+        tree.set_children(&docs, Ok(vec![file("a.md")]));
+        tree.add_root("/a/web".into()).unwrap();
+        assert_eq!(
+            tree.roots(),
+            [
+                PathBuf::from("/y/Api"),
+                "/z/docs".into(),
+                "/a/web".into(),
+                "/x/web".into()
+            ]
+        );
+        assert_eq!(dump(&tree), "Api/\ndocs/\n  a.md\nweb/\nweb/\n  index.html");
+        // Each root still reads into its own rows.
+        tree.remove_root(web.root);
+        assert_eq!(dump(&tree), "Api/\ndocs/\n  a.md\nweb/");
     }
 }

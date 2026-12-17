@@ -34,7 +34,7 @@ use gpui::{
 use self::{
     composer::{Input, LINE, Layout},
     history::Listing,
-    markdown::Prepared,
+    markdown::{Link, Prepared},
     pictures::{Pasted, Picture},
     selection::{Marker, Piece, Selection, Spots, place_at, word_at},
 };
@@ -56,7 +56,9 @@ use crate::{
     },
     model::{
         agent::{self, Event, Model, Options, Provider, Session, Tool},
-        chats, session,
+        chats,
+        code_link::{self, Target},
+        session,
         text_area::TextArea,
     },
 };
@@ -84,8 +86,9 @@ pub enum AssistantEvent {
     /// The panel was hidden while it had the keyboard, which is free for
     /// something else.
     Left,
-    /// A link in an answer leads to this file.
-    OpenFile(PathBuf),
+    /// A link in an answer leads to this place in the code, which is
+    /// still to be found in the open folders.
+    Follow(Target),
 }
 
 /// Names a conversation for as long as it is there: its place among the
@@ -1098,7 +1101,7 @@ impl AssistantPanel {
     }
 
     /// A link in an answer was clicked: a web address opens in the
-    /// browser, a file in the editor.
+    /// browser, a file in the editor ("src/main.rs#L10" at its line).
     pub fn follow_link(&mut self, address: &str, cx: &mut Context<Self>) {
         if ["http://", "https://", "mailto:"]
             .iter()
@@ -1107,19 +1110,26 @@ impl AssistantPanel {
             cx.open_url(address);
             return;
         }
-        // "src/main.rs#L10" is the file, wherever in it.
-        let path = address.split('#').next().unwrap_or(address);
-        let path = path.strip_prefix("file://").unwrap_or(path);
-        if path.is_empty() {
+        if let Some(target) = code_link::of_address(address) {
+            cx.emit(AssistantEvent::Follow(target));
+        }
+    }
+
+    /// A link was clicked in what was said, unless the press and the
+    /// release selected some of it (a drag, a double click), which is
+    /// what they were for.
+    fn follow(&mut self, link: &Link, cx: &mut Context<Self>) {
+        let selected = self
+            .shown()
+            .and_then(|chat| chat.selection)
+            .is_some_and(|selection| !selection.is_empty());
+        if selected {
             return;
         }
-        let path = Path::new(path);
-        let file = match (&self.folder, path.is_absolute()) {
-            (_, true) => path.to_path_buf(),
-            (Some(folder), false) => folder.join(path),
-            (None, false) => return,
-        };
-        cx.emit(AssistantEvent::OpenFile(file));
+        match link {
+            Link::Address(address) => self.follow_link(address, cx),
+            Link::Code(target) => cx.emit(AssistantEvent::Follow(target.clone())),
+        }
     }
 
     // ---- The models ----

@@ -1,0 +1,626 @@
+//! The left side of the window: the tree of open folders. What its context
+//! menu does is in `tree_actions`.
+
+use std::{
+    io,
+    path::{Path, PathBuf},
+};
+
+use gpui::{
+    ClickEvent, Context, Div, Entity, EventEmitter, FocusHandle, FontWeight, MouseButton,
+    MouseDownEvent, ScrollStrategy, SharedString, Stateful, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
+};
+
+use super::{
+    editor::Editor,
+    git_view::{Git, state_color},
+    icons::{FOLDER_OPEN, NEW_FILE, NEW_FOLDER, icon, icon_path},
+    layout::{
+        INDENT, ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_HEIGHT, TREE_BUTTON_SIZE,
+        TREE_BUTTONS_RIGHT,
+    },
+    theme::{icon_color, theme},
+    tree_actions::{ContextMenu, NameInput, TreeCommand},
+};
+use crate::{
+    app::actions::OpenFolder,
+    model::{
+        file_ops,
+        file_tree::{self, FileTree, RootId, Row, ToRead},
+        git::PathState,
+        watch::DiskChange,
+    },
+};
+
+/// What the sidebar tells whoever is listening.
+pub enum SidebarEvent {
+    /// A folder was taken out of the workspace from the context menu.
+    FoldersChanged,
+}
+
+/// What the sidebar can show.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SidebarView {
+    /// The tree of open folders.
+    Explorer,
+    /// What is changed and what is staged, as git has it.
+    Git,
+}
+
+pub struct Sidebar {
+    /// Which of the two is shown.
+    view: SidebarView,
+    /// What git says of the open folders.
+    pub(crate) git: Git,
+    pub(crate) tree: FileTree,
+    /// Bumped every time the folders are replaced, so directory listings that
+    /// were still being read for the previous ones are thrown away.
+    generation: u64,
+    /// The selected row of the tree: its root folder and path.
+    pub(crate) selected: Option<(RootId, PathBuf)>,
+    /// Where the tree is scrolled to.
+    scroll: UniformListScrollHandle,
+    /// The file the editor was showing when last looked at; the selection
+    /// follows it when it changes.
+    followed: Option<PathBuf>,
+    /// The selected row is to be scrolled into view once it is listed.
+    reveal_selected: bool,
+    /// Where files are shown, to open them in and to ask what is unsaved.
+    pub(crate) editor: Entity<Editor>,
+    /// The name of the workspace, shown above the tree, if the folders
+    /// are one.
+    workspace_name: Option<String>,
+    /// The context menu, if it is open.
+    pub(crate) context_menu: Option<ContextMenu>,
+    /// The name being typed for a new or renamed file, if any.
+    pub(crate) name_input: Option<NameInput>,
+    /// Keyboard focus of the name field.
+    pub(crate) name_focus: FocusHandle,
+    /// Keyboard focus of the field for the message of a commit.
+    pub(crate) message_focus: FocusHandle,
+    /// How things are deleted. Tests replace it, to stay out of the real
+    /// Trash.
+    pub(crate) trash: fn(&Path) -> io::Result<()>,
+}
+
+impl EventEmitter<SidebarEvent> for Sidebar {}
+
+impl Sidebar {
+    pub fn new(editor: Entity<Editor>, cx: &mut Context<Self>) -> Self {
+        // The tree marks files with unsaved changes, so it is drawn again
+        // whenever the editor changes.
+        cx.observe(&editor, |this, _, cx| {
+            this.follow_editor(cx);
+            cx.notify();
+        })
+        .detach();
+        Self {
+            view: SidebarView::Explorer,
+            git: Git::default(),
+            scroll: UniformListScrollHandle::new(),
+            followed: None,
+            reveal_selected: false,
+            tree: FileTree::new(),
+            generation: 0,
+            selected: None,
+            editor,
+            workspace_name: None,
+            context_menu: None,
+            name_input: None,
+            name_focus: cx.focus_handle(),
+            message_focus: cx.focus_handle(),
+            trash: file_ops::trash,
+        }
+    }
+
+    pub fn tree(&self) -> &FileTree {
+        &self.tree
+    }
+
+    /// The context menu, if it is open.
+    pub fn context_menu(&self) -> Option<&ContextMenu> {
+        self.context_menu.as_ref()
+    }
+
+    pub fn close_context_menu(&mut self, cx: &mut Context<Self>) {
+        if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// The name being typed for a new or renamed file, if any.
+    pub fn name_input(&self) -> Option<&NameInput> {
+        self.name_input.as_ref()
+    }
+
+    /// Replaces how things are deleted, so tests don't fill the real Trash.
+    pub fn set_trash(&mut self, trash: fn(&Path) -> io::Result<()>) {
+        self.trash = trash;
+    }
+
+    /// Sets the name shown above the tree: that of the workspace, or
+    /// `None` for folders that are not one.
+    pub fn set_workspace_name(&mut self, name: Option<String>, cx: &mut Context<Self>) {
+        self.workspace_name = name;
+        cx.notify();
+    }
+
+    /// Adds `folders` to the ones that are open. A folder that is open
+    /// already is not added twice.
+    pub fn add_folders(&mut self, folders: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for folder in folders {
+            if let Some(read) = self.tree.add_root(folder) {
+                self.load(read, cx);
+            }
+        }
+        self.refresh_git(cx);
+        cx.notify();
+    }
+
+    /// Closes every folder.
+    pub fn close_folders(&mut self, cx: &mut Context<Self>) {
+        self.generation += 1;
+        self.tree = FileTree::new();
+        self.selected = None;
+        self.name_input = None;
+        self.context_menu = None;
+        self.refresh_git(cx);
+        cx.notify();
+    }
+
+    /// Selects the file the editor shows, when that has changed to another.
+    fn follow_editor(&mut self, cx: &mut Context<Self>) {
+        let editor = self.editor.read(cx);
+        let shown = editor.file().map(|file| &file.path);
+        if shown == self.followed.as_ref() {
+            return;
+        }
+        self.followed = shown.cloned();
+        if let Some(path) = self.followed.clone() {
+            self.reveal(&path, cx);
+        }
+    }
+
+    /// Selects the row of the file at `path`, opening the folders it is in
+    /// and scrolling to it. A file in none of the folders leaves nothing
+    /// selected.
+    pub fn reveal(&mut self, path: &Path, cx: &mut Context<Self>) {
+        // The row that was clicked to show it stays the selected one, even
+        // if another root shows the file too.
+        if self
+            .selected
+            .as_ref()
+            .is_some_and(|(_, selected)| selected == path)
+        {
+            return;
+        }
+        let Some((root, to_read)) = self.tree.reveal(path) else {
+            self.selected = None;
+            cx.notify();
+            return;
+        };
+        for read in to_read {
+            self.load(read, cx);
+        }
+        self.selected = Some((root, path.to_path_buf()));
+        self.reveal_selected = true;
+        self.scroll_to_selected();
+        cx.notify();
+    }
+
+    /// Scrolls to the selected row if that was asked for and the row is
+    /// listed by now.
+    fn scroll_to_selected(&mut self) {
+        if !self.reveal_selected {
+            return;
+        }
+        let Some((root, path)) = &self.selected else {
+            self.reveal_selected = false;
+            return;
+        };
+        let row = self
+            .tree
+            .rows()
+            .iter()
+            .position(|row| row.root == *root && row.path == *path);
+        if let Some(index) = row {
+            self.scroll.scroll_to_item(index, ScrollStrategy::Center);
+            self.reveal_selected = false;
+        }
+    }
+
+    /// The selected row, as the name of its root folder and its path.
+    pub fn selected(&self) -> Option<&Path> {
+        self.selected.as_ref().map(|(_, path)| path.as_path())
+    }
+
+    /// Reads a directory on a background thread and adds its entries to the
+    /// tree.
+    pub(crate) fn load(&mut self, read: ToRead, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let listing = cx
+                .background_spawn({
+                    let dir = read.dir.clone();
+                    async move { file_tree::read_dir(&dir) }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                for subfolder in this.tree.set_children(&read, listing) {
+                    this.load(subfolder, cx);
+                }
+                this.scroll_to_selected();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes in changes that something else made on disk: the folders they
+    /// are in are read again wherever the tree shows them open.
+    pub fn disk_changed(&mut self, change: &DiskChange, cx: &mut Context<Self>) {
+        self.git_disk_changed(change, cx);
+        let to_read: Vec<ToRead> = if change.anything {
+            self.tree.refresh_all()
+        } else {
+            let folders = change.folders();
+            folders
+                .into_iter()
+                .flat_map(|folder| self.tree.refresh(folder))
+                .collect()
+        };
+        for read in to_read {
+            self.reload(read, cx);
+        }
+    }
+
+    /// Reads a directory that is shown already on a background thread, and
+    /// lists it again if it is not as it is shown. One that is the same is
+    /// left alone, with the folders open in it: most changes on disk are
+    /// to what is in files, not to which files there are.
+    fn reload(&mut self, read: ToRead, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let listing = cx
+                .background_spawn({
+                    let dir = read.dir.clone();
+                    async move { file_tree::read_dir(&dir) }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                if let Ok(entries) = &listing
+                    && this.tree.shows(&read, entries)
+                {
+                    return;
+                }
+                for subfolder in this.tree.set_children(&read, listing) {
+                    this.load(subfolder, cx);
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    pub(crate) fn click_row(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        // The keyboard now belongs to the tree, not to the text.
+        window.blur(cx);
+        let Some(row) = self.tree.rows().get(index) else {
+            return;
+        };
+        let path = row.path.clone();
+        self.selected = Some((row.root, path.clone()));
+        self.reveal_selected = false;
+        if !row.is_dir {
+            self.editor.update(cx, |editor, cx| editor.open(path, cx));
+        } else if let Some(read) = self.tree.toggle(index) {
+            self.load(read, cx);
+        }
+        cx.notify();
+    }
+
+    /// Which of its views the sidebar shows.
+    pub fn view(&self) -> SidebarView {
+        self.view
+    }
+
+    /// Shows the folders or what git says of them.
+    pub fn show(&mut self, view: SidebarView, cx: &mut Context<Self>) {
+        self.view = view;
+        self.context_menu = None;
+        cx.notify();
+    }
+
+    /// The row at the top that switches between the views.
+    fn render_switch(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let button = |id: &'static str, label: SharedString, view: SidebarView| {
+            let shown = self.view == view;
+            div()
+                .id(id)
+                .h_full()
+                .px_3()
+                .flex()
+                .items_center()
+                .text_size(px(11.))
+                .cursor_pointer()
+                .border_b_2()
+                .map(|button| {
+                    if shown {
+                        button.border_color(theme.accent).text_color(theme.text)
+                    } else {
+                        // The same height as with the line under it.
+                        button
+                            .border_color(theme.sidebar)
+                            .text_color(theme.text_muted)
+                            .hover(|style| style.text_color(theme.text))
+                    }
+                })
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(view, cx)))
+                .child(label)
+        };
+        div()
+            .h(px(SIDEBAR_SWITCH_HEIGHT))
+            .flex_none()
+            .flex()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(button(
+                "show-explorer",
+                "EXPLORER".into(),
+                SidebarView::Explorer,
+            ))
+            .child(button("show-git", self.git_label(), SidebarView::Git))
+    }
+
+    fn render_tree(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let sidebar = div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            // A right-click that no row has taken: the empty part.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                    this.open_context_menu(None, event.position, cx)
+                }),
+            );
+
+        if self.tree.roots().is_empty() {
+            return sidebar.child(
+                div()
+                    .p_4()
+                    .flex()
+                    .flex_col()
+                    .gap_3()
+                    .child(
+                        div()
+                            .text_color(theme.text_muted)
+                            .child("No folder opened."),
+                    )
+                    .child(
+                        div()
+                            .id("open-folder")
+                            .px_3()
+                            .py_1()
+                            .rounded_sm()
+                            .bg(theme.accent)
+                            .text_color(theme.on_accent)
+                            .flex()
+                            .justify_center()
+                            .cursor_pointer()
+                            .hover(|style| style.opacity(0.9))
+                            .on_click(|_, window, cx| {
+                                window.dispatch_action(Box::new(OpenFolder), cx)
+                            })
+                            .child("Open Folder"),
+                    ),
+            );
+        }
+
+        let title = match &self.workspace_name {
+            Some(name) => name.to_uppercase(),
+            None => "FOLDERS".to_string(),
+        };
+        sidebar
+            .child(
+                div()
+                    .h(px(SIDEBAR_HEADER_HEIGHT))
+                    .flex_none()
+                    .pl_3()
+                    // The sidebar's own line at its right edge is the
+                    // other pixel of `TREE_BUTTONS_RIGHT`.
+                    .pr(px(TREE_BUTTONS_RIGHT - 1.))
+                    .flex()
+                    .items_center()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child(div().flex_1().min_w_0().truncate().child(title))
+                    // Where `layout::tree_button_center` says they are.
+                    .child(tree_button("new-file", NEW_FILE, TreeCommand::NewFile, cx))
+                    .child(tree_button(
+                        "new-folder",
+                        NEW_FOLDER,
+                        TreeCommand::NewFolder,
+                        cx,
+                    )),
+            )
+            .children(
+                self.name_input
+                    .as_ref()
+                    .map(|input| self.render_name_input(input, cx)),
+            )
+            .child(
+                // Only the rows that are scrolled into view are built.
+                uniform_list(
+                    "file-tree",
+                    self.tree.rows().len(),
+                    cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                        let rows = this.tree.rows();
+                        let range = range.start.min(rows.len())..range.end.min(rows.len());
+                        range
+                            .map(|index| {
+                                let row = &rows[index];
+                                let unsaved = this.editor.read(cx).is_dirty(&row.path);
+                                let selected =
+                                    this.selected.as_ref().is_some_and(|(root, path)| {
+                                        *root == row.root && *path == row.path
+                                    });
+                                let git = this.git_state(&row.path, row.is_dir);
+                                render_row(index, row, selected, unsaved, git)
+                                    .on_click(cx.listener(
+                                        move |this, _: &ClickEvent, window, cx| {
+                                            this.click_row(index, window, cx)
+                                        },
+                                    ))
+                                    .on_mouse_down(
+                                        MouseButton::Right,
+                                        cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                                            this.open_context_menu(Some(index), event.position, cx);
+                                            // Not also the sidebar's menu.
+                                            cx.stop_propagation();
+                                        }),
+                                    )
+                            })
+                            .collect()
+                    }),
+                )
+                .track_scroll(&self.scroll)
+                .flex_1(),
+            )
+    }
+}
+
+impl Render for Sidebar {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The menu is drawn over the whole window, at the mouse.
+        let menu = self
+            .context_menu
+            .as_ref()
+            .map(|menu| self.render_context_menu(menu, cx));
+        let theme = theme();
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .child(self.render_switch(cx))
+            .child(match self.view {
+                SidebarView::Explorer => self.render_tree(cx),
+                SidebarView::Git => self.render_git(window, cx),
+            })
+            .children(menu)
+    }
+}
+
+/// A button of the row above the tree, which does what the item `command`
+/// of the context menu does, in the folder that is selected.
+fn tree_button(
+    id: &'static str,
+    picture: &'static str,
+    command: TreeCommand,
+    cx: &mut Context<Sidebar>,
+) -> Stateful<Div> {
+    let theme = theme();
+    div()
+        .id(id)
+        .size(px(TREE_BUTTON_SIZE))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .cursor_pointer()
+        .hover(|style| style.bg(theme.selected))
+        // On the click, not the press: the press is what closes a name
+        // field that is open, and this opens the next one.
+        .on_click(
+            cx.listener(move |this, _: &ClickEvent, window, cx| this.new_item(command, window, cx)),
+        )
+        .child(icon(picture, theme.text))
+}
+
+fn render_row(
+    index: usize,
+    row: &Row,
+    selected: bool,
+    unsaved: bool,
+    git: Option<PathState>,
+) -> Stateful<Div> {
+    let theme = theme();
+    // What git says of a file is said again at the end of its row, with
+    // a letter; of a folder, with a dot for what is inside it.
+    let mark = match git {
+        Some(PathState::Changed(change)) if !row.is_dir => Some(change.letter().to_string()),
+        Some(PathState::Changed(_)) => Some("•".to_string()),
+        _ => None,
+    };
+    let chevron = match (row.is_dir, row.expanded) {
+        (true, true) => "▾",
+        (true, false) => "▸",
+        (false, _) => "",
+    };
+    div()
+        .id(index)
+        .h(px(ROW_HEIGHT))
+        .w_full()
+        .pl(px(8. + INDENT * row.depth as f32))
+        .pr_2()
+        .flex()
+        .items_center()
+        .gap_1()
+        .when(selected, |this| this.bg(theme.selected))
+        .when(!selected, |this| this.hover(|style| style.bg(theme.hover)))
+        // The name takes the colour of what git says of it.
+        .when_some(git, |this, state| this.text_color(state_color(state)))
+        .when(row.unreadable, |this| this.text_color(theme.text_muted))
+        // Root folders stand out from what is inside them.
+        .when(row.depth == 0, |this| this.font_weight(FontWeight::BOLD))
+        .child(
+            div()
+                .w(px(12.))
+                .flex_none()
+                .text_color(theme.text_muted)
+                .child(chevron),
+        )
+        // What kind of thing it is, in the colour of its kind whatever
+        // git says of the name.
+        .child(icon(
+            if row.is_dir && row.expanded {
+                FOLDER_OPEN
+            } else {
+                icon_path(row.icon)
+            },
+            icon_color(row.icon),
+        ))
+        .child(
+            div()
+                .flex_1()
+                .truncate()
+                .child(SharedString::from(row.name.clone())),
+        )
+        // A dot marks a file with unsaved changes.
+        .children(unsaved.then(|| div().flex_none().child("●")))
+        .children(mark.map(|mark| {
+            div()
+                .w(px(12.))
+                .flex_none()
+                .flex()
+                .justify_center()
+                .font_weight(FontWeight::NORMAL)
+                .child(mark)
+        }))
+}

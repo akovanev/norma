@@ -1,0 +1,157 @@
+//! Drives the real UI in a headless window: clicks and types with simulated
+//! input and checks what the app did. Each scenario starts from a fresh
+//! window and its own folder of files.
+//!
+//! This is a plain program, not the usual test harness, because the UI
+//! framework has to run on the main thread.
+//!
+//! Set `ORION_SCREENSHOTS=<dir>` to also save what the window shows at
+//! points along the way as PNG files (macOS and Linux only).
+
+mod changes;
+mod context_menu;
+mod editing;
+mod finding;
+mod folding;
+mod harness;
+mod highlighting;
+mod menus;
+mod resizing;
+mod selecting;
+mod source_control;
+mod splitting;
+mod tabs;
+mod terminals;
+mod theming;
+mod tree;
+mod viewing;
+mod workspaces;
+mod wrapping;
+
+fn main() {
+    let scenarios: Vec<(&str, fn())> = vec![
+        (
+            "menus: open folder from the button, shortcut and menu",
+            menus::open_folder,
+        ),
+        ("menus: each File item shows its picker", menus::file_menu),
+        (
+            "tree: folders expand and collapse",
+            tree::expand_and_collapse,
+        ),
+        (
+            "tree: changes made on disk by something else",
+            tree::changes_on_disk,
+        ),
+        (
+            "tree: an open menu swallows clicks",
+            tree::menu_swallows_clicks,
+        ),
+        ("tree: an icon for each kind of file", tree::icons),
+        (
+            "tree: the New File and New Folder buttons",
+            tree::new_buttons,
+        ),
+        (
+            "viewing: text, binary and long files",
+            viewing::kinds_of_file,
+        ),
+        ("viewing: scrolling", viewing::scrolling),
+        ("selecting: with the mouse", selecting::with_the_mouse),
+        (
+            "selecting: copy from the menu, select all",
+            selecting::from_the_menu,
+        ),
+        ("editing: typing and moving the caret", editing::typing),
+        (
+            "editing: undo, redo and the clipboard",
+            editing::undo_and_clipboard,
+        ),
+        ("editing: saving", editing::saving),
+        (
+            "editing: unsaved changes are kept and guarded",
+            editing::unsaved_changes,
+        ),
+        (
+            "editing: composed text and read-only files",
+            editing::composing_and_read_only,
+        ),
+        (
+            "highlighting: each language, and after edits",
+            highlighting::languages,
+        ),
+        ("finding: the find bar", finding::in_a_file),
+        ("finding: replacing", finding::replacing),
+        ("tabs: opening and closing files", tabs::opening_and_closing),
+        ("tabs: changes are saved by themselves", tabs::auto_saving),
+        (
+            "tabs: the tree follows, and tabs are dragged",
+            tabs::following_and_dragging,
+        ),
+        ("wrapping: long lines on several rows", wrapping::word_wrap),
+        ("wrapping: deep in a long file", wrapping::deep_in_a_file),
+        ("folding: parts of the text under a line", folding::folding),
+        ("splitting: panes side by side", splitting::side_by_side),
+        ("splitting: tabs on several rows", splitting::wrapped_tabs),
+        (
+            "workspaces: several folders, save and open",
+            workspaces::save_and_open,
+        ),
+        (
+            "context menu: copy path, rename, new, delete",
+            context_menu::file_operations,
+        ),
+        (
+            "context menu: workspace folders",
+            context_menu::workspace_folders,
+        ),
+        (
+            "resizing: the sidebar and the panes are dragged",
+            resizing::dragging_the_lines,
+        ),
+        (
+            "source control: colours in the tree, the list of changes",
+            source_control::changes,
+        ),
+        (
+            "source control: the menu, discarding, committing and pushing",
+            source_control::committing,
+        ),
+        (
+            "changes: marks beside the lines that differ from git's",
+            changes::gutter_marks,
+        ),
+        (
+            "changes: what changed in a file, from the list",
+            changes::comparing,
+        ),
+        (
+            "changes: a file left to settle by a merge",
+            changes::conflicts,
+        ),
+        (
+            "terminals: drawing, resizing, tabs and buttons",
+            terminals::drawing,
+        ),
+        #[cfg(unix)]
+        ("terminals: a real shell", terminals::a_shell),
+        (
+            "terminals: names typed on the tabs, and their menu",
+            terminals::renaming,
+        ),
+        #[cfg(unix)]
+        (
+            "terminals: there again when a workspace is opened again",
+            terminals::remembering,
+        ),
+        (
+            "theming: dark, light and the system's",
+            theming::dark_and_light,
+        ),
+    ];
+    for (name, scenario) in scenarios {
+        scenario();
+        println!("ok   {name}");
+    }
+    println!("ui test passed");
+}

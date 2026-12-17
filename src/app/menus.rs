@@ -1,0 +1,249 @@
+//! Application menus and keyboard shortcuts.
+
+use gpui::{KeyBinding, Menu, MenuItem, NoAction, OsAction};
+
+use super::actions::*;
+
+/// What the menus show with a tick.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct MenuState {
+    pub word_wrap: bool,
+    pub wrap_tabs: bool,
+}
+
+pub fn key_bindings() -> Vec<KeyBinding> {
+    let mac = cfg!(target_os = "macos");
+    // The main modifier is Cmd on macOS and Ctrl elsewhere.
+    let main = |mac_keys: &'static str, other_keys: &'static str| {
+        if mac { mac_keys } else { other_keys }
+    };
+    let save = main("cmd-s", "ctrl-s");
+    let undo = main("cmd-z", "ctrl-z");
+    let redo = main("cmd-shift-z", "ctrl-y");
+    let cut = main("cmd-x", "ctrl-x");
+    let copy = main("cmd-c", "ctrl-c");
+    let paste = main("cmd-v", "ctrl-v");
+    let select_all = main("cmd-a", "ctrl-a");
+
+    let mut bindings = vec![
+        KeyBinding::new(main("cmd-o", "ctrl-o"), OpenFolder, None),
+        KeyBinding::new(save, Save, None),
+        KeyBinding::new(main("cmd-w", "ctrl-w"), CloseFile, None),
+        KeyBinding::new("ctrl-tab", NextTab, None),
+        KeyBinding::new("ctrl-shift-tab", PreviousTab, None),
+        KeyBinding::new(main("cmd-alt-right", "ctrl-pagedown"), NextTab, None),
+        KeyBinding::new(main("cmd-alt-left", "ctrl-pageup"), PreviousTab, None),
+        KeyBinding::new(undo, Undo, None),
+        KeyBinding::new(redo, Redo, None),
+        KeyBinding::new(cut, Cut, None),
+        KeyBinding::new(copy, Copy, None),
+        KeyBinding::new(paste, Paste, None),
+        KeyBinding::new(select_all, SelectAll, None),
+        KeyBinding::new(main("cmd-f", "ctrl-f"), Find, None),
+        KeyBinding::new(main("cmd-alt-f", "ctrl-h"), Replace, None),
+        KeyBinding::new(main("cmd-g", "f3"), FindNext, None),
+        KeyBinding::new(main("cmd-shift-g", "shift-f3"), FindPrevious, None),
+        KeyBinding::new("alt-z", ToggleWordWrap, None),
+        KeyBinding::new(main("cmd-alt-[", "ctrl-shift-["), Fold, None),
+        KeyBinding::new(main("cmd-alt-]", "ctrl-shift-]"), Unfold, None),
+        KeyBinding::new(main("cmd-k cmd-0", "ctrl-k ctrl-0"), FoldAll, None),
+        KeyBinding::new(main("cmd-k cmd-j", "ctrl-k ctrl-j"), UnfoldAll, None),
+        KeyBinding::new(main("cmd-\\", "ctrl-\\"), SplitEditor, None),
+        KeyBinding::new("ctrl-`", ToggleTerminal, None),
+        KeyBinding::new("ctrl-shift-`", NewTerminal, None),
+        KeyBinding::new(main("cmd-shift-e", "ctrl-shift-e"), ShowExplorer, None),
+        KeyBinding::new("ctrl-shift-g", ShowGit, None),
+        KeyBinding::new(main("cmd-,", "ctrl-,"), OpenSettings, None),
+        // Two keys, one after the other.
+        KeyBinding::new(
+            main("cmd-k cmd-right", "ctrl-k ctrl-right"),
+            FocusNextPane,
+            None,
+        ),
+        KeyBinding::new(
+            main("cmd-k cmd-left", "ctrl-k ctrl-left"),
+            FocusPreviousPane,
+            None,
+        ),
+    ];
+    if mac {
+        bindings.push(KeyBinding::new("cmd-q", Quit, None));
+    } else {
+        bindings.push(KeyBinding::new("ctrl-shift-z", Redo, None));
+    }
+
+    // While a name is being typed in the sidebar, the shortcuts that act on
+    // the text of the file do nothing instead.
+    let typing_a_name = Some("NameInput");
+    for keys in [undo, redo, cut, copy, paste, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, typing_a_name));
+    }
+
+    // The same while typing what to find, except for pasting, which goes
+    // into the find bar.
+    for keys in [undo, redo, cut, copy, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, Some("FindInput")));
+    }
+    // And while typing the message of a commit, where pasting goes into
+    // the message.
+    for keys in [undo, redo, cut, copy, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, Some("CommitMessage")));
+    }
+
+    // In a terminal the keys are the shell's. Where the main modifier is
+    // Ctrl, that is all of the shortcuts above: Ctrl+C there stops a
+    // program. Copy and paste are then on Ctrl+Shift, as terminals have it.
+    let terminal = Some("Terminal");
+    if !mac {
+        for keys in [
+            "ctrl-o", "ctrl-s", "ctrl-w", "ctrl-f", "ctrl-h", "ctrl-\\", undo, redo, cut, copy,
+            paste, select_all,
+        ] {
+            bindings.push(KeyBinding::new(keys, NoAction, terminal));
+        }
+        bindings.push(KeyBinding::new("ctrl-shift-c", Copy, terminal));
+        bindings.push(KeyBinding::new("ctrl-shift-v", Paste, terminal));
+    }
+
+    // The Settings window is closed as a file is, or with Escape. The
+    // shortcuts that change the text do nothing there: the file is in the
+    // window behind it.
+    let settings = Some("Settings");
+    for keys in [undo, redo, cut, copy, paste, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, settings));
+    }
+    bindings.push(KeyBinding::new(
+        main("cmd-w", "ctrl-w"),
+        CloseSettings,
+        settings,
+    ));
+    bindings.push(KeyBinding::new("escape", CloseSettings, settings));
+
+    // Keys that mean something only while the text has the focus.
+    let editor = Some("Editor");
+    bindings.extend([
+        KeyBinding::new("backspace", Backspace, editor),
+        KeyBinding::new("shift-backspace", Backspace, editor),
+        KeyBinding::new("delete", Delete, editor),
+        KeyBinding::new("enter", Newline, editor),
+        KeyBinding::new("shift-enter", Newline, editor),
+        KeyBinding::new("tab", Indent, editor),
+        KeyBinding::new("escape", CloseFind, editor),
+        KeyBinding::new("left", MoveLeft, editor),
+        KeyBinding::new("right", MoveRight, editor),
+        KeyBinding::new("up", MoveUp, editor),
+        KeyBinding::new("down", MoveDown, editor),
+        KeyBinding::new("pageup", PageUp, editor),
+        KeyBinding::new("pagedown", PageDown, editor),
+        KeyBinding::new("shift-left", SelectLeft, editor),
+        KeyBinding::new("shift-right", SelectRight, editor),
+        KeyBinding::new("shift-up", SelectUp, editor),
+        KeyBinding::new("shift-down", SelectDown, editor),
+        KeyBinding::new("shift-pageup", SelectPageUp, editor),
+        KeyBinding::new("shift-pagedown", SelectPageDown, editor),
+        KeyBinding::new("home", MoveToLineStart, editor),
+        KeyBinding::new("end", MoveToLineEnd, editor),
+        KeyBinding::new("shift-home", SelectToLineStart, editor),
+        KeyBinding::new("shift-end", SelectToLineEnd, editor),
+    ]);
+    if mac {
+        bindings.extend([
+            KeyBinding::new("alt-left", MoveWordLeft, editor),
+            KeyBinding::new("alt-right", MoveWordRight, editor),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, editor),
+            KeyBinding::new("alt-shift-right", SelectWordRight, editor),
+            KeyBinding::new("cmd-left", MoveToLineStart, editor),
+            KeyBinding::new("cmd-right", MoveToLineEnd, editor),
+            KeyBinding::new("cmd-shift-left", SelectToLineStart, editor),
+            KeyBinding::new("cmd-shift-right", SelectToLineEnd, editor),
+            KeyBinding::new("cmd-up", MoveToStart, editor),
+            KeyBinding::new("cmd-down", MoveToEnd, editor),
+            KeyBinding::new("cmd-shift-up", SelectToStart, editor),
+            KeyBinding::new("cmd-shift-down", SelectToEnd, editor),
+        ]);
+    } else {
+        bindings.extend([
+            KeyBinding::new("ctrl-left", MoveWordLeft, editor),
+            KeyBinding::new("ctrl-right", MoveWordRight, editor),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, editor),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, editor),
+            KeyBinding::new("ctrl-home", MoveToStart, editor),
+            KeyBinding::new("ctrl-end", MoveToEnd, editor),
+            KeyBinding::new("ctrl-shift-home", SelectToStart, editor),
+            KeyBinding::new("ctrl-shift-end", SelectToEnd, editor),
+        ]);
+    }
+    bindings
+}
+
+/// The application menus. macOS shows them in the system menu bar; elsewhere
+/// the workspace draws them at the top of the window. `state` is what is
+/// on, which those items show with a tick.
+pub fn menus(state: MenuState) -> Vec<Menu> {
+    let mut file = vec![
+        MenuItem::action("Open Folder…", OpenFolder),
+        MenuItem::action("Add Folder to Workspace…", AddFolder),
+        MenuItem::separator(),
+        MenuItem::action("Save", Save),
+        MenuItem::action("Close File", CloseFile),
+        MenuItem::separator(),
+        MenuItem::action("Open Workspace…", OpenWorkspace),
+        MenuItem::action("Save Workspace", SaveWorkspace),
+        MenuItem::action("Save Workspace As…", SaveWorkspaceAs),
+    ];
+    let edit = Menu::new("Edit").items([
+        MenuItem::os_action("Undo", Undo, OsAction::Undo),
+        MenuItem::os_action("Redo", Redo, OsAction::Redo),
+        MenuItem::separator(),
+        MenuItem::os_action("Cut", Cut, OsAction::Cut),
+        MenuItem::os_action("Copy", Copy, OsAction::Copy),
+        MenuItem::os_action("Paste", Paste, OsAction::Paste),
+        MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
+        MenuItem::separator(),
+        MenuItem::action("Find…", Find),
+        MenuItem::action("Replace…", Replace),
+        MenuItem::action("Find Next", FindNext),
+        MenuItem::action("Find Previous", FindPrevious),
+    ]);
+    let view = Menu::new("View").items([
+        MenuItem::action("Word Wrap", ToggleWordWrap).checked(state.word_wrap),
+        MenuItem::action("Wrap Tabs", ToggleWrapTabs).checked(state.wrap_tabs),
+        MenuItem::separator(),
+        MenuItem::action("Fold", Fold),
+        MenuItem::action("Unfold", Unfold),
+        MenuItem::action("Fold All", FoldAll),
+        MenuItem::action("Unfold All", UnfoldAll),
+        MenuItem::separator(),
+        MenuItem::action("Split Editor Right", SplitEditor),
+        MenuItem::separator(),
+        MenuItem::action("Explorer", ShowExplorer),
+        MenuItem::action("Source Control", ShowGit),
+        MenuItem::action("Terminal", ToggleTerminal),
+    ]);
+    let terminal = Menu::new("Terminal").items([MenuItem::action("New Terminal", NewTerminal)]);
+    let settings = MenuItem::action("Settings…", OpenSettings);
+    if cfg!(target_os = "macos") {
+        vec![
+            // On macOS the first menu is the application menu, which is
+            // where the settings are looked for.
+            Menu::new("Orion").items([
+                settings,
+                MenuItem::separator(),
+                MenuItem::action("Quit Orion", Quit),
+            ]),
+            Menu::new("File").items(file),
+            edit,
+            view,
+            terminal,
+        ]
+    } else {
+        // Without an application menu, they are at the end of File.
+        file.extend([
+            MenuItem::separator(),
+            settings,
+            MenuItem::separator(),
+            MenuItem::action("Exit", Quit),
+        ]);
+        vec![Menu::new("File").items(file), edit, view, terminal]
+    }
+}

@@ -1,0 +1,377 @@
+//! The row of tabs above the text, one for each open file.
+
+use gpui::{
+    Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, SharedString, Stateful,
+    Window, div, prelude::*, px,
+};
+
+use super::{Editor, FileId, PaneId, display::HEADER_HEIGHT};
+use crate::{
+    model::paths::display_name,
+    ui::{layout::TAB_BUTTON_WIDTH, theme::theme},
+};
+
+/// A tab that is being dragged: the file, and the pane it is dragged from.
+#[derive(Clone, Copy)]
+struct DraggedTab {
+    file: FileId,
+    pane: PaneId,
+}
+
+/// What follows the mouse while a tab is dragged: its name.
+struct TabPreview {
+    name: SharedString,
+}
+
+impl Render for TabPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme();
+        div()
+            .h(px(HEADER_HEIGHT - 4.))
+            .px_3()
+            .flex()
+            .items_center()
+            .bg(theme.selected)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .text_color(theme.text)
+            .text_size(px(13.))
+            .opacity(0.9)
+            .child(self.name.clone())
+    }
+}
+
+/// What is said of a button while the mouse rests on it.
+struct Hint(&'static str);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme();
+        div()
+            .px_2()
+            .py_1()
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .text_color(theme.text)
+            .text_size(px(12.))
+            .child(self.0)
+    }
+}
+
+impl Editor {
+    /// Moves the tab of the file `id` to the place `to` in the row of the
+    /// active pane, counted as the row will be afterwards. The file being
+    /// shown stays shown.
+    pub fn move_tab(&mut self, id: FileId, to: usize, cx: &mut Context<Self>) {
+        let pane = &mut self.panes[self.active_pane];
+        let Some(from) = pane.tab_of(id) else {
+            return;
+        };
+        let to = to.min(pane.tabs.len() - 1);
+        if from == to {
+            return;
+        }
+        let shown = pane.tab().map(|tab| tab.file);
+        let tab = pane.tabs.remove(from);
+        pane.tabs.insert(to, tab);
+        if let Some(index) = shown.and_then(|shown| pane.tab_of(shown)) {
+            pane.active = index;
+        }
+        cx.notify();
+    }
+
+    /// Puts the dragged tab at the place `to` among the tabs of the pane
+    /// `pane`: along the row if it is from that pane, and out of its own
+    /// pane into this one if not.
+    fn drop_tab(&mut self, dragged: DraggedTab, pane: PaneId, to: usize, cx: &mut Context<Self>) {
+        if dragged.pane == pane {
+            if let Some(index) = self.pane_index(pane) {
+                self.active_pane = index;
+                self.move_tab(dragged.file, to, cx);
+            }
+        } else {
+            self.move_tab_to_pane(dragged.file, dragged.pane, pane, to, cx);
+        }
+    }
+
+    /// Shows the file whose tab is `step` tabs to the right of the one
+    /// being shown (to the left if negative), going round at the ends.
+    pub fn show_neighbour(&mut self, step: isize, cx: &mut Context<Self>) {
+        let pane = &self.panes[self.active_pane];
+        let count = pane.tabs.len() as isize;
+        if count == 0 {
+            return;
+        }
+        let index = (pane.active as isize + step).rem_euclid(count) as usize;
+        let id = pane.tabs[index].file;
+        self.show(self.active_pane, index, cx);
+        self.reload_if_changed(id, cx);
+    }
+
+    /// Whether tabs that don't fit in the row carry on on a second row.
+    pub fn wraps_tabs(&self) -> bool {
+        self.wrap_tabs
+    }
+
+    /// Switches between one row of tabs that scrolls sideways and as many
+    /// rows as the tabs need.
+    pub fn toggle_wrap_tabs(&mut self, cx: &mut Context<Self>) {
+        self.wrap_tabs = !self.wrap_tabs;
+        cx.notify();
+    }
+
+    /// Where in the window the tab at `index` of the active pane is drawn.
+    /// For tests that click on tabs, which are as wide as their names.
+    pub fn tab_bounds(&self, index: usize) -> Option<Bounds<Pixels>> {
+        self.pane_tab_bounds(self.active_pane, index)
+    }
+
+    /// Where in the window the tab at `index` of the pane at `pane` is
+    /// drawn.
+    pub fn pane_tab_bounds(&self, pane: usize, index: usize) -> Option<Bounds<Pixels>> {
+        let scroll = &self.panes.get(pane)?.tabs_scroll;
+        let bounds = scroll.bounds_for_item(index)?;
+        Some(bounds + scroll.offset())
+    }
+
+    /// What is above the text of the pane at `pane_index`: its tabs, and
+    /// at the right end, where it stays however many tabs there are, the
+    /// button that splits the pane.
+    pub(super) fn render_tab_row(&self, pane_index: usize, cx: &mut Context<Self>) -> Div {
+        let id = self.panes[pane_index].id;
+        div()
+            .flex_none()
+            .flex()
+            .items_start()
+            .bg(theme().sidebar)
+            // A tab dropped on the empty part of the row, or on the button,
+            // goes to the end.
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                this.drop_tab(*dragged, id, usize::MAX, cx)
+            }))
+            .child(self.render_tabs(pane_index, cx))
+            .child(self.render_split_button(pane_index, cx))
+    }
+
+    /// The button that shows the file of the pane at `pane_index` again in
+    /// a new pane to its right.
+    fn render_split_button(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let pane = self.panes[pane_index].id;
+        // Drawn, not a character of some font: a frame with a line down
+        // the middle.
+        let icon = div()
+            .w(px(15.))
+            .h(px(12.))
+            .flex()
+            .justify_center()
+            .border_1()
+            .border_color(theme.text_muted)
+            .rounded(px(2.))
+            .child(div().w(px(1.)).h_full().bg(theme.text_muted));
+        div()
+            .id(("split", pane.0))
+            .w(px(TAB_BUTTON_WIDTH))
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(24.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .group_hover(SharedString::from(format!("split-{}", pane.0)), |style| {
+                        style.bg(theme.hover)
+                    })
+                    .child(icon),
+            )
+            .group(SharedString::from(format!("split-{}", pane.0)))
+            .tooltip(|_, cx| {
+                let hint = if cfg!(target_os = "macos") {
+                    "Split Editor Right (⌘\\)"
+                } else {
+                    "Split Editor Right (Ctrl+\\)"
+                };
+                cx.new(|_| Hint(hint)).into()
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // The pane the button is in, whichever had the keyboard.
+                this.focus_pane(pane, window, cx);
+                this.split(window, cx);
+            }))
+    }
+
+    /// The row of tabs of the pane at `pane_index`. A handful of small
+    /// elements each, so all of them are built; the row scrolls sideways
+    /// when they don't fit, or carries on on the next row if that is asked
+    /// for.
+    fn render_tabs(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pane = &self.panes[pane_index];
+        div()
+            .id("tabs")
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .map(|row| {
+                if self.wrap_tabs {
+                    row.min_h(px(HEADER_HEIGHT)).flex_wrap()
+                } else {
+                    row.h(px(HEADER_HEIGHT)).overflow_x_scroll()
+                }
+            })
+            .track_scroll(&pane.tabs_scroll)
+            .children((0..pane.tabs.len()).map(|index| self.render_tab(pane_index, index, cx)))
+    }
+
+    fn render_tab(&self, pane_index: usize, index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let pane = &self.panes[pane_index];
+        let pane_id = pane.id;
+        let id = pane.tabs[index].file;
+        let file = self.file_by_id(id);
+        // A tab that shows what changed in a file is called after that;
+        // it has nothing to save, so nothing is ever marked on it.
+        let label = match file {
+            Some(file) => display_name(&file.path),
+            None => match self.diff_title(id) {
+                Some(title) => title,
+                None => return div().id(("tab", id.0)),
+            },
+        };
+        let shown = index == pane.active;
+        let in_active_pane = pane_index == self.active_pane;
+        let dirty = file.is_some_and(|file| file.is_dirty());
+        let problem = file.is_some_and(|file| file.problem.is_some());
+        // Named after the pane and the file, not the tab's place, which
+        // changes when a tab is dragged or closed.
+        let group = SharedString::from(format!("tab-{}-{}", pane_id.0, id.0));
+        let label = SharedString::from(label);
+        let preview = label.clone();
+        // Files of the same name are told apart by their folders.
+        let folder = file.and_then(|file| {
+            let name = file.path.file_name();
+            self.files
+                .iter()
+                .any(|other| other.id != id && other.path.file_name() == name)
+                .then(|| file.path.parent().map(display_name))
+                .flatten()
+        });
+
+        // Where the × is. A dot there marks changes that are not saved yet;
+        // on a file with nothing to save, the × shows only on the tab being
+        // shown or under the mouse.
+        let close = div()
+            .id(("close-tab", id.0))
+            .w(px(18.))
+            .h(px(18.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_sm()
+            .hover(|style| style.bg(theme.border))
+            .when(!dirty && !shown, |close| {
+                close
+                    .opacity(0.)
+                    .group_hover(group.clone(), |style| style.opacity(1.))
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // Not also a click on the tab, which would show it.
+                cx.stop_propagation();
+                this.close_tab(pane_id, id, window, cx);
+            }))
+            .child(if dirty { "●" } else { "×" });
+
+        let dragged = DraggedTab {
+            file: id,
+            pane: pane_id,
+        };
+        div()
+            .id(("tab", id.0))
+            .group(group.clone())
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .pl_3()
+            .pr_1()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .whitespace_nowrap()
+            .border_r_1()
+            .border_color(theme.border)
+            .relative()
+            // A line along the top marks the tab being shown: bright in the
+            // pane that commands go to, dim in the others.
+            .when(shown, |tab| {
+                tab.bg(theme.background).child(
+                    div()
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .w_full()
+                        .h(px(1.))
+                        .bg(if in_active_pane {
+                            theme.accent
+                        } else {
+                            theme.text_muted
+                        }),
+                )
+            })
+            .when(!shown, |tab| {
+                tab.text_color(theme.text_muted)
+                    .hover(|style| style.bg(theme.hover))
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                this.activate(pane_id, id, window, cx)
+            }))
+            // Tabs are put in another order, or in another pane, by
+            // dragging one onto another.
+            .on_drag(dragged, move |_, _, _, cx| {
+                let name = preview.clone();
+                cx.new(|_| TabPreview { name })
+            })
+            .drag_over::<DraggedTab>(move |style, dragged, _, _| {
+                if dragged.file == id && dragged.pane == pane_id {
+                    style
+                } else {
+                    style.bg(theme.selected)
+                }
+            })
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                // Not also a drop on the row, which would put it last.
+                cx.stop_propagation();
+                // Where the tab dropped on is now.
+                let to = this
+                    .pane_index(pane_id)
+                    .and_then(|pane| this.panes[pane].tab_of(id));
+                if let Some(to) = to {
+                    this.drop_tab(*dragged, pane_id, to, cx);
+                }
+            }))
+            // The middle button closes a tab.
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(move |this, _: &MouseDownEvent, window, cx| {
+                    this.close_tab(pane_id, id, window, cx)
+                }),
+            )
+            // An exclamation mark for changes that could not be saved.
+            .children(problem.then(|| div().text_color(theme.warning).child("!")))
+            .child(label)
+            .children(folder.map(|folder| {
+                div()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(folder))
+            }))
+            .child(close)
+    }
+}

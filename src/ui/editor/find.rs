@@ -1,48 +1,74 @@
-//! Finding text in the file being shown: a small bar over the top right
-//! corner of the text, with the words to find and how many there are.
+//! Finding text in the file being shown, and replacing it: a small bar
+//! over the top right corner of the text, with the words to find, how many
+//! there are, and when asked for a second row with what to put instead.
+
+use std::ops::Range;
 
 use gpui::{
-    ClickEvent, Context, Div, FocusHandle, KeyDownEvent, MouseButton, SharedString, Stateful,
+    ClickEvent, Context, Div, FocusHandle, Hsla, KeyDownEvent, MouseButton, SharedString, Stateful,
     Window, div, prelude::*, px,
 };
 
-use super::{Content, Editor, FileId, display::LINE_HEIGHT};
-
-/// Height of the find bar.
-const BAR_HEIGHT: f32 = 34.;
+use super::{Content, Editor, FileId, Pane, display::LINE_HEIGHT, rows::row_top, shown_in};
 use crate::{
     model::{
-        buffer::Position,
-        find::{self, MAX_MATCHES, Match},
+        buffer::{Position, Selection},
+        find::{self, MAX_MATCHES, Match, Options},
         text_field::TextField,
     },
     ui::theme::theme,
 };
 
+/// Height of each row of the find bar.
+const ROW_HEIGHT: f32 = 34.;
+
 /// What is being searched for, and where it was found.
 pub(super) struct Find {
     /// The bar is showing.
     pub open: bool,
+    /// Its second row, for replacing, is showing too.
+    pub replacing: bool,
     pub field: TextField,
-    pub case_sensitive: bool,
-    /// Keyboard focus of the field in the bar.
+    /// What to put in place of what is found.
+    pub replacement: TextField,
+    pub options: Options,
+    /// Keyboard focus of the field with what to find.
     pub focus: FocusHandle,
+    /// Keyboard focus of the field with what to put instead.
+    pub replace_focus: FocusHandle,
     /// Where the words are in the file being shown, in order.
     pub matches: Vec<Match>,
     /// What `matches` was worked out from: the file, its text at the time,
     /// and what was searched for.
-    searched: Option<(FileId, u64, String, bool)>,
+    searched: Option<(FileId, u64, String, Options)>,
 }
 
 impl Find {
-    pub fn new(focus: FocusHandle) -> Self {
+    pub fn new(focus: FocusHandle, replace_focus: FocusHandle) -> Self {
         Self {
             open: false,
+            replacing: false,
             field: TextField::default(),
-            case_sensitive: false,
+            replacement: TextField::default(),
+            options: Options::default(),
             focus,
+            replace_focus,
             matches: Vec::new(),
             searched: None,
+        }
+    }
+
+    /// The file that `matches` are places in, if anything was searched.
+    pub fn searched_file(&self) -> Option<FileId> {
+        self.searched.as_ref().map(|(file, ..)| *file)
+    }
+
+    /// How much of the top of the text the bar covers.
+    fn height(&self) -> f32 {
+        if self.replacing {
+            ROW_HEIGHT * 2.
+        } else {
+            ROW_HEIGHT
         }
     }
 }
@@ -65,21 +91,42 @@ impl Editor {
         self.find.matches.len()
     }
 
-    /// Shows the find bar and puts the keyboard in it. Selected text, if it
-    /// is within one line, becomes what to search for.
+    /// Whether the row for replacing is showing.
+    pub fn is_replacing(&self) -> bool {
+        self.find.open && self.find.replacing
+    }
+
+    /// Whether the keyboard is in one of the fields of the find bar.
+    pub(super) fn finding_has_keyboard(&self, window: &Window) -> bool {
+        self.find.focus.is_focused(window) || self.find.replace_focus.is_focused(window)
+    }
+
+    /// Shows the find bar, without the row for replacing, and puts the
+    /// keyboard in it. Selected text, if it is within one line, becomes
+    /// what to search for.
     pub fn open_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.file() else {
+        self.show_find(false, window, cx);
+    }
+
+    /// Shows the find bar with its row for replacing.
+    pub fn open_replace(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.show_find(true, window, cx);
+    }
+
+    fn show_find(&mut self, replacing: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((tab, file)) = self.shown() else {
             return;
         };
         if file.buffer().is_none() {
             return;
         }
-        if file.selection.start().line == file.selection.end().line
-            && let Some(selected) = file.selected_text()
+        if tab.selection.start().line == tab.selection.end().line
+            && let Some(selected) = self.selected_text()
         {
             self.find.field = TextField::new(&selected);
         }
         self.find.open = true;
+        self.find.replacing = replacing;
         window.focus(&self.find.focus, cx);
         cx.notify();
     }
@@ -91,7 +138,7 @@ impl Editor {
         }
         self.find.open = false;
         self.forget_matches();
-        window.focus(&self.focus, cx);
+        window.focus(&self.panes[self.active_pane].focus, cx);
         cx.notify();
     }
 
@@ -102,10 +149,71 @@ impl Editor {
         self.find_from_selection(window, cx);
     }
 
+    /// Sets what to put in place of what is found, as typing it in the bar
+    /// does.
+    pub fn set_replacement(&mut self, text: &str, cx: &mut Context<Self>) {
+        self.find.replacement = TextField::new(text);
+        cx.notify();
+    }
+
+    /// Puts the replacement in place of the selected text if that is one
+    /// of the places found, and selects the next place either way: so the
+    /// first press shows what the second will replace.
+    pub fn replace_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.refresh_matches();
+        if let Some(index) = self.selected_match() {
+            let found = self.find.matches[index - 1].clone();
+            let with = self.find.replacement.text().to_string();
+            // Each replacement is its own undo step.
+            self.close_undo_group();
+            self.edit(window, cx, |buffer, _| {
+                buffer.replace(found.start(), found.end(), &with)
+            });
+            self.close_undo_group();
+        }
+        self.find_next(window, cx);
+    }
+
+    /// Puts the replacement in every place the words are, however many, as
+    /// one undo step. Returns how many there were.
+    pub fn replace_all(&mut self, window: &mut Window, cx: &mut Context<Self>) -> usize {
+        let query = self.find.field.text();
+        let with = self.find.replacement.text();
+        let options = self.find.options;
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
+            return 0;
+        };
+        let id = file.id;
+        let Content::Text(buffer) = &mut file.content else {
+            return 0;
+        };
+        if buffer.read_only().is_some() {
+            return 0;
+        }
+        // All of them, not only as many as the bar counts.
+        let places: Vec<(usize, Range<usize>)> =
+            find::find_up_to(buffer, query, options, usize::MAX)
+                .into_iter()
+                .map(|found| (found.line, found.range))
+                .collect();
+        if places.is_empty() {
+            return 0;
+        }
+        buffer.close_undo_group();
+        let caret = buffer.replace_each(&places, with);
+        tab.selection = Selection::caret(caret);
+        self.forget_gesture();
+        self.clamp_selections(id);
+        self.reveal_caret(window, cx);
+        self.schedule_auto_save(window, cx);
+        cx.notify();
+        places.len()
+    }
+
     /// Selects the next place the words are, after the selection, going
     /// round from the end of the file to the start.
     pub fn find_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(from) = self.file().map(|file| file.selection.end()) else {
+        let Some(from) = self.selection().map(|selection| selection.end()) else {
             return;
         };
         self.refresh_matches();
@@ -116,7 +224,7 @@ impl Editor {
     /// Selects the place the words are before the selection, going round
     /// from the start of the file to the end.
     pub fn find_previous(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(from) = self.file().map(|file| file.selection.start()) else {
+        let Some(from) = self.selection().map(|selection| selection.start()) else {
             return;
         };
         self.refresh_matches();
@@ -128,7 +236,7 @@ impl Editor {
     /// selection on, so that the selection stays put while more of what it
     /// starts with is typed.
     fn find_from_selection(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(from) = self.file().map(|file| file.selection.start()) else {
+        let Some(from) = self.selection().map(|selection| selection.start()) else {
             return;
         };
         self.refresh_matches();
@@ -141,29 +249,32 @@ impl Editor {
         let Some(found) = index.map(|index| self.find.matches[index].clone()) else {
             return;
         };
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
         let Content::Text(buffer) = &mut file.content else {
             return;
         };
         buffer.close_undo_group();
-        file.selection = found.selection();
+        tab.selection = found.selection();
         self.selecting = false;
         self.composing = None;
-        self.goal_column = None;
+        self.goal = None;
         // A place that is out of view, or under the bar, is brought to the
         // middle, where the lines around it can be seen too.
-        let scroll = file.scroll.0.borrow().base_handle.clone();
+        tab.rows.refresh(buffer, cx);
+        let scroll = tab.scroll.0.borrow().base_handle.clone();
         let height = scroll.bounds().size.height;
         let mut offset = scroll.offset();
-        let top = px(LINE_HEIGHT) * found.line as f32;
-        let hidden = top < -offset.y + px(BAR_HEIGHT) || top + px(LINE_HEIGHT) > -offset.y + height;
+        let (row, _) = tab.rows.place_of(buffer, found.start(), window, cx);
+        let top = row_top(row);
+        let bar = px(self.find.height());
+        let hidden = top < -offset.y + bar || top + px(LINE_HEIGHT) > -offset.y + height;
         if hidden && height > px(0.) {
             offset.y = (height / 2. - top).min(px(0.));
             scroll.set_offset(offset);
         }
-        self.reveal_caret(window);
+        self.reveal_caret(window, cx);
     }
 
     /// Drops what was found; it is searched for again when next needed.
@@ -178,8 +289,10 @@ impl Editor {
         let find = &mut self.find;
         let query = find.field.text();
         let shown = self
-            .files
-            .get(self.active)
+            .panes
+            .get(self.active_pane)
+            .and_then(Pane::tab)
+            .and_then(|tab| self.files.iter().find(|file| file.id == tab.file))
             .and_then(|file| Some((file.id, file.buffer()?)));
         let Some((id, buffer)) = shown else {
             find.matches.clear();
@@ -189,28 +302,23 @@ impl Editor {
         let up_to_date = find
             .searched
             .as_ref()
-            .is_some_and(|(file, revision, text, case)| {
+            .is_some_and(|(file, revision, text, options)| {
                 *file == id
                     && *revision == buffer.revision()
                     && text == query
-                    && *case == find.case_sensitive
+                    && *options == find.options
             });
         if up_to_date {
             return;
         }
-        find.matches = find::find_all(buffer, query, find.case_sensitive);
-        find.searched = Some((
-            id,
-            buffer.revision(),
-            query.to_string(),
-            find.case_sensitive,
-        ));
+        find.matches = find::find_all(buffer, query, find.options);
+        find.searched = Some((id, buffer.revision(), query.to_string(), find.options));
     }
 
     /// Which of the matches is the selected text, counting from 1, if one
     /// is.
     fn selected_match(&self) -> Option<usize> {
-        let selection = self.file()?.selection;
+        let selection = self.selection()?;
         let start: Position = selection.start();
         let index = self
             .find
@@ -241,14 +349,32 @@ impl Editor {
         }
     }
 
-    fn find_key_down(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+    /// A key pressed in one of the fields of the bar: the one with what to
+    /// put instead if `replace`, else the one with what to find.
+    fn field_key_down(
+        &mut self,
+        replace: bool,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         // Ctrl+Alt is how some keyboards type characters; plain Ctrl or the
         // platform key means a shortcut.
         let is_shortcut = modifiers.platform || (modifiers.control && !modifiers.alt);
-        let field = &mut self.find.field;
+        let field = if replace {
+            &mut self.find.replacement
+        } else {
+            &mut self.find.field
+        };
+        // Whether what the field holds was changed.
+        let mut changed = false;
         match keystroke.key.as_str() {
+            "enter" if replace && is_shortcut => {
+                self.replace_all(window, cx);
+            }
+            "enter" if replace => self.replace_next(window, cx),
             "enter" if modifiers.shift => self.find_previous(window, cx),
             "enter" => self.find_next(window, cx),
             "escape" => self.close_find(window, cx),
@@ -256,36 +382,125 @@ impl Editor {
             "right" => field.move_right(),
             "home" => field.move_to_start(),
             "end" => field.move_to_end(),
+            // Tab goes from one field to the other.
+            "tab" if self.find.replacing => {
+                let other = if replace {
+                    &self.find.focus
+                } else {
+                    &self.find.replace_focus
+                };
+                window.focus(other, cx);
+            }
             "tab" => return,
             "backspace" => {
                 field.backspace();
-                self.find_from_selection(window, cx);
+                changed = true;
             }
             "delete" => {
                 field.delete();
-                self.find_from_selection(window, cx);
+                changed = true;
             }
             _ => match &keystroke.key_char {
                 Some(typed) if !is_shortcut => {
                     field.insert(typed);
-                    self.find_from_selection(window, cx);
+                    changed = true;
                 }
                 _ => return,
             },
+        }
+        if changed && !replace {
+            self.find_from_selection(window, cx);
         }
         cx.stop_propagation();
         cx.notify();
     }
 
-    /// Types what is on the clipboard, up to its first line break, into the
-    /// find bar.
+    /// Types what is on the clipboard, up to its first line break, into
+    /// the field of the find bar that has the keyboard.
     pub(super) fn paste_into_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
         };
         let line = text.lines().next().unwrap_or_default();
-        self.find.field.insert(line);
-        self.find_from_selection(window, cx);
+        if self.find.replace_focus.is_focused(window) {
+            self.find.replacement.insert(line);
+            cx.notify();
+        } else {
+            self.find.field.insert(line);
+            self.find_from_selection(window, cx);
+        }
+    }
+
+    /// One of the two fields of the bar.
+    fn render_field(
+        &self,
+        replace: bool,
+        border: Hsla,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = theme();
+        let (id, field, focus, hint) = if replace {
+            (
+                "replace-input",
+                &self.find.replacement,
+                &self.find.replace_focus,
+                "Replace",
+            )
+        } else {
+            ("find-input", &self.find.field, &self.find.focus, "Find")
+        };
+        let focused = focus.is_focused(window);
+        let (before, after) = field.around_caret();
+        let empty = field.text().is_empty();
+        let focus_on_click = focus.clone();
+        div()
+            .id(id)
+            .track_focus(focus)
+            .key_context("FindInput")
+            .on_key_down(cx.listener(move |this, event, window, cx| {
+                this.field_key_down(replace, event, window, cx)
+            }))
+            // A click puts the keyboard in this field, not in the text
+            // under the bar.
+            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
+                window.focus(&focus_on_click, cx);
+                cx.stop_propagation();
+            })
+            .w(px(180.))
+            .h(px(24.))
+            .px_1()
+            .flex()
+            .items_center()
+            .overflow_hidden()
+            .bg(theme.background)
+            .border_1()
+            .border_color(if focused { theme.accent } else { border })
+            .rounded_sm()
+            .cursor_text()
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(before.to_string())),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .w(px(1.))
+                    .h(px(14.))
+                    .when(focused, |caret| caret.bg(theme.text)),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .whitespace_nowrap()
+                    .child(SharedString::from(after.to_string())),
+            )
+            // Says what the field is for while there is nothing in it.
+            .when(empty, |field| {
+                field.child(div().flex_none().text_color(theme.text_muted).child(hint))
+            })
     }
 
     /// The find bar, to lay over the top right corner of the text.
@@ -297,88 +512,38 @@ impl Editor {
         let theme = theme();
         let summary = self.find_summary();
         let nothing_found = self.find.matches.is_empty() && !self.find.field.text().is_empty();
-        let focused = self.find.focus.is_focused(window);
-        let (before, after) = self.find.field.around_caret();
-        let button = |id: &'static str, label: &'static str| {
+        // A button that is `on` is lit, and stays lit under the mouse, so
+        // that it shows what a click did.
+        let toggle = |id: &'static str, label: &'static str, on: bool| {
+            let hovered = if on { theme.accent } else { theme.hover };
             div()
                 .id(id)
-                .w(px(22.))
+                .min_w(px(22.))
                 .h(px(22.))
+                // One letter or sign fits as it is; a word gets some room.
+                .when(label.chars().count() > 2, |button| button.px_1p5())
                 .flex_none()
                 .flex()
                 .items_center()
                 .justify_center()
                 .rounded_sm()
                 .cursor_pointer()
-                .hover(|style| style.bg(theme.hover))
+                .when(on, |button| {
+                    button.bg(theme.accent).text_color(gpui::white())
+                })
+                .hover(|style| style.bg(hovered))
                 .child(label)
         };
-        div()
-            .id("find-bar")
-            .absolute()
-            .top_0()
-            .right(px(20.))
-            .h(px(BAR_HEIGHT))
-            .px_2()
-            .flex()
-            .items_center()
-            .gap_1()
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_b_sm()
-            .cursor_default()
-            .occlude()
-            // A click on the bar is not a click on the text under it.
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.find.focus, cx);
-                    cx.stop_propagation();
-                }),
-            )
-            .child(
-                div()
-                    .id("find-input")
-                    .track_focus(&self.find.focus)
-                    .key_context("FindInput")
-                    .on_key_down(cx.listener(Self::find_key_down))
-                    .w(px(180.))
-                    .h(px(24.))
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .bg(theme.background)
-                    .border_1()
-                    .border_color(if nothing_found {
-                        theme.warning
-                    } else if focused {
-                        theme.accent
-                    } else {
-                        theme.border
-                    })
-                    .rounded_sm()
-                    .child(
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .child(SharedString::from(before.to_string())),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .w(px(1.))
-                            .h(px(14.))
-                            .when(focused, |caret| caret.bg(theme.text)),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .whitespace_nowrap()
-                            .child(SharedString::from(after.to_string())),
-                    ),
-            )
+        let button = |id: &'static str, label: &'static str| toggle(id, label, false);
+        let row = || div().h(px(ROW_HEIGHT)).flex().items_center().gap_1();
+        let find_border = if nothing_found {
+            theme.warning
+        } else {
+            theme.border
+        };
+
+        let find_row = row()
+            .child(self.render_field(false, find_border, window, cx))
             .child(
                 div()
                     .w(px(76.))
@@ -390,13 +555,14 @@ impl Editor {
                     .child(summary),
             )
             .child(
-                button("find-case", "Aa")
-                    .when(self.find.case_sensitive, |button| {
-                        button.bg(theme.accent).text_color(gpui::white())
-                    })
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        this.toggle_find_case(window, cx)
-                    })),
+                toggle("find-case", "Aa", self.find.options.case_sensitive).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| this.toggle_find_case(window, cx),
+                )),
+            )
+            .child(
+                toggle("find-word", "W", self.find.options.whole_word).on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| this.toggle_find_whole_word(window, cx),
+                )),
             )
             .child(button("find-previous", "↑").on_click(
                 cx.listener(|this, _: &ClickEvent, window, cx| this.find_previous(window, cx)),
@@ -406,12 +572,59 @@ impl Editor {
             ))
             .child(button("find-close", "×").on_click(
                 cx.listener(|this, _: &ClickEvent, window, cx| this.close_find(window, cx)),
-            ))
+            ));
+        let replace_row = self.find.replacing.then(|| {
+            row()
+                .child(self.render_field(true, theme.border, window, cx))
+                .child(button("replace-one", "Replace").on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.replace_next(window, cx)),
+                ))
+                .child(button("replace-all", "All").on_click(cx.listener(
+                    |this, _: &ClickEvent, window, cx| {
+                        this.replace_all(window, cx);
+                    },
+                )))
+        });
+
+        div()
+            .id("find-bar")
+            .absolute()
+            .top_0()
+            .right(px(20.))
+            .px_2()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_b_sm()
+            .cursor_default()
+            .occlude()
+            // A click on the bar is not a click on the text under it, and
+            // leaves the keyboard in the bar.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if !this.finding_has_keyboard(window) {
+                        window.focus(&this.find.focus, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .child(find_row)
+            .children(replace_row)
     }
 
     /// Switches between telling capitals from small letters and not.
     pub fn toggle_find_case(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.find.case_sensitive = !self.find.case_sensitive;
+        self.find.options.case_sensitive = !self.find.options.case_sensitive;
+        self.find_from_selection(window, cx);
+    }
+
+    /// Switches between finding the words anywhere and only where they are
+    /// not part of a longer word.
+    pub fn toggle_find_whole_word(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.find.options.whole_word = !self.find.options.whole_word;
         self.find_from_selection(window, cx);
     }
 }

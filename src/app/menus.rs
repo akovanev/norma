@@ -33,8 +33,22 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(paste, Paste, None),
         KeyBinding::new(select_all, SelectAll, None),
         KeyBinding::new(main("cmd-f", "ctrl-f"), Find, None),
+        KeyBinding::new(main("cmd-alt-f", "ctrl-h"), Replace, None),
         KeyBinding::new(main("cmd-g", "f3"), FindNext, None),
         KeyBinding::new(main("cmd-shift-g", "shift-f3"), FindPrevious, None),
+        KeyBinding::new("alt-z", ToggleWordWrap, None),
+        KeyBinding::new(main("cmd-\\", "ctrl-\\"), SplitEditor, None),
+        // Two keys, one after the other.
+        KeyBinding::new(
+            main("cmd-k cmd-right", "ctrl-k ctrl-right"),
+            FocusNextPane,
+            None,
+        ),
+        KeyBinding::new(
+            main("cmd-k cmd-left", "ctrl-k ctrl-left"),
+            FocusPreviousPane,
+            None,
+        ),
     ];
     if mac {
         bindings.push(KeyBinding::new("cmd-q", Quit, None));
@@ -113,8 +127,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 }
 
 /// The application menus. macOS shows them in the system menu bar; elsewhere
-/// the workspace draws them at the top of the window.
-pub fn menus() -> Vec<Menu> {
+/// the workspace draws them at the top of the window. `word_wrap` and
+/// `wrap_tabs` are whether those are on, which their items show with a tick.
+pub fn menus(word_wrap: bool, wrap_tabs: bool) -> Vec<Menu> {
     let mut file = vec![
         MenuItem::action("Open Folder…", OpenFolder),
         MenuItem::action("Add Folder to Workspace…", AddFolder),
@@ -136,8 +151,17 @@ pub fn menus() -> Vec<Menu> {
         MenuItem::os_action("Select All", SelectAll, OsAction::SelectAll),
         MenuItem::separator(),
         MenuItem::action("Find…", Find),
+        MenuItem::action("Replace…", Replace),
         MenuItem::action("Find Next", FindNext),
         MenuItem::action("Find Previous", FindPrevious),
+    ]);
+    let view = Menu::new("View").items([
+        MenuItem::action("Word Wrap", ToggleWordWrap).checked(word_wrap),
+        MenuItem::action("Wrap Tabs", ToggleWrapTabs).checked(wrap_tabs),
+        MenuItem::separator(),
+        MenuItem::action("Split Editor Right", SplitEditor),
+        MenuItem::action("Focus Next Pane", FocusNextPane),
+        MenuItem::action("Focus Previous Pane", FocusPreviousPane),
     ]);
     if cfg!(target_os = "macos") {
         vec![
@@ -145,9 +169,10 @@ pub fn menus() -> Vec<Menu> {
             Menu::new("Orion").items([MenuItem::action("Quit Orion", Quit)]),
             Menu::new("File").items(file),
             edit,
+            view,
         ]
     } else {
         file.extend([MenuItem::separator(), MenuItem::action("Exit", Quit)]);
-        vec![Menu::new("File").items(file), edit]
+        vec![Menu::new("File").items(file), edit, view]
     }
 }

@@ -173,6 +173,44 @@ impl FileTree {
             .collect()
     }
 
+    /// What to read to bring the whole tree up to date: every folder that
+    /// is shown open.
+    pub fn refresh_all(&self) -> Vec<ToRead> {
+        self.rows
+            .iter()
+            .filter(|row| row.is_dir && row.expanded)
+            .map(|row| ToRead {
+                root: row.root,
+                dir: row.path.clone(),
+            })
+            .collect()
+    }
+
+    /// Whether the folder that `read` is for is shown open with exactly
+    /// `entries` in it, so that there is nothing to change.
+    pub fn shows(&self, read: &ToRead, entries: &[DirEntry]) -> bool {
+        let Some(index) = self
+            .rows
+            .iter()
+            .position(|row| row.root == read.root && row.path == read.dir)
+        else {
+            return false;
+        };
+        let folder = &self.rows[index];
+        if !folder.expanded {
+            return false;
+        }
+        // Its own entries, not what is in the folders among them.
+        let depth = folder.depth + 1;
+        let shown = self.rows[index + 1..]
+            .iter()
+            .take_while(|row| row.depth >= depth)
+            .filter(|row| row.depth == depth);
+        shown
+            .map(|row| (&row.name, row.is_dir))
+            .eq(entries.iter().map(|entry| (&entry.name, entry.is_dir)))
+    }
+
     /// Expands the folder `dir` under `root` if it is shown collapsed.
     /// Returns what to read to fill it.
     pub fn expand(&mut self, root: RootId, dir: &Path) -> Option<ToRead> {
@@ -569,6 +607,35 @@ mod tests {
             [read(0, "/p/src"), read(1, "/p/src")]
         );
         assert_eq!(tree.refresh(Path::new("/elsewhere")), []);
+    }
+
+    #[test]
+    fn a_listing_that_changes_nothing_is_told_apart() {
+        let mut tree = sample();
+        let root = read(0, "/p");
+        let listed = [dir("src"), dir("tests"), file("Cargo.toml")];
+        assert!(tree.shows(&root, &listed));
+        assert!(!tree.shows(&root, &listed[..2]));
+        assert!(!tree.shows(&root, &[dir("src"), dir("tests"), file("new.txt")]));
+        assert!(!tree.shows(&root, &[dir("src"), dir("tests"), dir("Cargo.toml")]));
+        assert!(!tree.shows(&read(0, "/elsewhere"), &[]));
+
+        // What is in an open folder further down does not count as the
+        // root's own, and a closed folder shows nothing.
+        let src = read(0, "/p/src");
+        assert!(!tree.shows(&src, &[file("main.rs")]));
+        let to_read = tree.expand(RootId(0), Path::new("/p/src")).unwrap();
+        tree.set_children(&to_read, Ok(vec![file("main.rs")]));
+        assert!(tree.shows(&src, &[file("main.rs")]));
+        assert!(tree.shows(&root, &listed));
+
+        // Every open folder is read again when anything may have changed.
+        let all: Vec<PathBuf> = tree
+            .refresh_all()
+            .into_iter()
+            .map(|read| read.dir)
+            .collect();
+        assert_eq!(all, [PathBuf::from("/p"), PathBuf::from("/p/src")]);
     }
 
     #[test]

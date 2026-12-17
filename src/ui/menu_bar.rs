@@ -61,8 +61,19 @@ impl Workspace {
             .occlude()
             .children(menu.items.iter().enumerate().map(|(index, item)| {
                 match item {
-                    OwnedMenuItem::Action { name, action, .. } => {
+                    OwnedMenuItem::Action {
+                        name,
+                        action,
+                        checked,
+                        ..
+                    } => {
                         let action = action.boxed_clone();
+                        // An item that is on or off shows a tick when on.
+                        let name = if *checked {
+                            format!("✓ {name}")
+                        } else {
+                            name.to_string()
+                        };
                         div()
                             .id(("menu-item", index))
                             .px_3()
@@ -73,7 +84,7 @@ impl Workspace {
                                 cx.notify();
                                 window.dispatch_action(action.boxed_clone(), cx);
                             }))
-                            .child(SharedString::from(name.clone()))
+                            .child(SharedString::from(name))
                             .into_any_element()
                     }
                     // Submenus are not needed yet; draw anything else as a divider.

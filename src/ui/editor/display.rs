@@ -5,9 +5,11 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, App, Bounds, HighlightStyle, Pixels, Point, ShapedLine, SharedString, TextRun,
-    UniformListDecoration, Window, div, font, prelude::*, px,
+    AnyElement, App, Bounds, Entity, HighlightStyle, Pixels, Point, ShapedLine, SharedString,
+    TextRun, UniformListDecoration, Window, div, font, prelude::*, px,
 };
+
+use super::{Editor, PaneId};
 
 use crate::{
     model::{
@@ -56,16 +58,13 @@ pub(super) fn shape(text: SharedString, window: &mut Window) -> ShapedLine {
         .shape_line(text, px(FONT_SIZE), &[run], None)
 }
 
-/// Where the character at byte `offset` of `line` is drawn, from the left
-/// edge of the text.
-pub(super) fn x_of(line: &str, offset: usize, window: &mut Window) -> Pixels {
-    shape(display_text(line), window).x_for_index(display_offset(line, offset))
-}
-
 /// The line numbers. Drawn over the left edge of the list instead of inside
 /// its rows, so they stay in place when the text is scrolled sideways.
 pub(super) struct Gutter {
     pub width: Pixels,
+    pub editor: Entity<Editor>,
+    /// The pane whose file the numbers are for.
+    pub pane: PaneId,
 }
 
 impl UniformListDecoration for Gutter {
@@ -77,9 +76,14 @@ impl UniformListDecoration for Gutter {
         item_height: Pixels,
         _item_count: usize,
         _window: &mut Window,
-        _cx: &mut App,
+        cx: &mut App,
     ) -> AnyElement {
         let theme = theme();
+        // A row that carries a line on has no number.
+        let numbers = self
+            .editor
+            .read(cx)
+            .row_numbers(self.pane, visible_range.clone());
         // `bounds` moves with the scrolled content; undo that to stay put.
         div()
             .absolute()
@@ -92,18 +96,23 @@ impl UniformListDecoration for Gutter {
             .font_family(CODE_FONT)
             .text_size(px(FONT_SIZE))
             .text_color(theme.text_muted)
-            .children(visible_range.map(|index| {
-                div()
-                    .absolute()
-                    .top(item_height * index as f32 + scroll_offset.y)
-                    .h(item_height)
-                    .w_full()
-                    .pr_4()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .child((index + 1).to_string())
-            }))
+            .children(
+                visible_range
+                    .zip(numbers)
+                    .filter_map(|(row, number)| Some((row, number?)))
+                    .map(|(row, number)| {
+                        div()
+                            .absolute()
+                            .top(item_height * row as f32 + scroll_offset.y)
+                            .h(item_height)
+                            .w_full()
+                            .pr_4()
+                            .flex()
+                            .items_center()
+                            .justify_end()
+                            .child(number.to_string())
+                    }),
+            )
             .into_any_element()
     }
 }

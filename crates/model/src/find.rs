@@ -33,12 +33,27 @@ impl Match {
     }
 }
 
+/// How to search.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct Options {
+    /// Capitals and small letters are different letters.
+    pub case_sensitive: bool,
+    /// Only where the text is not part of a longer word.
+    pub whole_word: bool,
+}
+
 /// Every place in `buffer` where `query` is, in order, up to
 /// [`MAX_MATCHES`]. Matches lie within one line and do not overlap.
-/// Unless `case_sensitive`, capitals and small letters are the same.
-pub fn find_all(buffer: &Buffer, query: &str, case_sensitive: bool) -> Vec<Match> {
+pub fn find_all(buffer: &Buffer, query: &str, options: Options) -> Vec<Match> {
+    find_up_to(buffer, query, options, MAX_MATCHES)
+}
+
+/// Every place in `buffer` where `query` is, in order, up to `limit` of
+/// them.
+pub fn find_up_to(buffer: &Buffer, query: &str, options: Options, limit: usize) -> Vec<Match> {
+    let case_sensitive = options.case_sensitive;
     let mut matches = Vec::new();
-    if query.is_empty() {
+    if query.is_empty() || limit == 0 {
         return matches;
     }
     let folded: Vec<char> = query.chars().flat_map(char::to_lowercase).collect();
@@ -49,14 +64,29 @@ pub fn find_all(buffer: &Buffer, query: &str, case_sensitive: bool) -> Vec<Match
         }
         let mut from = 0;
         while let Some(range) = find_in(text, from, query, &folded, case_sensitive) {
+            if options.whole_word && !is_whole_word(text, &range) {
+                // Look again from the next character on.
+                let step = text[range.start..].chars().next().map_or(1, char::len_utf8);
+                from = range.start + step;
+                continue;
+            }
             from = range.end;
             matches.push(Match { line, range });
-            if matches.len() == MAX_MATCHES {
+            if matches.len() == limit {
                 return matches;
             }
         }
     }
     matches
+}
+
+/// Whether the part `range` of `text` has no letter, digit or underscore
+/// right before or after it.
+fn is_whole_word(text: &str, range: &Range<usize>) -> bool {
+    let is_word = |character: char| character.is_alphanumeric() || character == '_';
+    let before = text[..range.start].chars().next_back();
+    let after = text[range.end..].chars().next();
+    !before.is_some_and(is_word) && !after.is_some_and(is_word)
 }
 
 /// The first place at or after byte `from` of `text` where `query` is.
@@ -141,8 +171,17 @@ pub fn on_line(matches: &[Match], line: usize) -> &[Match] {
 mod tests {
     use super::*;
 
+    const EXACT: Options = Options {
+        case_sensitive: true,
+        whole_word: false,
+    };
+
     fn found(text: &str, query: &str, case_sensitive: bool) -> Vec<(usize, usize, usize)> {
-        find_all(&Buffer::new(text), query, case_sensitive)
+        let options = Options {
+            case_sensitive,
+            whole_word: false,
+        };
+        find_all(&Buffer::new(text), query, options)
             .into_iter()
             .map(|found| (found.line, found.range.start, found.range.end))
             .collect()
@@ -188,12 +227,41 @@ mod tests {
     #[test]
     fn a_search_that_finds_too_much_stops() {
         let text = "a".repeat(MAX_MATCHES + 50);
-        assert_eq!(find_all(&Buffer::new(&text), "a", true).len(), MAX_MATCHES);
+        let buffer = Buffer::new(&text);
+        assert_eq!(find_all(&buffer, "a", EXACT).len(), MAX_MATCHES);
+        // Unless more are asked for.
+        let all = find_up_to(&buffer, "a", EXACT, usize::MAX);
+        assert_eq!(all.len(), MAX_MATCHES + 50);
+        assert_eq!(find_up_to(&buffer, "a", EXACT, 3).len(), 3);
+    }
+
+    #[test]
+    fn whole_words_only_when_asked() {
+        let whole = |text: &str, query: &str| -> Vec<(usize, usize)> {
+            let options = Options {
+                case_sensitive: false,
+                whole_word: true,
+            };
+            find_all(&Buffer::new(text), query, options)
+                .into_iter()
+                .map(|found| (found.range.start, found.range.end))
+                .collect()
+        };
+        // Not inside a longer word, nor next to a digit or an underscore.
+        assert_eq!(
+            whole("tab tabs Tab, a_tab tab2 (tab)", "tab"),
+            [(0, 3), (9, 12), (26, 29)]
+        );
+        // A place that is part of a word does not hide one right after it.
+        assert_eq!(whole("aa a", "a"), [(3, 4)]);
+        assert_eq!(whole("ééé é", "é"), [(7, 9)]);
+        // What is searched for need not be a word itself.
+        assert_eq!(whole("a+b a+bc", "a+b"), [(0, 3)]);
     }
 
     #[test]
     fn next_and_previous_go_round() {
-        let matches = find_all(&Buffer::new("x a\na x a"), "a", true);
+        let matches = find_all(&Buffer::new("x a\na x a"), "a", EXACT);
         assert_eq!(matches.len(), 3);
         let at = Position::new;
         assert_eq!(next_from(&matches, at(0, 0)), Some(0));

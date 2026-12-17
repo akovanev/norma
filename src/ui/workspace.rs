@@ -4,6 +4,10 @@
 use std::{
     io,
     path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -20,8 +24,13 @@ use super::{
 };
 use crate::model::{
     paths::{display_name, workspace_name},
+    watch::{DiskChange, DiskWatcher},
     workspace_file,
 };
+
+/// How long changes on disk are collected for before they are looked at:
+/// a program that saves a file often makes several in a row.
+const DISK_CHANGES_SETTLE: Duration = Duration::from_millis(100);
 
 /// The system pickers the workspace can show.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +54,12 @@ pub struct Workspace {
     pub(crate) open_menu: Option<usize>,
     /// The system pickers that have been shown, oldest first.
     pub(crate) pickers_shown: Vec<Picker>,
+    /// Hears of changes other programs make in the open folders, once
+    /// [`Workspace::watch_disk`] has been called.
+    watcher: Option<Arc<Mutex<DiskWatcher>>>,
+    /// Counts the times the folders to watch were set, so that when two
+    /// are set close together the later one wins.
+    watching: Arc<AtomicU64>,
 }
 
 impl Workspace {
@@ -67,7 +82,10 @@ impl Workspace {
             &sidebar,
             window,
             |this, _, event: &SidebarEvent, window, cx| match event {
-                SidebarEvent::FoldersChanged => window.set_window_title(&this.title(cx)),
+                SidebarEvent::FoldersChanged => {
+                    window.set_window_title(&this.title(cx));
+                    this.watch_folders(cx);
+                }
             },
         )
         .detach();
@@ -81,7 +99,74 @@ impl Workspace {
                 || std::env::var_os("ORION_MENU_BAR").is_some(),
             open_menu: None,
             pickers_shown: Vec::new(),
+            watcher: None,
+            watching: Arc::new(AtomicU64::new(0)),
         }
+    }
+
+    // ---- Changes on disk ----
+
+    /// Starts watching the open folders for changes other programs make,
+    /// so that the tree and the open files keep up with the disk. If the
+    /// system won't let them be watched, the app works as without: files
+    /// are looked at again when the window comes to the front.
+    pub fn watch_disk(&mut self, cx: &mut Context<Self>) {
+        if self.watcher.is_some() {
+            return;
+        }
+        // The watcher reports on a thread of its own; this brings what it
+        // says to the main thread.
+        let (heard, changes) = async_channel::unbounded();
+        let Ok(watcher) = DiskWatcher::new(move |change| {
+            heard.try_send(change).ok();
+        }) else {
+            return;
+        };
+        self.watcher = Some(Arc::new(Mutex::new(watcher)));
+        cx.spawn(async move |this, cx| {
+            while let Ok(mut change) = changes.recv().await {
+                cx.background_executor().timer(DISK_CHANGES_SETTLE).await;
+                while let Ok(more) = changes.try_recv() {
+                    change.merge(more);
+                }
+                let taken = this.update(cx, |this, cx| this.disk_changed(&change, cx));
+                if taken.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+        self.watch_folders(cx);
+    }
+
+    /// Watches the folders that are open now, and no others.
+    fn watch_folders(&mut self, cx: &mut Context<Self>) {
+        let Some(watcher) = self.watcher.clone() else {
+            return;
+        };
+        let folders = self.folders(cx);
+        let turn = self.watching.fetch_add(1, Ordering::SeqCst) + 1;
+        let latest = self.watching.clone();
+        // Starting to watch a folder may read the disk.
+        cx.background_spawn(async move {
+            let Ok(mut watcher) = watcher.lock() else {
+                return;
+            };
+            // Unless the folders were set again while this was waiting.
+            if latest.load(Ordering::SeqCst) == turn {
+                watcher.watch(&folders);
+            }
+        })
+        .detach();
+    }
+
+    /// Takes in changes that something else made on disk. The watcher
+    /// calls this; so can a test, which has no need to wait for it.
+    pub fn disk_changed(&mut self, change: &DiskChange, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.disk_changed(change, cx));
+        self.editor
+            .update(cx, |editor, cx| editor.disk_changed(change, cx));
     }
 
     /// The tree of open folders.
@@ -343,6 +428,7 @@ impl Workspace {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_workspace_name(name, cx));
         window.set_window_title(&self.title(cx));
+        self.watch_folders(cx);
         cx.notify();
     }
 

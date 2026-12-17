@@ -373,6 +373,48 @@ impl Buffer {
         inserted_end
     }
 
+    /// Replaces each of `places` with `text`, all as one step of undo, and
+    /// returns the position after the last. Each place is a line and a
+    /// range of its bytes; they are in order and do not overlap. Everything
+    /// between them, line endings included, stays exactly as it is.
+    pub fn replace_each(&mut self, places: &[(usize, Range<usize>)], text: &str) -> Position {
+        let (Some(first), Some(last)) = (places.first(), places.last()) else {
+            return Position::default();
+        };
+        let text = self.with_file_line_endings(text);
+        let start = Position::new(first.0, first.1.start);
+        let end = Position::new(last.0, last.1.end);
+        let removed = self.text_between(start, end);
+
+        // The text from the first place to the last, with each replaced.
+        let mut inserted = String::new();
+        let mut at = start;
+        for (line, range) in places {
+            // What lies between the place before and this one.
+            while at.line < *line {
+                let between = &self.lines[at.line];
+                inserted.push_str(&between.text[at.offset..]);
+                inserted.push_str(between.ending.as_str());
+                at = Position::new(at.line + 1, 0);
+            }
+            inserted.push_str(&self.lines[*line].text[at.offset..range.start]);
+            inserted.push_str(&text);
+            at = Position::new(*line, range.end);
+        }
+
+        let inserted_end = self.splice(start, end, &inserted);
+        self.redo.clear();
+        self.undo.push(Edit {
+            id: self.next_edit_id,
+            start,
+            removed,
+            inserted,
+        });
+        self.next_edit_id += 1;
+        self.undo_group_closed = true;
+        inserted_end
+    }
+
     /// Makes the next edit a new undo step. Call it when the caret is moved
     /// between edits.
     pub fn close_undo_group(&mut self) {
@@ -739,6 +781,37 @@ mod tests {
     }
 
     // ---- Reading and writing ----
+
+    #[test]
+    fn replacing_many_places_is_one_step_and_keeps_line_endings() {
+        // Lines that end in different ways, as a file put together from
+        // several may.
+        let original = "a cat\r\ncat, cat\n\nno cat";
+        let mut buffer = Buffer::new(original);
+        let places = [(0, 2..5), (1, 0..3), (1, 5..8), (3, 3..6)];
+        let end = buffer.replace_each(&places, "horse");
+        assert_eq!(lines(&buffer), ["a horse", "horse, horse", "", "no horse"]);
+        assert_eq!(end, Position::new(3, 8));
+        assert_eq!(
+            buffer.to_file_contents(),
+            "a horse\r\nhorse, horse\n\nno horse"
+        );
+        assert!(buffer.is_dirty());
+
+        // One undo takes all of it back, exactly; one redo does it again.
+        buffer.undo().unwrap();
+        assert_eq!(buffer.to_file_contents(), original);
+        assert!(buffer.undo().is_none());
+        buffer.redo().unwrap();
+        assert_eq!(lines(&buffer), ["a horse", "horse, horse", "", "no horse"]);
+
+        // Shorter, longer and nothing at all.
+        let mut buffer = Buffer::new("aXbXc");
+        buffer.replace_each(&[(0, 1..2), (0, 3..4)], "");
+        assert_eq!(lines(&buffer), ["abc"]);
+        assert_eq!(buffer.replace_each(&[], "x"), Position::default());
+        assert_eq!(lines(&buffer), ["abc"]);
+    }
 
     #[test]
     fn splits_lines_on_unix_and_windows_endings() {

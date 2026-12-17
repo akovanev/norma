@@ -13,7 +13,7 @@ use gpui::{App, Context, Window};
 /// and shortcuts work no matter what has keyboard focus.
 pub fn init(cx: &mut App) {
     cx.bind_keys(menus::key_bindings());
-    cx.set_menus(menus::menus());
+    cx.set_menus(menus::menus(false, false));
 
     cx.on_action(|_: &Quit, cx| {
         in_workspace(cx, |workspace, window, cx| {
@@ -65,6 +65,9 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &Paste, cx| in_editor(cx, |editor, window, cx| editor.paste(window, cx)));
     cx.on_action(|_: &SelectAll, cx| in_editor(cx, |editor, _, cx| editor.select_all(cx)));
     cx.on_action(|_: &Find, cx| in_editor(cx, |editor, window, cx| editor.open_find(window, cx)));
+    cx.on_action(|_: &Replace, cx| {
+        in_editor(cx, |editor, window, cx| editor.open_replace(window, cx))
+    });
     cx.on_action(|_: &FindNext, cx| {
         in_editor(cx, |editor, window, cx| editor.find_next(window, cx))
     });
@@ -73,6 +76,34 @@ pub fn init(cx: &mut App) {
     });
     cx.on_action(|_: &CloseFind, cx| {
         in_editor(cx, |editor, window, cx| editor.close_find(window, cx))
+    });
+
+    // How the editor is laid out. The two that are on or off show it with
+    // a tick in the menu, which is made again when they change.
+    cx.on_action(|_: &ToggleWordWrap, cx| {
+        in_editor(cx, |editor, _, cx| {
+            editor.toggle_word_wrap(cx);
+            cx.set_menus(menus::menus(editor.wraps_words(), editor.wraps_tabs()));
+        })
+    });
+    cx.on_action(|_: &ToggleWrapTabs, cx| {
+        in_editor(cx, |editor, _, cx| {
+            editor.toggle_wrap_tabs(cx);
+            cx.set_menus(menus::menus(editor.wraps_words(), editor.wraps_tabs()));
+        })
+    });
+    cx.on_action(|_: &SplitEditor, cx| {
+        in_editor(cx, |editor, window, cx| editor.split(window, cx))
+    });
+    cx.on_action(|_: &FocusNextPane, cx| {
+        in_editor(cx, |editor, window, cx| {
+            editor.focus_neighbour_pane(1, window, cx)
+        })
+    });
+    cx.on_action(|_: &FocusPreviousPane, cx| {
+        in_editor(cx, |editor, window, cx| {
+            editor.focus_neighbour_pane(-1, window, cx)
+        })
     });
 }
 

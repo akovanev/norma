@@ -9,7 +9,7 @@ use std::{io, path::PathBuf, time::Duration};
 
 use gpui::{AppContext, Context, PromptLevel, Window};
 
-use super::{Editor, FileId};
+use super::{Editor, FileId, PaneId};
 use crate::{
     model::{
         buffer::SavePoint,
@@ -61,10 +61,12 @@ impl Editor {
     /// Saves the file being shown a moment from now, unless it is changed
     /// again first. Call after every change to the text.
     pub(super) fn schedule_auto_save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some(id) = self.file().map(|file| file.id) else {
             return;
         };
-        let id = file.id;
+        let Some(file) = self.file_by_id_mut(id) else {
+            return;
+        };
         // Replacing the wait that was going on cancels it.
         file.auto_save = Some(cx.spawn_in(window, async move |this, cx| {
             loop {
@@ -264,7 +266,7 @@ impl Editor {
 
     // ---- Closing ----
 
-    /// Closes the file `id`, saving its changes first. If they can't be
+    /// Closes the file `id` in every pane, saving its changes first. If they can't be
     /// saved the file stays open and the user is asked what to do.
     pub fn close(&mut self, id: FileId, window: &mut Window, cx: &mut Context<Self>) {
         let Some(file) = self.file_by_id(id) else {
@@ -283,10 +285,35 @@ impl Editor {
         self.start_write(id, write, window, cx);
     }
 
-    /// Closes the file being shown; see [`Editor::close`].
+    /// Closes the tab of the file `id` in the pane `pane`. While another
+    /// pane shows the file too, only the tab goes; the last tab of a file
+    /// closes it, see [`Editor::close`].
+    pub fn close_tab(
+        &mut self,
+        pane: PaneId,
+        id: FileId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let tabs = self
+            .panes
+            .iter()
+            .filter(|pane| pane.tab_of(id).is_some())
+            .count();
+        if tabs < 2 {
+            return self.close(id, window, cx);
+        }
+        if let Some(pane) = self.pane_index(pane) {
+            self.take_tab(pane, id);
+            cx.notify();
+        }
+    }
+
+    /// Closes the tab being shown in the active pane; see
+    /// [`Editor::close_tab`].
     pub fn close_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(id) = self.file().map(|file| file.id) {
-            self.close(id, window, cx);
+            self.close_tab(self.panes[self.active_pane].id, id, window, cx);
         }
     }
 

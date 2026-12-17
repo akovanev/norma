@@ -132,6 +132,16 @@ impl Ui {
         )
         .unwrap();
         fs::write(
+            code.join("lib.rs"),
+            "//! Shapes.\nuse std::fmt;\n\n/* A shape /* with\n   an area */ and a name. */\n#[derive(Debug, Clone)]\npub struct Circle<'a> {\n    name: &'a str,\n    radius: f64,\n}\n\nimpl<'a> Circle<'a> {\n    pub fn area(&self) -> f64 {\n        let label = r#\"a \"round\" one\nthat runs on\"#;\n        println!(\"{label}: {}\", self.name);\n        3.14_f64 * self.radius.powi(2)\n    }\n}\n\nfn main() {\n    let c = Circle { name: \"c\", radius: 1.5 };\n    for i in 0..10 { if i > 'a' as u32 { break; } }\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            code.join("Program.cs"),
+            "using System;\n\nnamespace Shapes\n{\n    /* A circle,\n       which is round. */\n    public class Circle : IShape\n    {\n        private readonly double _radius = 1.5;\n\n        public double Area() => Math.PI * _radius * _radius;\n\n        public override string ToString()\n        {\n            var text = @\"a \"\"round\"\" one\nthat runs on\";\n            return $\"{text}: {Area():F2}\";\n        }\n    }\n}\n",
+        )
+        .unwrap();
+        fs::write(
             code.join("notes.md"),
             "# Notes\n\nSome *emphasis*, some **strong words** and `code`, in a snake_case_name.\n\n- [x] a [link](https://example.com) and <https://example.org>\n- [ ] plain https://example.net too\n1. numbered\n\n> quoted text\n\n```sh\n# not a heading\ncargo run\n```\n\n<!-- hidden\n     comment -->\n---\n## Second heading\n",
         )
@@ -491,13 +501,13 @@ impl Ui {
 
     /// The selected text of the open file.
     pub fn selected(&mut self) -> Option<String> {
-        self.editor(|editor, _, _| editor.file()?.selected_text())
+        self.editor(|editor, _, _| editor.selected_text())
     }
 
     /// Where the caret is: 0-based line and byte offset in it.
     pub fn caret(&mut self) -> (usize, usize) {
         self.editor(|editor, _, _| {
-            let head = editor.file().unwrap().selection.head;
+            let head = editor.selection().unwrap().head;
             (head.line, head.offset)
         })
     }
@@ -522,6 +532,53 @@ impl Ui {
         })
     }
 
+    /// The names on the tabs of each pane, from left to right.
+    pub fn panes(&mut self) -> Vec<Vec<String>> {
+        self.editor(|editor, _, _| {
+            let name = |path: &Path| path.file_name().unwrap().to_string_lossy().into_owned();
+            (0..editor.pane_count())
+                .map(|pane| {
+                    let files = editor.pane_files(pane);
+                    files.iter().map(|file| name(&file.path)).collect()
+                })
+                .collect()
+        })
+    }
+
+    /// Which pane commands go to, counting from the left.
+    pub fn active_pane(&mut self) -> usize {
+        self.editor(|editor, _, _| editor.active_pane())
+    }
+
+    /// Left, right and vertical centre of the tab at `index` of the pane
+    /// at `pane`, in the window.
+    pub fn pane_tab(&mut self, pane: usize, index: usize) -> (f32, f32, f32) {
+        self.editor(|editor, _, _| {
+            let bounds = editor.pane_tab_bounds(pane, index).expect("no such tab");
+            (
+                f32::from(bounds.left()),
+                f32::from(bounds.right()),
+                f32::from(bounds.center().y),
+            )
+        })
+    }
+
+    /// How many rows the file being shown takes.
+    pub fn row_count(&mut self) -> usize {
+        self.editor(|editor, _, _| editor.row_count())
+    }
+
+    /// Does what a menu item or shortcut for `action` would.
+    pub fn action(&mut self, action: impl gpui::Action) {
+        self.draw();
+        self.cx
+            .update_window(self.window.into(), |_, window, cx| {
+                window.dispatch_action(Box::new(action), cx)
+            })
+            .unwrap();
+        self.draw();
+    }
+
     /// Clicks the name on the tab at `index`, which shows its file.
     pub fn click_tab(&mut self, index: usize) {
         let (left, _, y) = self.tab(index);
@@ -532,6 +589,13 @@ impl Ui {
     pub fn close_tab(&mut self, index: usize) {
         let (_, right, y) = self.tab(index);
         self.click(right - 14., y);
+    }
+
+    /// Tells the window that something else changed `paths` on disk, as
+    /// the watcher of the open folders does.
+    pub fn disk_changed(&mut self, paths: &[PathBuf]) {
+        let change = orion::model::watch::DiskChange::of(paths.iter().cloned());
+        self.workspace(|workspace, _, cx| workspace.disk_changed(&change, cx));
     }
 
     /// Lets enough time pass without a change for changes to be saved.
@@ -600,6 +664,8 @@ pub fn shortcut(key: char) -> &'static str {
         ('g', false) => "f3",
         ('G', true) => "cmd-shift-g",
         ('G', false) => "shift-f3",
+        ('\\', true) => "cmd-\\",
+        ('\\', false) => "ctrl-\\",
         _ => panic!("no shortcut for {key}"),
     }
 }

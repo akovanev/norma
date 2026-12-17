@@ -23,6 +23,7 @@ use crate::{
     model::{
         file_ops,
         file_tree::{self, FileTree, RootId, Row, ToRead},
+        watch::DiskChange,
     },
 };
 
@@ -227,6 +228,55 @@ impl Sidebar {
                     this.load(subfolder, cx);
                 }
                 this.scroll_to_selected();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Takes in changes that something else made on disk: the folders they
+    /// are in are read again wherever the tree shows them open.
+    pub fn disk_changed(&mut self, change: &DiskChange, cx: &mut Context<Self>) {
+        let to_read: Vec<ToRead> = if change.anything {
+            self.tree.refresh_all()
+        } else {
+            let folders = change.folders();
+            folders
+                .into_iter()
+                .flat_map(|folder| self.tree.refresh(folder))
+                .collect()
+        };
+        for read in to_read {
+            self.reload(read, cx);
+        }
+    }
+
+    /// Reads a directory that is shown already on a background thread, and
+    /// lists it again if it is not as it is shown. One that is the same is
+    /// left alone, with the folders open in it: most changes on disk are
+    /// to what is in files, not to which files there are.
+    fn reload(&mut self, read: ToRead, cx: &mut Context<Self>) {
+        let generation = self.generation;
+        cx.spawn(async move |this, cx| {
+            let listing = cx
+                .background_spawn({
+                    let dir = read.dir.clone();
+                    async move { file_tree::read_dir(&dir) }
+                })
+                .await;
+            this.update(cx, |this, cx| {
+                if this.generation != generation {
+                    return;
+                }
+                if let Ok(entries) = &listing
+                    && this.tree.shows(&read, entries)
+                {
+                    return;
+                }
+                for subfolder in this.tree.set_children(&read, listing) {
+                    this.load(subfolder, cx);
+                }
                 cx.notify();
             })
             .ok();

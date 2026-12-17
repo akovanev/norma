@@ -15,13 +15,15 @@ mod harness;
 mod highlighting;
 mod menus;
 mod selecting;
+mod splitting;
 mod tabs;
 mod tree;
 mod viewing;
 mod workspaces;
+mod wrapping;
 
 fn main() {
-    let scenarios: [(&str, fn()); 21] = [
+    let scenarios: [(&str, fn()); 27] = [
         (
             "menus: open folder from the button, shortcut and menu",
             menus::open_folder,
@@ -30,6 +32,10 @@ fn main() {
         (
             "tree: folders expand and collapse",
             tree::expand_and_collapse,
+        ),
+        (
+            "tree: changes made on disk by something else",
+            tree::changes_on_disk,
         ),
         (
             "tree: an open menu swallows clicks",
@@ -64,12 +70,17 @@ fn main() {
             highlighting::languages,
         ),
         ("finding: the find bar", finding::in_a_file),
+        ("finding: replacing", finding::replacing),
         ("tabs: opening and closing files", tabs::opening_and_closing),
         ("tabs: changes are saved by themselves", tabs::auto_saving),
         (
             "tabs: the tree follows, and tabs are dragged",
             tabs::following_and_dragging,
         ),
+        ("wrapping: long lines on several rows", wrapping::word_wrap),
+        ("wrapping: deep in a long file", wrapping::deep_in_a_file),
+        ("splitting: panes side by side", splitting::side_by_side),
+        ("splitting: tabs on several rows", splitting::wrapped_tabs),
         (
             "workspaces: several folders, save and open",
             workspaces::save_and_open,

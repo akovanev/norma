@@ -16,6 +16,7 @@ default = ["runtime_shaders"]
 runtime_shaders = ["gpui_platform/runtime_shaders"]
 
 [dependencies]
+async-channel = "2"
 gpui = "0.3"
 # `font-kit` is the macOS text renderer: without it no text is drawn there.
 gpui_platform = { version = "0.3", features = ["font-kit"] }

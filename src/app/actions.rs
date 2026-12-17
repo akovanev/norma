@@ -23,9 +23,15 @@ actions!(
         Paste,
         SelectAll,
         Find,
+        Replace,
         FindNext,
         FindPrevious,
-        CloseFind
+        CloseFind,
+        ToggleWordWrap,
+        ToggleWrapTabs,
+        SplitEditor,
+        FocusNextPane,
+        FocusPreviousPane
     ]
 );
 

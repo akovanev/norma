@@ -15,9 +15,11 @@ use gpui::{
 };
 
 use super::{
-    Editor, OpenFile,
+    Editor, OpenFile, Tab,
     commands::position_at,
-    display::{LINE_HEIGHT, gutter_width, x_of},
+    display::{LINE_HEIGHT, gutter_width},
+    rows::row_top,
+    shown_in,
 };
 use crate::model::buffer::{Position, Selection};
 
@@ -40,17 +42,18 @@ fn from_utf16(line: &str, offset: usize) -> usize {
 }
 
 impl Editor {
-    /// The file being shown and the text of the line the caret is on.
-    fn caret_line(&self) -> Option<(&OpenFile, &str)> {
-        let file = self.file()?;
-        let line = file.buffer()?.line(file.selection.head.line);
-        Some((file, line))
+    /// The tab being shown and the text of the line the caret is on.
+    fn caret_line(&self) -> Option<(&Tab, &str)> {
+        let (tab, file) = self.shown()?;
+        let buffer = file.buffer()?;
+        let line = buffer.line(buffer.clamp(tab.selection.head).line);
+        Some((tab, line))
     }
 
     /// The part of the caret's line that is selected, in bytes.
     fn selection_in_caret_line(&self) -> Option<Range<usize>> {
-        let (file, line) = self.caret_line()?;
-        let selection = file.selection;
+        let (tab, line) = self.caret_line()?;
+        let selection = tab.selection;
         let head_line = selection.head.line;
         let start = selection.start();
         let end = selection.end();
@@ -70,8 +73,8 @@ impl Editor {
     /// What typed text replaces: the given range of the caret's line, or
     /// else the text being composed, or else the selection.
     fn range_to_replace(&self, range_utf16: Option<Range<usize>>) -> Option<(Position, Position)> {
-        let (file, line) = self.caret_line()?;
-        let head_line = file.selection.head.line;
+        let (tab, line) = self.caret_line()?;
+        let head_line = tab.selection.head.line;
         let in_line = range_utf16
             .map(|range| from_utf16(line, range.start)..from_utf16(line, range.end))
             .or(self.composing.clone());
@@ -80,7 +83,7 @@ impl Editor {
                 Position::new(head_line, range.start),
                 Position::new(head_line, range.end),
             ),
-            None => (file.selection.start(), file.selection.end()),
+            None => (tab.selection.start(), tab.selection.end()),
         })
     }
 }
@@ -105,11 +108,11 @@ impl EntityInputHandler for Editor {
         _window: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let (file, line) = self.caret_line()?;
+        let (tab, line) = self.caret_line()?;
         let range = self.selection_in_caret_line()?;
         Some(UTF16Selection {
             range: to_utf16(line, range.start)..to_utf16(line, range.end),
-            reversed: file.selection.head < file.selection.anchor,
+            reversed: tab.selection.head < tab.selection.anchor,
         })
     }
 
@@ -155,7 +158,7 @@ impl EntityInputHandler for Editor {
 
         // The text just put in is still being composed: the next step will
         // replace it. Composed text never has a line break in it.
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
         if file
@@ -168,7 +171,7 @@ impl EntityInputHandler for Editor {
             (!new_text.is_empty()).then(|| start.offset..start.offset + new_text.len());
         let within =
             |offset: usize| Position::new(start.line, start.offset + from_utf16(new_text, offset));
-        file.selection = match new_selected_range_utf16 {
+        tab.selection = match new_selected_range_utf16 {
             Some(range) => Selection {
                 anchor: within(range.start),
                 head: within(range.end),
@@ -185,21 +188,29 @@ impl EntityInputHandler for Editor {
         range_utf16: Range<usize>,
         _element_bounds: Bounds<Pixels>,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
-        let (file, line) = self.caret_line()?;
+        let (tab, file) = shown_in(&mut self.panes, self.active_pane, &mut self.files)?;
         let buffer = file.buffer()?;
+        tab.rows.refresh(buffer, cx);
+        let head_line = buffer.clamp(tab.selection.head).line;
+        let line = buffer.line(head_line);
         let (list, scrolled) = {
-            let scroll = file.scroll.0.borrow();
+            let scroll = tab.scroll.0.borrow();
             (scroll.base_handle.bounds(), scroll.base_handle.offset())
         };
         let left = list.left() + scrolled.x + gutter_width(buffer.line_count());
-        let top = list.top() + scrolled.y + px(LINE_HEIGHT) * file.selection.head.line as f32;
-        let start = x_of(line, from_utf16(line, range_utf16.start), window);
-        let end = x_of(line, from_utf16(line, range_utf16.end), window);
+        let place = |units: usize, window: &mut Window| {
+            let position = Position::new(head_line, from_utf16(line, units));
+            tab.rows.place_of(buffer, position, window, cx)
+        };
+        let (row, start) = place(range_utf16.start, window);
+        let (end_row, end) = place(range_utf16.end, window);
+        // A range that runs on to the next row is given as far as this one.
+        let width = if end_row == row { end - start } else { px(0.) };
         Some(Bounds::new(
-            point(left + start, top),
-            size(end - start, px(LINE_HEIGHT)),
+            point(left + start, list.top() + scrolled.y + row_top(row)),
+            size(width, px(LINE_HEIGHT)),
         ))
     }
 
@@ -207,11 +218,13 @@ impl EntityInputHandler for Editor {
         &mut self,
         point: Point<Pixels>,
         window: &mut Window,
-        _cx: &mut Context<Self>,
+        cx: &mut Context<Self>,
     ) -> Option<usize> {
-        let (file, line) = self.caret_line()?;
-        let position = position_at(file, point, window)?;
-        (position.line == file.selection.head.line).then(|| to_utf16(line, position.offset))
+        let (tab, file) = shown_in(&mut self.panes, self.active_pane, &mut self.files)?;
+        let buffer = file.buffer()?;
+        let position = position_at(tab, buffer, point, window, cx);
+        let head_line = tab.selection.head.line;
+        (position.line == head_line).then(|| to_utf16(buffer.line(head_line), position.offset))
     }
 
     fn accepts_text_input(&self, _window: &mut Window, _cx: &mut Context<Self>) -> bool {

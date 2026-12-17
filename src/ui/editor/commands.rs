@@ -2,13 +2,15 @@
 //! selecting, editing, the clipboard, undo and redo.
 
 use gpui::{
-    ClipboardItem, Context, DispatchPhase, Div, Entity, MouseButton, MouseDownEvent,
+    App, ClipboardItem, Context, DispatchPhase, Div, Entity, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, Pixels, Point, Window, prelude::*, px,
 };
 
 use super::{
-    Content, Editor, OpenFile,
-    display::{CHAR_WIDTH, LINE_HEIGHT, display_text, gutter_width, shape, source_offset, x_of},
+    Content, Editor, Goal, OpenFile, PaneId, Tab,
+    display::{CHAR_WIDTH, LINE_HEIGHT, gutter_width},
+    rows::row_top,
+    shown_in,
 };
 use crate::{
     app::actions::*,
@@ -33,10 +35,17 @@ enum Motion {
 }
 
 impl Editor {
-    /// Makes `area` respond to the mouse and to the editor's key bindings.
-    pub(super) fn handle_commands(&self, area: Div, cx: &mut Context<Self>) -> Div {
+    /// Makes `area`, the text of the pane `pane`, respond to the mouse and
+    /// to the editor's key bindings. The keys reach it only while it has
+    /// the keyboard, which makes its pane the active one.
+    pub(super) fn handle_commands(&self, pane: PaneId, area: Div, cx: &mut Context<Self>) -> Div {
         let mut area = area
-            .on_mouse_down(MouseButton::Left, cx.listener(Self::start_selecting))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    this.start_selecting(pane, event, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &Backspace, window, cx| this.backspace(window, cx)))
             .on_action(cx.listener(|this, _: &Delete, window, cx| this.delete(window, cx)))
             .on_action(cx.listener(|this, _: &Newline, window, cx| this.newline(window, cx)))
@@ -81,51 +90,75 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
         let Content::Text(buffer) = &mut file.content else {
             return;
         };
-        let selection = file.selection;
+        tab.rows.refresh(buffer, cx);
+        let selection = tab.selection;
         let head = selection.head;
-
-        // Up and down keep to the column they started from, even across
-        // lines too short to reach it.
-        let vertical = matches!(
-            motion,
-            Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown
-        );
-        let column = if vertical {
-            *self.goal_column.get_or_insert_with(|| buffer.column(head))
-        } else {
-            self.goal_column = None;
-            0
-        };
         let page = {
-            let height = file.scroll.0.borrow().base_handle.bounds().size.height;
+            let height = tab.scroll.0.borrow().base_handle.bounds().size.height;
             ((height / px(LINE_HEIGHT)) as isize - 1).max(1)
         };
-
-        let target = match motion {
-            // With text selected, left and right go to that end of it.
-            Motion::Left if !extend && !selection.is_empty() => selection.start(),
-            Motion::Right if !extend && !selection.is_empty() => selection.end(),
-            Motion::Left => buffer.left(head),
-            Motion::Right => buffer.right(head),
-            Motion::WordLeft => buffer.word_left(head),
-            Motion::WordRight => buffer.word_right(head),
-            Motion::LineStart => buffer.line_start(head.line),
-            Motion::LineEnd => buffer.line_end(head.line),
-            Motion::Start => Position::default(),
-            Motion::End => buffer.end(),
-            Motion::Up => buffer.vertically(head, -1, column),
-            Motion::Down => buffer.vertically(head, 1, column),
-            Motion::PageUp => buffer.vertically(head, -page, column),
-            Motion::PageDown => buffer.vertically(head, page, column),
+        let rows_down = match motion {
+            Motion::Up => Some(-1),
+            Motion::Down => Some(1),
+            Motion::PageUp => Some(-page),
+            Motion::PageDown => Some(page),
+            _ => None,
         };
+
+        let target = match (motion, rows_down) {
+            // Up and down keep to the place across the row they started
+            // from, even over rows too short to reach it. Through wrapped
+            // lines they go a row at a time, as the text is seen.
+            (_, Some(rows_down)) if tab.rows.wraps() => {
+                let (row, x) = tab.rows.place_of(buffer, head, window, cx);
+                let x = match self.goal {
+                    Some(Goal::X(x)) => x,
+                    _ => x,
+                };
+                self.goal = Some(Goal::X(x));
+                let last = tab.rows.count(buffer).saturating_sub(1);
+                let to = row as isize + rows_down;
+                if to < 0 && row == 0 {
+                    Position::default()
+                } else if to > last as isize && row == last {
+                    buffer.end()
+                } else {
+                    let to = to.clamp(0, last as isize) as usize;
+                    tab.rows.position_at(buffer, to, x, window, cx)
+                }
+            }
+            (_, Some(lines_down)) => {
+                let column = match self.goal {
+                    Some(Goal::Column(column)) => column,
+                    _ => buffer.column(head),
+                };
+                self.goal = Some(Goal::Column(column));
+                buffer.vertically(head, lines_down, column)
+            }
+            // With text selected, left and right go to that end of it.
+            (Motion::Left, _) if !extend && !selection.is_empty() => selection.start(),
+            (Motion::Right, _) if !extend && !selection.is_empty() => selection.end(),
+            (Motion::Left, _) => buffer.left(head),
+            (Motion::Right, _) => buffer.right(head),
+            (Motion::WordLeft, _) => buffer.word_left(head),
+            (Motion::WordRight, _) => buffer.word_right(head),
+            (Motion::LineStart, _) => buffer.line_start(head.line),
+            (Motion::LineEnd, _) => buffer.line_end(head.line),
+            (Motion::Start, _) => Position::default(),
+            (Motion::End, _) => buffer.end(),
+            (Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown, None) => head,
+        };
+        if rows_down.is_none() {
+            self.goal = None;
+        }
         buffer.close_undo_group();
-        file.selection = if extend {
+        tab.selection = if extend {
             Selection {
                 anchor: selection.anchor,
                 head: target,
@@ -134,19 +167,19 @@ impl Editor {
             Selection::caret(target)
         };
         self.composing = None;
-        self.reveal_caret(window);
+        self.reveal_caret(window, cx);
         cx.notify();
     }
 
     /// Selects the whole of the file.
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
         let Some(end) = file.buffer().map(Buffer::end) else {
             return;
         };
-        file.selection = Selection {
+        tab.selection = Selection {
             anchor: Position::default(),
             head: end,
         };
@@ -155,32 +188,32 @@ impl Editor {
 
     fn start_selecting(
         &mut self,
+        pane: PaneId,
         event: &MouseDownEvent,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        window.focus(&self.focus, cx);
-        let Some(file) = self.files.get_mut(self.active) else {
+        self.focus_pane(pane, window, cx);
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
-        let Some(position) = position_at(file, event.position, window) else {
+        let Some(buffer) = file.buffer_mut() else {
             return;
         };
-        file.selection = if event.modifiers.shift {
+        let position = position_at(tab, buffer, event.position, window, cx);
+        tab.selection = if event.modifiers.shift {
             // Shift+click extends the selection from where it started.
             Selection {
-                anchor: file.selection.anchor,
+                anchor: tab.selection.anchor,
                 head: position,
             }
         } else {
             Selection::caret(position)
         };
-        if let Some(buffer) = file.buffer_mut() {
-            buffer.close_undo_group();
-        }
+        buffer.close_undo_group();
         self.selecting = true;
         self.composing = None;
-        self.goal_column = None;
+        self.goal = None;
         cx.notify();
     }
 
@@ -198,34 +231,36 @@ impl Editor {
             self.selecting = false;
             return;
         }
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
-        let Some(position) = position_at(file, event.position, window) else {
+        let Some(buffer) = file.buffer() else {
             return;
         };
-        if file.selection.head != position {
-            file.selection.head = position;
+        let position = position_at(tab, buffer, event.position, window, cx);
+        if tab.selection.head != position {
+            tab.selection.head = position;
             cx.notify();
         }
     }
 
     /// Scrolls so that the caret can be seen.
-    pub(super) fn reveal_caret(&mut self, window: &mut Window) {
-        let Some(file) = self.files.get(self.active) else {
+    pub(super) fn reveal_caret(&mut self, window: &mut Window, cx: &App) {
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
         let Some(buffer) = file.buffer() else { return };
-        let head = file.selection.head;
-        let scroll = file.scroll.0.borrow().base_handle.clone();
+        tab.rows.refresh(buffer, cx);
+        let scroll = tab.scroll.0.borrow().base_handle.clone();
         let view = scroll.bounds().size;
         if view.height <= px(0.) {
             // Not drawn yet.
             return;
         }
         let mut offset = scroll.offset();
+        let (row, x) = tab.rows.place_of(buffer, tab.selection.head, window, cx);
 
-        let top = px(LINE_HEIGHT) * head.line as f32;
+        let top = row_top(row);
         let bottom = top + px(LINE_HEIGHT);
         if top < -offset.y {
             offset.y = -top;
@@ -234,13 +269,16 @@ impl Editor {
         }
 
         // Keep a little of the line on either side of the caret in view.
-        let gutter = gutter_width(buffer.line_count());
-        let margin = px(CHAR_WIDTH * 2.);
-        let x = gutter + x_of(buffer.line(head.line), head.offset, window);
-        if x - margin < gutter - offset.x {
-            offset.x = (gutter + margin - x).min(px(0.));
-        } else if x + margin > view.width - offset.x {
-            offset.x = view.width - x - margin;
+        // Wrapped lines are never wider than the view.
+        if !tab.rows.wraps() {
+            let gutter = gutter_width(buffer.line_count());
+            let margin = px(CHAR_WIDTH * 2.);
+            let x = gutter + x;
+            if x - margin < gutter - offset.x {
+                offset.x = (gutter + margin - x).min(px(0.));
+            } else if x + margin > view.width - offset.x {
+                offset.x = view.width - x - margin;
+            }
         }
         scroll.set_offset(offset);
     }
@@ -256,7 +294,7 @@ impl Editor {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Buffer, Selection) -> Position,
     ) {
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
         let Content::Text(buffer) = &mut file.content else {
@@ -265,11 +303,15 @@ impl Editor {
         if buffer.read_only().is_some() {
             return;
         }
-        let caret = change(buffer, file.selection);
-        file.selection = Selection::caret(caret);
-        self.goal_column = None;
+        let id = file.id;
+        let caret = change(buffer, tab.selection);
+        tab.selection = Selection::caret(caret);
+        self.goal = None;
         self.composing = None;
-        self.reveal_caret(window);
+        // Another pane showing this file may have its caret where there
+        // is no text any more.
+        self.clamp_selections(id);
+        self.reveal_caret(window, cx);
         self.schedule_auto_save(window, cx);
         cx.notify();
     }
@@ -335,16 +377,18 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
+        let id = file.id;
         let Some(selection) = file.buffer_mut().and_then(step) else {
             return;
         };
-        file.selection = selection;
-        self.goal_column = None;
+        tab.selection = selection;
+        self.goal = None;
         self.composing = None;
-        self.reveal_caret(window);
+        self.clamp_selections(id);
+        self.reveal_caret(window, cx);
         self.schedule_auto_save(window, cx);
         cx.notify();
     }
@@ -353,7 +397,7 @@ impl Editor {
 
     /// Puts the selected text on the clipboard.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.file().and_then(OpenFile::selected_text) {
+        if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }
     }
@@ -367,7 +411,7 @@ impl Editor {
         if read_only {
             return;
         }
-        if let Some(text) = self.file().and_then(OpenFile::selected_text) {
+        if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
             self.insert("", window, cx);
         }
@@ -375,26 +419,22 @@ impl Editor {
 
     /// Types what is on the clipboard.
     pub fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.find.focus.is_focused(window) {
+        if self.finding_has_keyboard(window) {
             return self.paste_into_find(window, cx);
         }
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
             // Pasting is always its own undo step.
-            if let Some(buffer) = self
-                .files
-                .get_mut(self.active)
-                .and_then(OpenFile::buffer_mut)
-            {
-                buffer.close_undo_group();
-            }
+            self.close_undo_group();
             self.insert(&text, window, cx);
-            if let Some(buffer) = self
-                .files
-                .get_mut(self.active)
-                .and_then(OpenFile::buffer_mut)
-            {
-                buffer.close_undo_group();
-            }
+            self.close_undo_group();
+        }
+    }
+
+    /// Makes the next change to the file being shown a new undo step.
+    pub(super) fn close_undo_group(&mut self) {
+        let shown = shown_in(&mut self.panes, self.active_pane, &mut self.files);
+        if let Some(buffer) = shown.and_then(|(_, file)| file.buffer_mut()) {
+            buffer.close_undo_group();
         }
     }
 }
@@ -417,29 +457,29 @@ pub(super) fn follow_mouse(editor: Entity<Editor>, window: &mut Window) {
     });
 }
 
-/// The place in the text that is under `point` in the window.
+/// The place in the text of `tab`, which shows `buffer`, that is under
+/// `point` in the window.
 pub(super) fn position_at(
-    file: &OpenFile,
+    tab: &mut Tab,
+    buffer: &Buffer,
     point: Point<Pixels>,
     window: &mut Window,
-) -> Option<Position> {
-    let buffer = file.buffer()?;
+    cx: &App,
+) -> Position {
+    tab.rows.refresh(buffer, cx);
     let (bounds, scrolled) = {
-        let scroll = file.scroll.0.borrow();
+        let scroll = tab.scroll.0.borrow();
         (scroll.base_handle.bounds(), scroll.base_handle.offset())
     };
 
     let y = point.y - bounds.top() - scrolled.y;
     if y < px(0.) {
-        return Some(Position::default());
+        return Position::default();
     }
-    let line = (y / px(LINE_HEIGHT)) as usize;
-    if line >= buffer.line_count() {
-        return Some(buffer.end());
+    let row = (y / px(LINE_HEIGHT)) as usize;
+    if row >= tab.rows.count(buffer) {
+        return buffer.end();
     }
-
-    let text = buffer.line(line);
     let x = point.x - bounds.left() - scrolled.x - gutter_width(buffer.line_count());
-    let display = shape(display_text(text), window).closest_index_for_x(x.max(px(0.)));
-    Some(Position::new(line, source_offset(text, display)))
+    tab.rows.position_at(buffer, row, x, window, cx)
 }

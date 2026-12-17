@@ -1,11 +1,18 @@
-//! The right side of the window: the files that are open, as a row of tabs
-//! above the text, and the one being shown, for reading and editing, or a note saying
-//! why it can't be shown.
+//! The right side of the window: the files that are open, in one pane or in
+//! several side by side. Each pane has a row of tabs and, under it, the
+//! file of one of them, for reading and editing, or a note saying why it
+//! can't be shown.
 //!
+//! A file is open once however many tabs show it: [`OpenFile`] is the text
+//! and what is known about saving it, and a tab is what one pane sees of
+//! it, with its own caret and scroll position.
+//!
+//! - `panes` splits the editor and moves between panes.
 //! - `tabs` draws the row of tabs.
+//! - `rows` is the rows the text is drawn in, wrapped or not.
 //! - `display` is how a line is drawn and measured.
 //! - `commands` is what the keyboard, mouse and menus do to the text.
-//! - `find` is the bar for finding text in the file.
+//! - `find` is the bar for finding and replacing text in the file.
 //! - `input` receives typed text from the system, including text composed
 //!   with dead keys or an input method.
 //! - `saving` writes changes to disk, by itself a moment after each one,
@@ -15,6 +22,8 @@ mod commands;
 mod display;
 mod find;
 mod input;
+mod panes;
+mod rows;
 mod saving;
 mod tabs;
 
@@ -24,8 +33,10 @@ use std::{
 };
 
 use gpui::{
-    Context, Div, ElementInputHandler, FocusHandle, ListHorizontalSizingBehavior, ScrollHandle,
-    StyledText, Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px, uniform_list,
+    AnyElement, Context, Div, ElementInputHandler, FocusHandle, HighlightStyle,
+    ListHorizontalSizingBehavior, MouseButton, Pixels, ScrollHandle, ShapedLine, SharedString,
+    Stateful, StyledText, Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
+    uniform_list,
 };
 
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
@@ -35,6 +46,7 @@ use self::{
         display_offset, display_text, gutter_width, shape,
     },
     find::Find,
+    rows::{RIGHT_MARGIN, Rows, TextArea, piece, row_top},
     saving::Write,
 };
 use super::theme::theme;
@@ -43,6 +55,8 @@ use crate::model::{
     file_ops::{self, Stamp},
     find as find_model,
     syntax::{Highlighter, Language, TokenKind},
+    watch::DiskChange,
+    wrap,
 };
 
 /// Names an open file for as long as it is open. Its place among the tabs
@@ -51,16 +65,17 @@ use crate::model::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct FileId(u64);
 
-/// A file that is open in the editor: one tab.
+/// Names a pane for as long as it is there: its place in the row shifts
+/// when a pane before it goes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PaneId(u64);
+
+/// A file that is open in the editor. It is open once however many tabs
+/// show it, so they all show the same text and it is saved once.
 pub struct OpenFile {
     id: FileId,
     pub path: PathBuf,
     pub content: Content,
-    /// The selected text; just the caret when nothing is selected.
-    pub selection: Selection,
-    /// Where the text is scrolled to. New for every file, so each one starts
-    /// at the top left.
-    scroll: UniformListScrollHandle,
     /// What is known of the text for colouring it.
     highlighter: Highlighter,
     /// What the file looked like on disk when it was read or last saved.
@@ -94,8 +109,6 @@ impl OpenFile {
             id,
             path,
             content: Content::Loading,
-            selection: Selection::default(),
-            scroll: UniformListScrollHandle::new(),
             highlighter: Highlighter::default(),
             stamp: None,
             problem: None,
@@ -127,40 +140,110 @@ impl OpenFile {
     pub fn is_dirty(&self) -> bool {
         self.buffer().is_some_and(Buffer::is_dirty)
     }
+}
 
-    /// The selected text exactly as it is in the file, if any is selected.
-    pub fn selected_text(&self) -> Option<String> {
-        if self.selection.is_empty() {
-            return None;
+/// A tab: an open file as one pane shows it. Two panes showing the same
+/// file each have their own place in it.
+struct Tab {
+    file: FileId,
+    /// The selected text; just the caret when nothing is selected.
+    selection: Selection,
+    /// Where the text is scrolled to. New for every tab, so each one starts
+    /// at the top left.
+    scroll: UniformListScrollHandle,
+    /// The rows the text is drawn in.
+    rows: Rows,
+}
+
+impl Tab {
+    fn new(file: FileId) -> Self {
+        Self {
+            file,
+            selection: Selection::default(),
+            scroll: UniformListScrollHandle::new(),
+            rows: Rows::default(),
         }
-        Some(
-            self.buffer()?
-                .text_between(self.selection.start(), self.selection.end()),
-        )
     }
 }
 
-pub struct Editor {
-    /// The open files, in the order of their tabs.
-    files: Vec<OpenFile>,
-    /// Index in `files` of the one being shown. Means nothing while no file
-    /// is open.
+/// One of the panes that lie side by side, each with its own row of tabs
+/// and the text of one of them under it.
+struct Pane {
+    id: PaneId,
+    /// In the order they are drawn.
+    tabs: Vec<Tab>,
+    /// Index in `tabs` of the one being shown. Means nothing while the
+    /// pane has no tabs.
     active: usize,
-    next_id: u64,
     /// Where the row of tabs is scrolled to.
     tabs_scroll: ScrollHandle,
+    /// Keyboard focus of the text.
+    focus: FocusHandle,
+}
+
+impl Pane {
+    /// The tab being shown, if there is one.
+    fn tab(&self) -> Option<&Tab> {
+        self.tabs.get(self.active)
+    }
+
+    /// Where the tab of the file `id` is, if the pane has one.
+    fn tab_of(&self, id: FileId) -> Option<usize> {
+        self.tabs.iter().position(|tab| tab.file == id)
+    }
+}
+
+/// The column or the place across the row that moving up and down keeps
+/// to, over lines too short to reach it.
+#[derive(Debug, Clone, Copy, PartialEq)]
+enum Goal {
+    Column(usize),
+    X(Pixels),
+}
+
+pub struct Editor {
+    /// The open files, in the order they were opened.
+    files: Vec<OpenFile>,
+    /// The panes, from left to right. There is always one, even with
+    /// nothing open.
+    panes: Vec<Pane>,
+    /// Index in `panes` of the one that commands go to: the one last
+    /// clicked in or opened.
+    active_pane: usize,
+    next_id: u64,
+    /// Lines too long for the pane carry on on the next row.
+    word_wrap: bool,
+    /// Tabs that don't fit in the row carry on on a second row.
+    wrap_tabs: bool,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
-    focus: FocusHandle,
+    /// The pane with the keyboard went away: give it to the one that is
+    /// active now, when next drawn.
+    refocus: bool,
     /// The find bar, and what was found.
     find: Find,
     /// Text being composed with a dead key or an input method: a byte range
     /// of the line the caret is on.
     composing: Option<Range<usize>>,
-    /// The column that moving up and down keeps to, across shorter lines.
-    goal_column: Option<usize>,
+    /// What moving up and down keeps to.
+    goal: Option<Goal>,
     /// The user chose to quit without saving what could not be saved.
     quitting_unsaved: bool,
+}
+
+/// The tab being shown in the pane at `pane`, and the file it shows. Takes
+/// the fields it needs, not the editor, so that the rest of the editor can
+/// be changed alongside.
+fn shown_in<'a>(
+    panes: &'a mut [Pane],
+    pane: usize,
+    files: &'a mut [OpenFile],
+) -> Option<(&'a mut Tab, &'a mut OpenFile)> {
+    let pane = panes.get_mut(pane)?;
+    let tab = pane.tabs.get_mut(pane.active)?;
+    let id = tab.file;
+    let file = files.iter_mut().find(|file| file.id == id)?;
+    Some((tab, file))
 }
 
 impl Editor {
@@ -174,28 +257,74 @@ impl Editor {
             async {}
         })
         .detach();
-        Self {
+        let mut editor = Self {
             files: Vec::new(),
-            active: 0,
+            panes: Vec::new(),
+            active_pane: 0,
             next_id: 0,
-            tabs_scroll: ScrollHandle::new(),
+            word_wrap: false,
+            wrap_tabs: false,
             selecting: false,
-            focus: cx.focus_handle(),
-            find: Find::new(cx.focus_handle()),
+            refocus: false,
+            find: Find::new(cx.focus_handle(), cx.focus_handle()),
             composing: None,
-            goal_column: None,
+            goal: None,
             quitting_unsaved: false,
-        }
+        };
+        let pane = editor.new_pane(cx);
+        editor.panes.push(pane);
+        editor
     }
 
-    /// The file being shown, if any.
+    /// The tab being shown in the active pane, and its file.
+    fn shown(&self) -> Option<(&Tab, &OpenFile)> {
+        self.shown_at(self.active_pane)
+    }
+
+    /// The tab being shown in the pane at `pane`, and its file.
+    fn shown_at(&self, pane: usize) -> Option<(&Tab, &OpenFile)> {
+        let tab = self.panes.get(pane)?.tab()?;
+        Some((tab, self.file_by_id(tab.file)?))
+    }
+
+    /// The file being shown in the active pane, if any.
     pub fn file(&self) -> Option<&OpenFile> {
-        self.files.get(self.active)
+        self.shown().map(|(_, file)| file)
     }
 
-    /// The open files, in the order of their tabs.
-    pub fn files(&self) -> &[OpenFile] {
-        &self.files
+    /// The files open in the active pane, in the order of their tabs.
+    pub fn files(&self) -> Vec<&OpenFile> {
+        self.pane_files(self.active_pane)
+    }
+
+    /// The files open in the pane at `pane`, counting from the left, in the
+    /// order of their tabs.
+    pub fn pane_files(&self, pane: usize) -> Vec<&OpenFile> {
+        let Some(pane) = self.panes.get(pane) else {
+            return Vec::new();
+        };
+        pane.tabs
+            .iter()
+            .filter_map(|tab| self.file_by_id(tab.file))
+            .collect()
+    }
+
+    /// What is selected in the file being shown; just the caret when
+    /// nothing is.
+    pub fn selection(&self) -> Option<Selection> {
+        self.shown().map(|(tab, _)| tab.selection)
+    }
+
+    /// The selected text exactly as it is in the file, if any is selected.
+    pub fn selected_text(&self) -> Option<String> {
+        let (tab, file) = self.shown()?;
+        if tab.selection.is_empty() {
+            return None;
+        }
+        Some(
+            file.buffer()?
+                .text_between(tab.selection.start(), tab.selection.end()),
+        )
     }
 
     fn index_of(&self, id: FileId) -> Option<usize> {
@@ -229,45 +358,102 @@ impl Editor {
         paths
     }
 
-    /// Shows the file at `path`: in the tab it already has, or else in a new
-    /// one, reading it on a background thread.
+    /// Shows the file at `path` in the active pane: in the tab it already
+    /// has there, or else in a new one. A file that is not open yet is read
+    /// on a background thread.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        if let Some(index) = self.files.iter().position(|file| file.path == path) {
-            let id = self.files[index].id;
-            self.show(index, cx);
+        let pane = self.active_pane;
+        let known = self
+            .files
+            .iter()
+            .find(|file| file.path == path)
+            .map(|file| file.id);
+        if let Some(id) = known {
+            let index = match self.panes[pane].tab_of(id) {
+                Some(index) => index,
+                None => self.add_tab(pane, id),
+            };
+            self.show(pane, index, cx);
             // It may have been changed by something else since it was read.
             self.reload_if_changed(id, cx);
             return;
         }
         let id = FileId(self.next_id);
         self.next_id += 1;
-        // The new tab goes next to the one being shown.
-        let index = (self.active + 1).min(self.files.len());
-        self.files.insert(index, OpenFile::new(id, path));
-        self.show(index, cx);
+        self.files.push(OpenFile::new(id, path));
+        let index = self.add_tab(pane, id);
+        self.show(pane, index, cx);
         self.load(id, cx);
     }
 
-    /// Shows the open file `id` and gives its text the keyboard.
-    pub fn activate(&mut self, id: FileId, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.index_of(id) else {
-            return;
-        };
-        self.show(index, cx);
-        self.reload_if_changed(id, cx);
-        window.focus(&self.focus, cx);
+    /// Gives the pane at `pane` a tab for the file `id`, next to the one
+    /// being shown. Returns where it is.
+    fn add_tab(&mut self, pane: usize, id: FileId) -> usize {
+        let pane = &mut self.panes[pane];
+        let index = (pane.active + 1).min(pane.tabs.len());
+        pane.tabs.insert(index, Tab::new(id));
+        index
     }
 
-    /// Shows the file whose tab is at `index`.
-    fn show(&mut self, index: usize, cx: &mut Context<Self>) {
-        if index != self.active {
-            self.active = index;
-            self.selecting = false;
-            self.composing = None;
-            self.goal_column = None;
+    /// Shows the tab of the file `id` in the pane `pane` and gives its text
+    /// the keyboard.
+    pub fn activate(
+        &mut self,
+        pane: PaneId,
+        id: FileId,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.pane_index(pane) else {
+            return;
+        };
+        let Some(index) = self.panes[pane].tab_of(id) else {
+            return;
+        };
+        self.show(pane, index, cx);
+        self.reload_if_changed(id, cx);
+        window.focus(&self.panes[pane].focus, cx);
+    }
+
+    /// Shows the tab at `index` of the pane at `pane`, which becomes the
+    /// active one.
+    fn show(&mut self, pane: usize, index: usize, cx: &mut Context<Self>) {
+        if pane != self.active_pane || index != self.panes[pane].active {
+            self.active_pane = pane;
+            self.panes[pane].active = index;
+            self.forget_gesture();
         }
-        self.tabs_scroll.scroll_to_item(index);
+        self.panes[pane].tabs_scroll.scroll_to_item(index);
         cx.notify();
+    }
+
+    /// Drops what only means something for the text that had the keyboard:
+    /// a drag, text being composed, the column being kept to.
+    fn forget_gesture(&mut self) {
+        self.selecting = false;
+        self.composing = None;
+        self.goal = None;
+    }
+
+    /// Brings the selections of every tab of the file `id` back inside its
+    /// text, which may have got shorter under them.
+    fn clamp_selections(&mut self, id: FileId) {
+        let Some(buffer) = self
+            .files
+            .iter()
+            .find(|file| file.id == id)
+            .and_then(OpenFile::buffer)
+        else {
+            return;
+        };
+        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+            if tab.file == id {
+                tab.selection = Selection {
+                    anchor: buffer.clamp(tab.selection.anchor),
+                    head: buffer.clamp(tab.selection.head),
+                };
+            }
+        }
     }
 
     /// Reads the file `id` from disk on a background thread and shows what
@@ -305,18 +491,19 @@ impl Editor {
                     Err(error) => Content::Failed(error.to_string()),
                 };
                 file.highlighter = Highlighter::default();
-                // The text may be shorter than what was shown before.
-                if let Content::Text(buffer) = &file.content {
-                    file.selection = Selection {
-                        anchor: buffer.clamp(file.selection.anchor),
-                        head: buffer.clamp(file.selection.head),
-                    };
+                // The text may be shorter than what was shown before, and
+                // its rows are not the rows of the old text.
+                this.clamp_selections(id);
+                for tab in this.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+                    if tab.file == id {
+                        tab.rows.forget();
+                    }
                 }
                 // What was found in the old text is not where it was.
                 this.forget_matches();
                 if this.file().is_some_and(|shown| shown.id == id) {
                     this.composing = None;
-                    this.goal_column = None;
+                    this.goal = None;
                 }
                 cx.notify();
             })
@@ -366,23 +553,73 @@ impl Editor {
         }
     }
 
-    /// Takes away the tab of the file `id`, along with any changes in it
+    /// Takes in changes that something else made on disk: the open files
+    /// in the folders they were made in are looked at, and read again if
+    /// they are not as they were and have no changes of their own. What
+    /// the editor itself saved is as it was read, so it is left alone.
+    pub fn disk_changed(&mut self, change: &DiskChange, cx: &mut Context<Self>) {
+        if change.anything {
+            return self.reload_changed(cx);
+        }
+        let folders = change.folders();
+        let ids: Vec<FileId> = self
+            .files
+            .iter()
+            .filter(|file| {
+                file.path
+                    .parent()
+                    .is_some_and(|folder| folders.binary_search(&folder).is_ok())
+            })
+            .map(|file| file.id)
+            .collect();
+        for id in ids {
+            self.reload_if_changed(id, cx);
+        }
+    }
+
+    /// Closes the file `id` in every pane, along with any changes in it
     /// that are not saved: see `close` for the careful way.
     fn remove(&mut self, id: FileId, cx: &mut Context<Self>) {
         let Some(index) = self.index_of(id) else {
             return;
         };
         self.files.remove(index);
-        if index < self.active {
-            self.active -= 1;
-        } else if index == self.active {
-            // The tab after it, or else the last one, is shown instead.
-            self.active = index.min(self.files.len().saturating_sub(1));
-            self.selecting = false;
-            self.composing = None;
-            self.goal_column = None;
+        // From the right, so that a pane that goes does not shift the ones
+        // still to be looked at.
+        for pane in (0..self.panes.len()).rev() {
+            self.take_tab(pane, id);
         }
         cx.notify();
+    }
+
+    /// Takes the tab of the file `id` out of the pane at `pane_index`, if
+    /// it has one. A pane left with no tabs goes too, unless it is the only
+    /// one.
+    fn take_tab(&mut self, pane_index: usize, id: FileId) -> Option<Tab> {
+        let pane = &mut self.panes[pane_index];
+        let index = pane.tab_of(id)?;
+        let tab = pane.tabs.remove(index);
+        if index < pane.active {
+            pane.active -= 1;
+        } else if index == pane.active {
+            // The tab after it, or else the last one, is shown instead.
+            pane.active = index.min(pane.tabs.len().saturating_sub(1));
+            if pane_index == self.active_pane {
+                self.forget_gesture();
+            }
+        }
+        if self.panes[pane_index].tabs.is_empty() && self.panes.len() > 1 {
+            self.panes.remove(pane_index);
+            if pane_index < self.active_pane {
+                self.active_pane -= 1;
+            } else if pane_index == self.active_pane {
+                // The pane to its left takes over.
+                self.active_pane = pane_index.saturating_sub(1);
+                self.forget_gesture();
+                self.refocus = true;
+            }
+        }
+        Some(tab)
     }
 
     /// Follows a file or folder that was renamed from `old` to `new`.
@@ -415,9 +652,11 @@ impl Editor {
 
     // ---- Drawing ----
 
-    fn render_text(&self, file: &OpenFile, buffer: &Buffer, cx: &mut Context<Self>) -> Div {
-        let line_count = buffer.line_count();
-        let gutter_width = gutter_width(line_count);
+    /// The text of the file that the pane at `index` shows, which is `file`.
+    fn render_text(&self, index: usize, cx: &mut Context<Self>) -> Div {
+        let pane = &self.panes[index];
+        let id = pane.id;
+        let active = index == self.active_pane;
         let editor = cx.entity();
 
         // The font is set here, not on the list: the list measures its widest
@@ -429,42 +668,36 @@ impl Editor {
             .font_family(CODE_FONT)
             .text_size(px(FONT_SIZE))
             .cursor_text()
-            .track_focus(&self.focus)
+            .track_focus(&pane.focus)
             .key_context("Editor");
-        self.handle_commands(area, cx)
-            .child(
-                // Only the lines that are scrolled into view are built.
-                uniform_list(
-                    "file-lines",
-                    line_count,
-                    cx.processor(|this, range: Range<usize>, window, _| {
-                        this.render_lines(range, window)
-                    }),
-                )
-                .track_scroll(&file.scroll)
-                // Make every row as wide as the widest line, and scroll sideways.
-                .with_width_from_item(Some(buffer.widest_line()))
-                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .with_decoration(Gutter {
-                    width: gutter_width,
-                })
-                .size_full(),
-            )
+        self.handle_commands(id, area, cx)
+            .child(TextArea {
+                editor: editor.clone(),
+                pane: id,
+            })
             .child(
                 canvas(
                     |_, _, _| (),
                     move |bounds, _, window, cx| {
-                        // Typed text comes from the system through this.
-                        let focus = editor.read(cx).focus.clone();
-                        window.handle_input(
-                            &focus,
-                            ElementInputHandler::new(bounds, editor.clone()),
-                            cx,
-                        );
+                        // Typed text comes from the system through this,
+                        // to whichever pane has the keyboard.
+                        let focus = editor
+                            .read(cx)
+                            .pane_index(id)
+                            .map(|index| editor.read(cx).panes[index].focus.clone());
+                        if let Some(focus) = focus {
+                            window.handle_input(
+                                &focus,
+                                ElementInputHandler::new(bounds, editor.clone()),
+                                cx,
+                            );
+                        }
                         // Follows the mouse anywhere in the window while a
                         // selection is being dragged: the pointer may well
                         // leave the text.
-                        commands::follow_mouse(editor, window);
+                        if active {
+                            commands::follow_mouse(editor, window);
+                        }
                     },
                 )
                 .absolute()
@@ -474,10 +707,85 @@ impl Editor {
             )
     }
 
+    /// The list of rows of the file the pane `pane` shows, for a pane that
+    /// is `width` wide. Called once the pane has been laid out, since how
+    /// the lines wrap goes by its width.
+    fn render_rows(
+        &mut self,
+        pane: PaneId,
+        width: Pixels,
+        _window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let word_wrap = self.word_wrap;
+        let index = self.pane_index(pane)?;
+        let (tab, file) = shown_in(&mut self.panes, index, &mut self.files)?;
+        let buffer = file.buffer()?;
+        let gutter_width = gutter_width(buffer.line_count());
+
+        let scroll = tab.scroll.0.borrow().base_handle.clone();
+        let mut offset = scroll.offset();
+        let top_line = tab.rows.line_at((-offset.y / px(LINE_HEIGHT)) as usize).0;
+        let wrap_width = word_wrap.then(|| width - gutter_width - px(RIGHT_MARGIN));
+        let rewrapped = tab.rows.set_width(wrap_width);
+        tab.rows.refresh(buffer, cx);
+        if rewrapped {
+            // The line that was at the top stays there, whichever row it is
+            // on now; wrapped text does not scroll sideways.
+            offset.y = -row_top(tab.rows.first_row(top_line));
+            if tab.rows.wraps() {
+                offset.x = px(0.);
+            }
+            scroll.set_offset(offset);
+        }
+
+        // Only the rows that are scrolled into view are built.
+        let list = uniform_list(
+            ("file-lines", pane.0),
+            tab.rows.count(buffer),
+            cx.processor(move |this, range: Range<usize>, window, cx| {
+                this.render_lines(pane, range, window, cx)
+            }),
+        )
+        .track_scroll(&tab.scroll)
+        .with_decoration(Gutter {
+            width: gutter_width,
+            editor: cx.entity(),
+            pane,
+        })
+        .size_full();
+        let list = if tab.rows.wraps() {
+            list
+        } else {
+            // Make every row as wide as the widest line, and scroll sideways.
+            list.with_width_from_item(Some(buffer.widest_line()))
+                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
+        };
+        Some(list.into_any_element())
+    }
+
+    /// The line number to draw beside each of the rows `rows` of the pane
+    /// `pane`: none for a row that carries a line on.
+    pub(super) fn row_numbers(&self, pane: PaneId, rows: Range<usize>) -> Vec<Option<usize>> {
+        let shown = self
+            .pane_index(pane)
+            .and_then(|index| self.shown_at(index))
+            .and_then(|(tab, file)| Some((tab, file.buffer()?)));
+        let Some((tab, buffer)) = shown else {
+            return Vec::new();
+        };
+        let count = tab.rows.count(buffer);
+        rows.map(|row| {
+            let (line, row_in_line) = tab.rows.line_at(row);
+            (row < count && row_in_line == 0).then_some(line + 1)
+        })
+        .collect()
+    }
+
     /// The coloured pieces of line `line` of the file being shown, as their
     /// text and kind. For tests.
     pub fn line_tokens(&mut self, line: usize) -> Vec<(String, TokenKind)> {
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some((_, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return Vec::new();
         };
         let Content::Text(buffer) = &mut file.content else {
@@ -496,11 +804,28 @@ impl Editor {
             .collect()
     }
 
-    fn render_lines(&mut self, range: Range<usize>, window: &mut Window) -> Vec<Div> {
+    /// The rows `range` of the file the pane `pane` shows.
+    fn render_lines(
+        &mut self,
+        pane: PaneId,
+        range: Range<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Vec<Div> {
         let theme = theme();
-        let focused = self.focus.is_focused(window);
-        let Some(file) = self.files.get_mut(self.active) else {
+        let Some(index) = self.pane_index(pane) else {
             return Vec::new();
+        };
+        let focused = self.panes[index].focus.is_focused(window);
+        let searched = self.find.searched_file();
+        let Some((tab, file)) = shown_in(&mut self.panes, index, &mut self.files) else {
+            return Vec::new();
+        };
+        // What was found is marked wherever that file is shown.
+        let matches: &[find_model::Match] = if searched == Some(file.id) {
+            &self.find.matches
+        } else {
+            &[]
         };
         let Content::Text(buffer) = &mut file.content else {
             return Vec::new();
@@ -513,17 +838,40 @@ impl Editor {
             highlighter.invalidate_from(line);
         }
         let buffer = &*buffer;
+        let rows = &tab.rows;
         let mut tokens = Vec::new();
-        let matches = self.find.matches.as_slice();
         let gutter_width = gutter_width(buffer.line_count());
-        let selection = file.selection;
-        let range = range.start.min(buffer.line_count())..range.end.min(buffer.line_count());
-        let measuring = range.len() == 1;
+        // Another pane may have made the text shorter since this one's
+        // selection was set.
+        let selection = Selection {
+            anchor: buffer.clamp(tab.selection.anchor),
+            head: buffer.clamp(tab.selection.head),
+        };
+        let count = rows.count(buffer);
+        let range = range.start.min(count)..range.end.min(count);
+        let measuring = !rows.wraps() && range.len() == 1;
 
-        range
-            .map(|index| {
-                let line = buffer.line(index);
-                let text = display_text(line);
+        // What is worked out once for a line, however many rows it takes.
+        struct Line {
+            index: usize,
+            display: SharedString,
+            colors: Vec<(Range<usize>, HighlightStyle)>,
+            breaks: Vec<usize>,
+        }
+        let mut current: Option<Line> = None;
+        let mut drawn = Vec::with_capacity(range.len());
+
+        for row in range {
+            let (index, row_in_line) = rows.line_at(row);
+            if index >= buffer.line_count() {
+                break;
+            }
+            let line = buffer.line(index);
+            if current
+                .as_ref()
+                .is_none_or(|current| current.index != index)
+            {
+                let display = display_text(line);
                 // The list asks for the widest line by itself, to measure
                 // it, wherever it is in the file. Colours don't change its
                 // width, so it is not worth reading all the lines above it
@@ -533,70 +881,115 @@ impl Editor {
                 } else {
                     highlighter.tokens(buffer, index, &mut tokens);
                 }
-                let colors = display_colors(line, &tokens);
-                let line_matches = find_model::on_line(matches, index);
-                let needs_layout = selection.in_line(index, line.len()).is_some()
-                    || (focused && selection.head.line == index)
-                    || !line_matches.is_empty();
-                let shaped = needs_layout.then(|| shape(text.clone(), window));
+                let mut breaks = Vec::new();
+                rows.breaks(&display, &mut breaks, cx);
+                current = Some(Line {
+                    index,
+                    colors: display_colors(line, &tokens),
+                    display,
+                    breaks,
+                });
+            }
+            let Some(parts) = &current else { break };
+            let row_in_line = row_in_line.min(parts.breaks.len());
+            let last_row = row_in_line == parts.breaks.len();
+            // The part of the line, as it is drawn, that is on this row.
+            let span = wrap::row_range(&parts.breaks, row_in_line, parts.display.len());
+            let text = piece(&parts.display, &span);
+            let colors: Vec<(Range<usize>, HighlightStyle)> = parts
+                .colors
+                .iter()
+                .filter(|(range, _)| range.start < span.end && range.end > span.start)
+                .map(|(range, style)| {
+                    let start = range.start.max(span.start) - span.start;
+                    let end = range.end.min(span.end) - span.start;
+                    (start..end, *style)
+                })
+                .collect();
 
-                // Every place the words being searched for are; the selected
-                // one is drawn as the selection, over this.
-                let found: Vec<Div> = line_matches
-                    .iter()
-                    .zip(std::iter::repeat(shaped.as_ref()))
-                    .filter_map(|(found, shaped)| {
-                        let shaped = shaped?;
-                        let start = shaped.x_for_index(display_offset(line, found.range.start));
-                        let end = shaped.x_for_index(display_offset(line, found.range.end));
+            let line_matches = find_model::on_line(matches, index);
+            let selected = selection
+                .in_line(index, line.len())
+                .map(|(range, continues)| {
+                    let range = display_offset(line, range.start)..display_offset(line, range.end);
+                    (range, continues)
+                });
+            let head = (focused && selection.head.line == index)
+                .then(|| display_offset(line, selection.head.offset))
+                .filter(|head| wrap::row_of(&parts.breaks, *head) == row_in_line);
+            let needs_layout = selected.is_some() || head.is_some() || !line_matches.is_empty();
+            let shaped = needs_layout.then(|| shape(text.clone(), window));
+            // How far along the row a place in the line is drawn; a place
+            // on another row is at the nearer end of this one.
+            let x_of = |shaped: &ShapedLine, at: usize| {
+                shaped.x_for_index(at.clamp(span.start, span.end) - span.start)
+            };
+
+            // Every place the words being searched for are; the selected
+            // one is drawn as the selection, over this.
+            let found: Vec<Div> = line_matches
+                .iter()
+                .filter_map(|found| {
+                    let shaped = shaped.as_ref()?;
+                    let start = display_offset(line, found.range.start);
+                    let end = display_offset(line, found.range.end);
+                    if end <= span.start || start >= span.end {
+                        return None;
+                    }
+                    let left = x_of(shaped, start);
+                    Some(
+                        div()
+                            .absolute()
+                            .top_0()
+                            .left(gutter_width + left)
+                            .w(x_of(shaped, end) - left)
+                            .h_full()
+                            .bg(theme.found),
+                    )
+                })
+                .collect();
+            let highlight =
+                selected
+                    .zip(shaped.as_ref())
+                    .and_then(|((range, continues), shaped)| {
+                        let start = range.start.max(span.start);
+                        let end = range.end.min(span.end);
+                        // Shows that the line break is selected too.
+                        let line_break = continues && last_row;
+                        if start > end || (start == end && !line_break) {
+                            return None;
+                        }
+                        let left = x_of(shaped, start);
+                        let mut width = x_of(shaped, end) - left;
+                        if line_break {
+                            width += px(CHAR_WIDTH);
+                        }
                         Some(
                             div()
                                 .absolute()
                                 .top_0()
-                                .left(gutter_width + start)
-                                .w(end - start)
+                                .left(gutter_width + left)
+                                .w(width)
                                 .h_full()
-                                .bg(theme.found),
+                                .bg(theme.selection),
                         )
-                    })
-                    .collect();
-                let highlight = selection
-                    .in_line(index, line.len())
-                    .zip(shaped.as_ref())
-                    .map(|((range, continues), shaped)| {
-                        let start = shaped.x_for_index(display_offset(line, range.start));
-                        let mut end = shaped.x_for_index(display_offset(line, range.end));
-                        if continues {
-                            // Shows that the line break is selected too.
-                            end += px(CHAR_WIDTH);
-                        }
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(gutter_width + start)
-                            .w(end - start)
-                            .h_full()
-                            .bg(theme.selection)
                     });
-                let caret = shaped
-                    .as_ref()
-                    .filter(|_| focused && selection.head.line == index)
-                    .map(|shaped| {
-                        let x = shaped.x_for_index(display_offset(line, selection.head.offset));
-                        div()
-                            .absolute()
-                            .top_0()
-                            .left(gutter_width + x)
-                            .w(px(2.))
-                            .h_full()
-                            .bg(theme.text)
-                    });
+            let caret = head.zip(shaped.as_ref()).map(|(head, shaped)| {
+                div()
+                    .absolute()
+                    .top_0()
+                    .left(gutter_width + x_of(shaped, head))
+                    .w(px(2.))
+                    .h_full()
+                    .bg(theme.text)
+            });
+            drawn.push(
                 div()
                     .relative()
                     .h(px(LINE_HEIGHT))
                     // Room for the line number, which the gutter draws.
                     .pl(gutter_width)
-                    .pr_4()
+                    .pr(px(RIGHT_MARGIN))
                     .flex()
                     .items_center()
                     .children(found)
@@ -607,32 +1000,50 @@ impl Editor {
                             .whitespace_nowrap()
                             .child(StyledText::new(text).with_highlights(colors)),
                     )
-                    .children(caret)
-            })
-            .collect()
+                    .children(caret),
+            );
+        }
+        drawn
     }
-}
 
-impl Render for Editor {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// The pane at `index`: its tabs, and under them the file being shown.
+    fn render_pane(
+        &mut self,
+        index: usize,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
         let theme = theme();
-        let area = div().flex_1().min_w_0().h_full().flex().flex_col();
+        let id = self.panes[index].id;
+        let active = index == self.active_pane;
+        let area = div()
+            .id(("pane", id.0))
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .when(index > 0, |area| {
+                area.border_l_1().border_color(theme.border)
+            })
+            // A click anywhere in a pane makes it the one commands go to.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, _, window, cx| this.focus_pane(id, window, cx)),
+            );
         // The bar is drawn beside the text, not inside it, so that keys
         // typed in the bar are not also keys for the text.
-        let find_bar = if self.find.open && self.file().is_some_and(|file| file.buffer().is_some())
-        {
-            self.refresh_matches();
-            Some(self.render_find(window, cx))
-        } else {
-            // Nothing is marked in the text while the bar is hidden.
-            self.forget_matches();
-            None
+        let has_text = self
+            .shown_at(index)
+            .is_some_and(|(_, file)| file.buffer().is_some());
+        let find_bar = (active && self.find.open && has_text).then(|| self.render_find(window, cx));
+        let Some((_, file)) = self.shown_at(index) else {
+            return area;
         };
-        let Some(file) = self.file() else { return area };
 
         let body = match &file.content {
             Content::Loading => div().flex_1(),
-            Content::Text(buffer) => self.render_text(file, buffer, cx),
+            Content::Text(_) => self.render_text(index, cx),
             Content::Binary => render_note("This file is binary, so it can't be shown.".into()),
             Content::TooLarge(size) => render_note(format!(
                 "This file is too large to show ({}; the limit is {}).",
@@ -673,7 +1084,7 @@ impl Render for Editor {
                     not_saved.map(|note| div().truncate().text_color(theme.warning).child(note)),
                 )
         });
-        area.child(self.render_tabs(cx))
+        area.child(self.render_tabs(index, cx))
             .child(
                 div()
                     .relative()
@@ -685,6 +1096,24 @@ impl Render for Editor {
                     .children(find_bar),
             )
             .children(notes)
+    }
+}
+
+impl Render for Editor {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if std::mem::take(&mut self.refocus) {
+            window.focus(&self.panes[self.active_pane].focus, cx);
+        }
+        if self.find.open && self.file().is_some_and(|file| file.buffer().is_some()) {
+            self.refresh_matches();
+        } else {
+            // Nothing is marked in the text while the bar is hidden.
+            self.forget_matches();
+        }
+        let panes: Vec<Stateful<Div>> = (0..self.panes.len())
+            .map(|index| self.render_pane(index, window, cx))
+            .collect();
+        div().flex_1().min_w_0().h_full().flex().children(panes)
     }
 }
 

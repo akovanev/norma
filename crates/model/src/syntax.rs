@@ -1,5 +1,5 @@
 //! Syntax colouring: splits a line of code into tokens by kind, for Python,
-//! JavaScript, TypeScript, JSON, HTML and Markdown.
+//! JavaScript, TypeScript, JSON, HTML, Markdown, Rust and C#.
 //!
 //! Each language has a small hand-written lexer that reads one line at a
 //! time. What a line starts inside (a block comment, a triple-quoted
@@ -10,8 +10,12 @@
 //! The lexers are shallow on purpose: they know words and brackets, not
 //! grammar. See the notes on each for what they leave out.
 
+mod csharp;
+mod rust;
+
 use std::{ops::Range, path::Path};
 
+use self::{csharp::Cs, rust::Rust};
 use crate::buffer::Buffer;
 
 /// A line longer than this many bytes is not coloured: it would be read in
@@ -26,12 +30,14 @@ pub enum Language {
     Json,
     Html,
     Markdown,
+    Rust,
+    CSharp,
 }
 
 impl Language {
     /// The language of the file at `path`, going by its extension.
     pub fn of(path: &Path) -> Option<Self> {
-        const EXTENSIONS: [(&str, Language); 17] = [
+        const EXTENSIONS: [(&str, Language); 20] = [
             ("py", Language::Python),
             ("pyi", Language::Python),
             ("pyw", Language::Python),
@@ -49,6 +55,9 @@ impl Language {
             ("htm", Language::Html),
             ("md", Language::Markdown),
             ("markdown", Language::Markdown),
+            ("rs", Language::Rust),
+            ("cs", Language::CSharp),
+            ("csx", Language::CSharp),
         ];
         let extension = path.extension()?.to_str()?;
         EXTENSIONS
@@ -98,6 +107,8 @@ enum State {
     Js(Js),
     Html(Html),
     Md(Md),
+    Rust(Rust),
+    Cs(Cs),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -251,6 +262,20 @@ fn lex(language: Language, state: State, line: &str, out: &mut Vec<Token>) -> St
             };
             State::Md(markdown(lexer, state))
         }
+        Language::Rust => {
+            let state = match state {
+                State::Rust(state) => state,
+                _ => Rust::Code,
+            };
+            State::Rust(rust::rust(lexer, state))
+        }
+        Language::CSharp => {
+            let state = match state {
+                State::Cs(state) => state,
+                _ => Cs::Code,
+            };
+            State::Cs(csharp::csharp(lexer, state))
+        }
     }
 }
 
@@ -365,6 +390,37 @@ impl<'a> Lexer<'a> {
             } else {
                 break;
             }
+        }
+        self.push(start, TokenKind::Number);
+    }
+
+    /// Reads a number where a dot may also be a range or a call: `1..5`,
+    /// `1.max(2)`. A dot is part of the number only before a digit.
+    fn number_in_code(&mut self) {
+        let start = self.pos;
+        let hex = self.starts_with("0x") || self.starts_with("0X");
+        let mut seen_dot = false;
+        // Letters other than the `e` of an exponent: a suffix, as in `1usize`.
+        let mut suffix = false;
+        while let Some(byte) = self.peek() {
+            let digit_next = self.at(1).is_some_and(|next| next.is_ascii_digit());
+            let before = if self.pos > start {
+                self.bytes[self.pos - 1]
+            } else {
+                0
+            };
+            let part = match byte {
+                b'.' => !hex && !seen_dot && !suffix && digit_next && before != b'.',
+                b'+' | b'-' => !hex && !suffix && matches!(before, b'e' | b'E') && digit_next,
+                b'_' => true,
+                _ => byte.is_ascii_alphanumeric(),
+            };
+            if !part {
+                break;
+            }
+            seen_dot |= byte == b'.';
+            suffix |= byte.is_ascii_alphabetic() && !matches!(byte, b'e' | b'E');
+            self.pos += 1;
         }
         self.push(start, TokenKind::Number);
     }
@@ -1395,7 +1451,9 @@ mod tests {
             Some(Language::Markdown)
         );
         assert_eq!(Language::of(Path::new("index.html")), Some(Language::Html));
-        assert_eq!(Language::of(Path::new("main.rs")), None);
+        assert_eq!(Language::of(Path::new("main.rs")), Some(Language::Rust));
+        assert_eq!(Language::of(Path::new("App.cs")), Some(Language::CSharp));
+        assert_eq!(Language::of(Path::new("main.go")), None);
         assert_eq!(Language::of(Path::new("Makefile")), None);
     }
 
@@ -1682,6 +1740,14 @@ mod tests {
             (Language::Json, "{\"é\": \"ü\\é\"}"),
             (Language::Html, "<p é=\"ü\">✓ &é; <!-- ñ --></p>"),
             (Language::Markdown, "✓ *é* **ü** `ñ` [ö](é) \\é _é"),
+            (
+                Language::Rust,
+                "let é = 'ü'; r#\"ñ\"# b'é 'ö /* ✓ */ \"é\\ü\" 'é",
+            ),
+            (
+                Language::CSharp,
+                "var é = 'ü' + @\"ñ\"\"ö\" + $\"\"\"✓\"\"\"; // é",
+            ),
         ];
         for (language, line) in samples {
             let mut out = Vec::new();
@@ -1695,6 +1761,203 @@ mod tests {
                 end = token.range.end;
             }
         }
+    }
+
+    #[test]
+    fn rust_words_numbers_and_macros() {
+        has(
+            Language::Rust,
+            "pub fn total(items: &[u32]) -> usize { items.len() + MAX } // sum",
+            &[
+                ("pub", Keyword),
+                ("fn", Keyword),
+                ("total", Function),
+                ("items", Variable),
+                ("u32", Type),
+                ("usize", Type),
+                ("len", Function),
+                ("MAX", Variable),
+                ("// sum", Comment),
+            ],
+        );
+        has(
+            Language::Rust,
+            "if let Some(x) = map.get(&key) { return println!(\"{x}\"); }",
+            &[
+                ("if", Control),
+                ("let", Keyword),
+                ("Some", Type),
+                ("return", Control),
+                ("println!", Function),
+                ("\"{x}\"", String),
+            ],
+        );
+        // A dot is part of a number only before a digit.
+        has(
+            Language::Rust,
+            "for i in 1..10 { a = 1.5e-3f64 + 2.max(3) + 0xff_u8 + 1usize-1 }",
+            &[
+                ("1", Number),
+                ("10", Number),
+                ("1.5e-3f64", Number),
+                ("2", Number),
+                ("max", Function),
+                ("0xff_u8", Number),
+                ("1usize", Number),
+            ],
+        );
+        has(
+            Language::Rust,
+            "#[derive(Debug, Clone)] struct A; #![allow(x = \"]\")] a != b; r#type",
+            &[
+                ("#[derive(Debug, Clone)]", Attribute),
+                ("struct", Keyword),
+                ("A", Type),
+                ("#![allow(x = \"]\")]", Attribute),
+                ("a", Variable),
+                ("r#type", Variable),
+            ],
+        );
+    }
+
+    #[test]
+    fn rust_characters_and_lifetimes() {
+        has(
+            Language::Rust,
+            "fn f<'a>(x: &'a str, c: char) -> &'static str { 'a'; '\\''; '\\u{1F600}'; b'x'; 'é' }",
+            &[
+                ("'a", Keyword),
+                ("'static", Keyword),
+                ("'a'", String),
+                ("'\\''", String),
+                ("'\\u{1F600}'", String),
+                ("b'x'", String),
+                ("'é'", String),
+                ("str", Type),
+            ],
+        );
+        let found = tokens(Language::Rust, "impl<'a> A<'a> { 'outer: loop {} }");
+        assert!(!found.iter().any(|(_, kind)| *kind == String), "{found:?}");
+    }
+
+    #[test]
+    fn rust_strings_and_comments_run_over_lines() {
+        has(
+            Language::Rust,
+            "let a = \"one\ntwo \\\" still\nend\"; let b = 1;",
+            &[
+                ("\"one", String),
+                ("two \\\" still", String),
+                ("end\"", String),
+                ("b", Variable),
+                ("1", Number),
+            ],
+        );
+        has(
+            Language::Rust,
+            "let a = r##\"one \"# not yet\ntwo\"## + br\"x\\\" + c\"y\"; b",
+            &[
+                ("r##\"one \"# not yet", String),
+                ("two\"##", String),
+                ("br\"x\\\"", String),
+                ("c\"y\"", String),
+                ("b", Variable),
+            ],
+        );
+        // Block comments nest.
+        has(
+            Language::Rust,
+            "a /* one /* two\nstill */ in\ndone */ b",
+            &[
+                ("a", Variable),
+                ("/* one /* two", Comment),
+                ("still */ in", Comment),
+                ("done */", Comment),
+                ("b", Variable),
+            ],
+        );
+    }
+
+    #[test]
+    fn csharp_words_calls_and_numbers() {
+        has(
+            Language::CSharp,
+            "public static async Task<int> CountAsync(string path, int limit = 10) // n",
+            &[
+                ("public", Keyword),
+                ("static", Keyword),
+                ("async", Keyword),
+                ("Task", Type),
+                ("int", Type),
+                ("CountAsync", Function),
+                ("string", Type),
+                ("path", Variable),
+                ("10", Number),
+                ("// n", Comment),
+            ],
+        );
+        has(
+            Language::CSharp,
+            "foreach (var x in list.Items) { return new Thing(x.Name, 1.5f, 0xFFUL, 1_000m); }",
+            &[
+                ("foreach", Control),
+                ("var", Keyword),
+                ("in", Keyword),
+                ("Items", Variable),
+                ("return", Control),
+                ("new", Keyword),
+                ("Thing", Type),
+                ("Name", Variable),
+                ("1.5f", Number),
+                ("0xFFUL", Number),
+                ("1_000m", Number),
+            ],
+        );
+        has(
+            Language::CSharp,
+            "  #region Setup\nConsole.WriteLine(@class, 'x', '\\'', 1..^2);",
+            &[
+                ("#region", Control),
+                ("Setup", Type),
+                ("Console", Type),
+                ("WriteLine", Function),
+                ("@class", Variable),
+                ("'x'", String),
+                ("'\\''", String),
+                ("1", Number),
+                ("2", Number),
+            ],
+        );
+    }
+
+    #[test]
+    fn csharp_strings_and_comments_run_over_lines() {
+        has(
+            Language::CSharp,
+            "var a = @\"one \"\"quoted\"\"\ntwo\" + $\"hi {name}\" + \"x\\\"y\"; b",
+            &[
+                ("@\"one \"\"quoted\"\"", String),
+                ("two\"", String),
+                ("$\"hi {name}\"", String),
+                ("\"x\\\"y\"", String),
+                ("b", Variable),
+            ],
+        );
+        has(
+            Language::CSharp,
+            "var a = $\"\"\"\n  one \"\" two\n  \"\"\"; var b = \"\"\"\"\"\"; /* c\nd */ e",
+            &[
+                ("$\"\"\"", String),
+                ("  one \"\" two", String),
+                ("  \"\"\"", String),
+                ("\"\"\"\"\"\"", String),
+                ("/* c", Comment),
+                ("d */", Comment),
+                ("e", Variable),
+            ],
+        );
+        // A string in plain quotes ends with its line.
+        has(Language::CSharp, "a = \"open\nb", &[("b", Variable)]);
     }
 
     #[test]

@@ -109,9 +109,9 @@ pub fn in_a_file() {
     // caret of the text alone otherwise.
     ui.editor(|editor, window, cx| editor.set_find_query("LINE", window, cx));
     assert_eq!(ui.found().as_deref(), Some("1 of 1"));
-    ui.click(FIND_BAR_RIGHT - 98., FIND_BAR_Y);
+    ui.click(FIND_BAR_RIGHT - 124., FIND_BAR_Y);
     assert_eq!(ui.found().as_deref(), Some("No results"));
-    ui.click(FIND_BAR_RIGHT - 98., FIND_BAR_Y);
+    ui.click(FIND_BAR_RIGHT - 124., FIND_BAR_Y);
     assert_eq!(ui.found().as_deref(), Some("1 of 1"));
     ui.editor(|editor, window, cx| editor.set_find_query("indented", window, cx));
     let first = ui.caret();
@@ -148,3 +148,88 @@ pub fn in_a_file() {
 /// window used by the tests. Its buttons are 22 wide with 4 between them.
 const FIND_BAR_RIGHT: f32 = 900. - 20.;
 const FIND_BAR_Y: f32 = 28. + 30. + 17.;
+
+pub fn replacing() {
+    let mut ui = Ui::new("replacing");
+    let root = ui.project();
+    let pets = root.join("pets.txt");
+    // Lines that end in different ways, as in a file put together from
+    // two; replacing must not make them alike.
+    std::fs::write(&pets, "cat cats\r\nCat scat\nthe cat\n").unwrap();
+    ui.open_folders(&[&root]);
+    ui.click_row("pets.txt");
+    ui.click(TEXT_LEFT + 1., line_y(0));
+
+    // The shortcut shows the bar with its second row. Typing what to find
+    // selects the first place; Tab goes to what to put instead.
+    ui.key(if cfg!(target_os = "macos") {
+        "cmd-alt-f"
+    } else {
+        "ctrl-h"
+    });
+    assert!(ui.editor(|editor, _, _| editor.is_replacing()));
+    ui.type_text("cat");
+    assert_eq!(ui.found().as_deref(), Some("1 of 5"));
+    ui.key("tab");
+    ui.type_text("dog");
+    // Nothing typed in the bar went into the file.
+    assert_eq!(ui.lines()[0], "cat cats");
+    ui.screenshot("typed");
+
+    // Enter in the second field replaces the selected place and selects
+    // the next one.
+    ui.key("enter");
+    assert_eq!(ui.lines()[0], "dog cats");
+    assert_eq!(ui.selected().as_deref(), Some("cat"));
+    assert_eq!(ui.caret(), (0, 7));
+    assert_eq!(ui.found().as_deref(), Some("1 of 4"));
+    ui.screenshot("one-replaced");
+
+    // Only whole words ("W"): not "cats" or "scat". Only in small letters
+    // too ("Aa"): one place is left, the last line's. Each selects the
+    // first place left from the selection on.
+    ui.click(FIND_BAR_RIGHT - 98., FIND_BAR_Y);
+    assert_eq!(ui.found().as_deref(), Some("1 of 2"));
+    assert_eq!(ui.selected().as_deref(), Some("Cat"));
+    ui.click(FIND_BAR_RIGHT - 124., FIND_BAR_Y);
+    assert_eq!(ui.found().as_deref(), Some("1 of 1"));
+    assert_eq!(ui.caret(), (2, 7));
+    ui.screenshot("whole-word");
+    ui.click(FIND_BAR_RIGHT - 98., FIND_BAR_Y);
+    ui.click(FIND_BAR_RIGHT - 124., FIND_BAR_Y);
+    assert_eq!(ui.found().as_deref(), Some("4 of 4"));
+
+    // "All" replaces the rest, whatever their capitals, and says there
+    // are none left.
+    let replaced = ui.editor(|editor, window, cx| editor.replace_all(window, cx));
+    assert_eq!(replaced, 4);
+    assert_eq!(ui.lines(), ["dog dogs", "dog sdog", "the dog", ""]);
+    assert_eq!(ui.found().as_deref(), Some("No results"));
+    ui.screenshot("all-replaced");
+
+    // The line endings are as they were, in what is saved.
+    ui.wait_for_auto_save();
+    assert_eq!(
+        std::fs::read_to_string(&pets).unwrap(),
+        "dog dogs\r\ndog sdog\nthe dog\n"
+    );
+
+    // One undo takes back all of "All"; the next, the single one before.
+    ui.key("escape");
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines(), ["dog cats", "Cat scat", "the cat", ""]);
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[0], "cat cats");
+
+    // A read-only file is searched but not changed.
+    std::fs::write(root.join("latin1.txt"), b"caf\xe9 cat\n").unwrap();
+    ui.editor(|editor, _, cx| editor.open(root.join("latin1.txt"), cx));
+    ui.draw();
+    ui.editor(|editor, window, cx| editor.open_replace(window, cx));
+    ui.editor(|editor, window, cx| editor.set_find_query("cat", window, cx));
+    assert_eq!(ui.found().as_deref(), Some("1 of 1"));
+    let replaced = ui.editor(|editor, window, cx| editor.replace_all(window, cx));
+    assert_eq!(replaced, 0);
+    ui.editor(|editor, window, cx| editor.replace_next(window, cx));
+    assert!(ui.lines()[0].ends_with(" cat"));
+}

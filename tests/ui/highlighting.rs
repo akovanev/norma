@@ -40,6 +40,24 @@ pub fn languages() {
     assert_eq!(ui.colors(11), "# not a heading:String");
     ui.screenshot("markdown");
 
+    ui.click_row("lib.rs");
+    // Block comments nest, and a raw string runs over lines.
+    assert_eq!(ui.colors(4), "   an area */ and a name. */:Comment");
+    assert_eq!(ui.colors(14), "that runs on\"#:String");
+    assert_eq!(ui.colors(5), "#[derive(Debug, Clone)]:Attribute");
+    let declared = ui.colors(6);
+    assert!(declared.contains("Circle:Type") && declared.contains("'a:Keyword"));
+    assert!(ui.colors(22).contains("'a':String"));
+    ui.screenshot("rust");
+
+    ui.click_row("Program.cs");
+    assert_eq!(ui.colors(5), "       which is round. */:Comment");
+    // A verbatim string runs over lines, with doubled quotes inside.
+    assert_eq!(ui.colors(15), "that runs on\":String");
+    let method = ui.colors(10);
+    assert!(method.contains("double:Type") && method.contains("Area:Function"));
+    ui.screenshot("csharp");
+
     // A file in no known language is left plain.
     ui.click_row("notes.txt");
     assert_eq!(ui.colors(0), "");

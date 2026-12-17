@@ -8,4 +8,6 @@ pub mod find;
 pub mod paths;
 pub mod syntax;
 pub mod text_field;
+pub mod watch;
 pub mod workspace_file;
+pub mod wrap;

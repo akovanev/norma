@@ -6,8 +6,11 @@
 //! framework has to run on the main thread.
 //!
 //! Set `ORION_SCREENSHOTS=<dir>` to also save what the window shows at
-//! points along the way as PNG files (macOS and Linux only).
+//! points along the way as PNG files (macOS and Linux only), and
+//! `ORION_UI_ONLY=<words>` to run only the scenarios with those words in
+//! their name.
 
+mod assistant;
 mod changes;
 mod context_menu;
 mod editing;
@@ -16,6 +19,7 @@ mod folding;
 mod harness;
 mod highlighting;
 mod menus;
+mod navigating;
 mod resizing;
 mod selecting;
 mod source_control;
@@ -91,6 +95,14 @@ fn main() {
         ("wrapping: long lines on several rows", wrapping::word_wrap),
         ("wrapping: deep in a long file", wrapping::deep_in_a_file),
         ("folding: parts of the text under a line", folding::folding),
+        (
+            "navigating: go to file and line, back and forward",
+            navigating::files_and_lines,
+        ),
+        (
+            "navigating: definitions, implementations, references",
+            navigating::names,
+        ),
         ("splitting: panes side by side", splitting::side_by_side),
         ("splitting: tabs on several rows", splitting::wrapped_tabs),
         (
@@ -148,8 +160,64 @@ fn main() {
             "theming: dark, light and the system's",
             theming::dark_and_light,
         ),
+        (
+            "assistant: a conversation drawn as Markdown, with tools",
+            assistant::drawing,
+        ),
+        (
+            "assistant: a message of several lines, typed and selected",
+            assistant::typing,
+        ),
+        (
+            "assistant: its width, the terminals beside it, another folder",
+            assistant::layout,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: a conversation with a stand-in for Claude Code",
+            assistant::talking,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: the menu of models, Claude Code's and Ollama's",
+            assistant::models,
+        ),
+        (
+            "assistant: a model of Ollama's reads a file, once allowed",
+            assistant::reading,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: a picture pasted into a message and sent with it",
+            assistant::pictures,
+        ),
+        (
+            "assistant: what was said, selected and copied",
+            assistant::selecting,
+        ),
+        (
+            "assistant: the list of chats in a tab of its own",
+            assistant::history_tab,
+        ),
+        (
+            "assistant: providers that are not there",
+            assistant::no_providers,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: chats kept with the workspace",
+            assistant::history_kept,
+        ),
+        (
+            "assistant: hiding and showing the sidebar and the assistant",
+            assistant::hiding_sides,
+        ),
     ];
+    let only = std::env::var("ORION_UI_ONLY").ok();
     for (name, scenario) in scenarios {
+        if only.as_deref().is_some_and(|only| !name.contains(only)) {
+            continue;
+        }
         scenario();
         println!("ok   {name}");
     }

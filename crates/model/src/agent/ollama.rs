@@ -1,0 +1,1103 @@
+//! Ollama: the models kept on this machine, served by a program of its
+//! own that is asked over HTTP (`ollama serve`, or the Ollama app).
+//!
+//! A chat that can look: a model here is told the path of the open
+//! folder first (as the system) and, if it uses tools, is given three
+//! that change nothing ([`super::files`]): listing a folder, reading a
+//! file, looking for text, each use asked of the user. A model that
+//! uses no tools sees only what is said to it. The server keeps nothing of a
+//! conversation, so each turn sends all of it so far. A turn is one
+//! request whose answer comes a line of JSON at a time; hanging up is what
+//! stops it.
+
+use std::{
+    collections::HashSet,
+    io,
+    net::{Shutdown, TcpStream},
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    thread,
+    time::Duration,
+};
+
+use serde_json::{Value, json};
+
+use super::{Event, Image, Inbox, Model, Options, Provider, files, http, locked};
+
+/// The port Ollama listens on unless told another.
+const PORT: u16 = 11434;
+
+/// Where Ollama is: where `told` says, or where the user's settings say
+/// (`OLLAMA_HOST`), or on this machine.
+fn address(told: Option<&str>) -> String {
+    let from_settings = std::env::var("OLLAMA_HOST").ok();
+    let told = told.or(from_settings.as_deref()).unwrap_or("");
+    http::address(told, PORT)
+}
+
+/// Why Ollama could not be asked, in words for the user.
+fn explain(address: &str, error: &io::Error) -> String {
+    match error.kind() {
+        io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut | io::ErrorKind::NotFound => {
+            format!(
+                "Ollama is not running at {address}. Start it with `ollama serve`, or open the Ollama app."
+            )
+        }
+        _ => format!("Ollama at {address}: {error}"),
+    }
+}
+
+/// What a server said went wrong, from the body of its answer.
+fn refusal(status: u16, body: &str) -> String {
+    let said = serde_json::from_str::<Value>(body).ok();
+    let error = said
+        .as_ref()
+        .and_then(|said| said.get("error"))
+        .and_then(Value::as_str)
+        .map(str::to_string);
+    error.unwrap_or_else(|| format!("Ollama answered {status}"))
+}
+
+/// The models Ollama has on this machine. Blocking.
+pub fn models(host: Option<&str>) -> Result<Vec<Model>, String> {
+    let address = address(host);
+    let response = http::send(&address, "GET", "/api/tags", None)
+        .map_err(|error| explain(&address, &error))?;
+    let status = response.status;
+    let body = response.text().map_err(|error| explain(&address, &error))?;
+    if status != 200 {
+        return Err(refusal(status, &body));
+    }
+    let said: Value = serde_json::from_str(&body).map_err(|error| error.to_string())?;
+    let text = |value: &Value, field: &str| {
+        value
+            .get(field)
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string()
+    };
+    let mut models: Vec<Model> = said
+        .get("models")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|model| {
+            let id = text(model, "name");
+            if id.is_empty() {
+                return None;
+            }
+            // How big it is and how it was made smaller: "8.2B · Q4_K_M".
+            let details = model.get("details").unwrap_or(&Value::Null);
+            let note = [
+                text(details, "parameter_size"),
+                text(details, "quantization_level"),
+            ]
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join(" · ");
+            Some(Model {
+                provider: Provider::Ollama,
+                // "qwen:latest" is called "qwen".
+                name: id.strip_suffix(":latest").unwrap_or(&id).to_string(),
+                id,
+                note,
+                resolved: String::new(),
+                more: false,
+            })
+        })
+        .collect();
+    models.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(models)
+}
+
+struct Shared {
+    inbox: Arc<Inbox>,
+    address: String,
+    model: Mutex<String>,
+    /// The folder the user works in: what the model is told of first,
+    /// and what its tools look at.
+    folder: Mutex<Option<PathBuf>>,
+    /// The models that said they use no tools: they are given none.
+    without_tools: Mutex<HashSet<String>>,
+    /// What was said so far, as the server is sent it: messages of the
+    /// user, the model (with the tools it called) and the tools.
+    said: Mutex<Vec<Value>>,
+    /// The connection of the turn under way, to hang up on.
+    turn: Mutex<Option<TcpStream>>,
+    /// The use of a tool that waits for the user's leave.
+    asking: Mutex<Asking>,
+    /// The user answered, or the turn was stopped.
+    answered: Condvar,
+    /// The turn under way was asked to stop.
+    stopped: AtomicBool,
+    /// Counts the turns, to name the answer of each.
+    turns: AtomicU64,
+}
+
+#[derive(Default)]
+struct Asking {
+    request: Option<String>,
+    allowed: Option<bool>,
+}
+
+/// Counts the uses of tools, to name each: by one conversation after
+/// another too, which may be shown as one.
+static USES: AtomicU64 = AtomicU64::new(0);
+
+/// How many times in one turn a model is answered by its tools before
+/// it has to say something.
+const MOST_ROUNDS: usize = 25;
+
+/// A conversation with a model of Ollama's.
+pub(crate) struct Chat {
+    shared: Arc<Shared>,
+}
+
+impl Chat {
+    pub(crate) fn start(options: Options, inbox: Arc<Inbox>) -> Self {
+        Self {
+            shared: Arc::new(Shared {
+                inbox,
+                address: address(options.host.as_deref()),
+                model: Mutex::new(options.model.unwrap_or_default()),
+                folder: Mutex::new(options.folder),
+                without_tools: Mutex::new(HashSet::new()),
+                said: Mutex::new(
+                    options
+                        .history
+                        .into_iter()
+                        .map(|(mine, text)| {
+                            json!({"role": if mine { "user" } else { "assistant" }, "content": text})
+                        })
+                        .collect(),
+                ),
+                turn: Mutex::new(None),
+                asking: Mutex::new(Asking::default()),
+                answered: Condvar::new(),
+                stopped: AtomicBool::new(false),
+                turns: AtomicU64::new(0),
+            }),
+        }
+    }
+
+    /// Says `words`, with `images`, and has the model answer, on a thread
+    /// of its own, which is also where the pictures are made into text.
+    pub(crate) fn send(&self, words: &str, images: &[Image]) {
+        let shared = self.shared.clone();
+        shared.stopped.store(false, Ordering::SeqCst);
+        let number = shared.turns.fetch_add(1, Ordering::SeqCst) + 1;
+        let turning = shared.clone();
+        let (words, images) = (words.to_string(), images.to_vec());
+        let started = thread::Builder::new().name("ollama".into()).spawn(move || {
+            locked(&turning.said).push(user_message(&words, &images));
+            turn(&turning, number);
+        });
+        if let Err(error) = started {
+            shared.inbox.push(Event::TurnEnded {
+                failure: Some(error.to_string()),
+            });
+        }
+    }
+
+    pub(crate) fn stop(&self) {
+        self.shared.stopped.store(true, Ordering::SeqCst);
+        if let Some(turn) = locked(&self.shared.turn).take() {
+            turn.shutdown(Shutdown::Both).ok();
+        }
+        // A turn that waits for the user's leave waits no longer. The
+        // lock is taken so that it is not told between looking and
+        // waiting.
+        let _asking = locked(&self.shared.asking);
+        self.shared.answered.notify_all();
+    }
+
+    /// The next turns are answered by `model`, which is told all that
+    /// was said so far as any other would be.
+    pub(crate) fn set_model(&self, model: &str) {
+        *locked(&self.shared.model) = model.to_string();
+    }
+
+    /// The next requests are told that the user works in `folder`, and
+    /// their tools look there.
+    pub(crate) fn set_folder(&self, folder: Option<&Path>) {
+        *locked(&self.shared.folder) = folder.map(Path::to_path_buf);
+    }
+
+    /// Lets the tool that asked by `request` run, or refuses it. An
+    /// answer to anything but what is asked now is nobody's.
+    pub(crate) fn answer(&self, request: &str, allow: bool) {
+        let mut asking = locked(&self.shared.asking);
+        if asking.request.as_deref() == Some(request) {
+            asking.allowed = Some(allow);
+            self.shared.answered.notify_all();
+        }
+    }
+}
+
+impl Drop for Chat {
+    fn drop(&mut self) {
+        self.stop();
+    }
+}
+
+/// What a model is told of the folder the user works in: its path, and
+/// what it can do there, so that it neither makes up what is in it nor
+/// says it can't look.
+fn system(folder: &Path, tools: bool) -> String {
+    let can = if tools {
+        "You can list its folders, read its files and search them with \
+         your tools, each use of which the user is asked to allow; you \
+         cannot change anything or run commands. Paths are from that \
+         folder on."
+    } else {
+        "You cannot read its files or run commands: you see only what the \
+         user writes to you."
+    };
+    format!(
+        "The user is working in the folder {} in Orion, a code editor. {can}",
+        folder.display()
+    )
+}
+
+/// What the user says, as the server is sent it: the pictures are an
+/// array of base64 beside the words, and left out when there are none.
+fn user_message(words: &str, images: &[Image]) -> Value {
+    let mut message = json!({"role": "user", "content": words});
+    if !images.is_empty() {
+        message["images"] = images.iter().map(Image::base64).collect();
+    }
+    message
+}
+
+/// One turn: asks for an answer to all that was said, and says it as it
+/// comes.
+fn turn(shared: &Shared, number: u64) {
+    let model = locked(&shared.model).clone();
+    let failure = if model.is_empty() {
+        Some("Choose a model first.".to_string())
+    } else {
+        converse(shared, &model, number).err()
+    };
+    locked(&shared.turn).take();
+    // A turn that was stopped did not fail.
+    let failure = failure.filter(|_| !shared.stopped.load(Ordering::SeqCst));
+
+    shared.inbox.push(Event::TurnEnded { failure });
+}
+
+/// Asks for an answer, and for another after each time the model used
+/// its tools instead, until it has only something to say.
+fn converse(shared: &Shared, model: &str, number: u64) -> Result<(), String> {
+    let stopped = || shared.stopped.load(Ordering::SeqCst) || shared.inbox.is_closed();
+    for round in 0..MOST_ROUNDS {
+        // The folder as it is now: what the model is told is where its
+        // tools look.
+        let folder = locked(&shared.folder).clone();
+        // Each answer is a block of its own, or the one after a tool
+        // would take the place of the one before it.
+        let block = match round {
+            0 => format!("ollama-{number}"),
+            _ => format!("ollama-{number}-{}", round + 1),
+        };
+        let mut answer = String::new();
+        let mut calls = Vec::new();
+        let asked = ask(
+            shared,
+            model,
+            folder.as_deref(),
+            &block,
+            &mut answer,
+            &mut calls,
+        );
+        // Calls that are not going to be answered are not kept: every
+        // one that is said has to have its answer said after it.
+        if asked.is_err() || stopped() {
+            calls.clear();
+        }
+        // What it got to say is part of the conversation, stopped or not.
+        if !answer.is_empty() || !calls.is_empty() {
+            let mut message = json!({"role": "assistant", "content": answer});
+            if !calls.is_empty() {
+                message["tool_calls"] = Value::Array(calls.clone());
+            }
+            locked(&shared.said).push(message);
+        }
+        asked?;
+        if calls.is_empty() {
+            return Ok(());
+        }
+        for call in &calls {
+            let function = &call["function"];
+            let name = function["name"].as_str().unwrap_or("");
+            let answer = use_tool(shared, folder.as_deref(), name, &function["arguments"]);
+            let mut message = json!({"role": "tool", "tool_name": name, "content": answer});
+            if let Some(id) = call.get("id") {
+                message["tool_call_id"] = id.clone();
+            }
+            locked(&shared.said).push(message);
+        }
+        if stopped() {
+            return Ok(());
+        }
+    }
+    Err("It used its tools too many times without an answer.".to_string())
+}
+
+/// One use of a tool, asked of the user first: what the model is
+/// answered, whatever comes of it.
+fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Value) -> String {
+    let id = format!("ollama-use-{}", USES.fetch_add(1, Ordering::SeqCst) + 1);
+    // Some models give the arguments as the text of an object.
+    let read;
+    let arguments = match arguments.as_str().map(serde_json::from_str::<Value>) {
+        Some(Ok(given)) => {
+            read = given;
+            &read
+        }
+        _ => arguments,
+    };
+    let failed = |why: String| {
+        shared
+            .inbox
+            .push(Event::ToolUsed(super::tool(&id, name, arguments)));
+        shared.inbox.push(Event::ToolAnswered {
+            id: id.clone(),
+            text: why.clone(),
+            failed: true,
+        });
+        why
+    };
+    let Some(folder) = folder else {
+        return failed("No folder is open.".to_string());
+    };
+    let call = match files::prepare(folder, name, arguments) {
+        Ok(call) => call,
+        Err(why) => return failed(why),
+    };
+    // Asked before it is said to be, so that no answer comes too early
+    // to be taken.
+    *locked(&shared.asking) = Asking {
+        request: Some(id.clone()),
+        allowed: None,
+    };
+    shared.inbox.push(Event::Asked {
+        request: id.clone(),
+        tool: super::tool(&id, call.title, &call.shown),
+    });
+    let allowed = {
+        let mut asking = locked(&shared.asking);
+        loop {
+            if shared.stopped.load(Ordering::SeqCst) || shared.inbox.is_closed() {
+                break None;
+            }
+            if let Some(allowed) = asking.allowed {
+                break Some(allowed);
+            }
+            // Woken by an answer or a stop; looks again now and then
+            // for whoever listened having gone without either.
+            asking = shared
+                .answered
+                .wait_timeout(asking, Duration::from_millis(250))
+                .map(|(asking, _)| asking)
+                .unwrap_or_else(|poisoned| poisoned.into_inner().0);
+        }
+    };
+    *locked(&shared.asking) = Asking::default();
+    match allowed {
+        None => "The user stopped before allowing this.".to_string(),
+        Some(false) => "The user did not allow this.".to_string(),
+        Some(true) => {
+            let answer = call.run();
+            let failed = answer.is_err();
+            let text = answer.unwrap_or_else(|why| why);
+            shared.inbox.push(Event::ToolAnswered {
+                id,
+                text: super::shown_answer(&text),
+                failed,
+            });
+            text
+        }
+    }
+}
+
+/// One request: what the model says is said as it comes, under `block`,
+/// and the tools it calls are left in `calls`.
+fn ask(
+    shared: &Shared,
+    model: &str,
+    folder: Option<&Path>,
+    block: &str,
+    answer: &mut String,
+    calls: &mut Vec<Value>,
+) -> Result<(), String> {
+    let address = &shared.address;
+    let mut response = loop {
+        let tools = folder.is_some() && !locked(&shared.without_tools).contains(model);
+        let messages: Vec<Value> = folder
+            .iter()
+            .map(|folder| json!({"role": "system", "content": system(folder, tools)}))
+            .chain(locked(&shared.said).iter().cloned())
+            .collect();
+        let mut body = json!({"model": model, "messages": messages, "stream": true});
+        if tools {
+            body["tools"] = files::offered();
+        }
+        let body = body.to_string();
+        let connection = http::connect(address).map_err(|error| explain(address, &error))?;
+        // Kept from before the answer begins, which may be long in coming
+        // while the model is brought into memory: a stop hangs up then too.
+        *locked(&shared.turn) = connection.try_clone().ok();
+        if shared.stopped.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let response = http::ask(connection, address, "POST", "/api/chat", Some(&body))
+            .map_err(|error| explain(address, &error))?;
+        if response.status == 200 {
+            break response;
+        }
+        let status = response.status;
+        let refusal = refusal(status, &response.text().unwrap_or_default());
+        // A model that uses no tools is asked again without them, and
+        // not offered them any more.
+        if tools && refusal.contains("does not support tools") {
+            locked(&shared.without_tools).insert(model.to_string());
+            continue;
+        }
+        // After what the server refused, the pictures said so far are
+        // not said again: a model that can't see refuses a conversation
+        // with one in it (the one just said, or one said to another
+        // model before), and would refuse every turn after. A server
+        // that could not be reached refused nothing.
+        for said in locked(&shared.said).iter_mut() {
+            if let Some(said) = said.as_object_mut() {
+                said.remove("images");
+            }
+        }
+        return Err(refusal);
+    };
+    let mut line = String::new();
+    loop {
+        match response.read_line(&mut line) {
+            Ok(true) => {}
+            Ok(false) => break,
+            Err(error) => return Err(explain(address, &error)),
+        }
+        let Ok(said) = serde_json::from_str::<Value>(&line) else {
+            continue;
+        };
+        if let Some(error) = said.get("error").and_then(Value::as_str) {
+            return Err(error.to_string());
+        }
+        let message = said.get("message");
+        let more = message
+            .and_then(|message| message.get("content"))
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        if !more.is_empty() {
+            answer.push_str(more);
+            shared.inbox.push(Event::Said {
+                block: block.to_string(),
+                text: answer.clone(),
+            });
+        }
+        if let Some(called) = message
+            .and_then(|message| message.get("tool_calls"))
+            .and_then(Value::as_array)
+        {
+            calls.extend(called.iter().cloned());
+        }
+        if said.get("done").and_then(Value::as_bool) == Some(true) {
+            break;
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{io::Read, sync::mpsc};
+
+    use super::{
+        super::{Session, http::testing::*},
+        *,
+    };
+
+    fn wait_for(
+        session: &Session,
+        woken: &mpsc::Receiver<()>,
+        mut done: impl FnMut(&[Event]) -> bool,
+    ) -> Vec<Event> {
+        let mut events = Vec::new();
+        let start = std::time::Instant::now();
+        while !done(&events) {
+            assert!(
+                start.elapsed() < Duration::from_secs(20),
+                "waited too long; heard {events:?}"
+            );
+            woken.recv_timeout(Duration::from_millis(50)).ok();
+            events.extend(session.take_events());
+        }
+        events
+    }
+
+    fn session(address: &str, model: &str) -> (Session, mpsc::Receiver<()>) {
+        let mut options = Options::new(Provider::Ollama);
+        options.host = Some(address.to_string());
+        options.model = Some(model.to_string());
+        let (wake, woken) = mpsc::channel();
+        let session = Session::start(options, move || {
+            wake.send(()).ok();
+        });
+        (session, woken)
+    }
+
+    fn turn_ended(events: &[Event]) -> bool {
+        events
+            .iter()
+            .any(|event| matches!(event, Event::TurnEnded { .. }))
+    }
+
+    #[test]
+    fn the_models_on_this_machine() {
+        let address = serve(|asked, stream| {
+            assert_eq!(asked.line, "GET /api/tags HTTP/1.1");
+            whole(
+                stream,
+                "200 OK",
+                r#"{"models":[{"name":"qwen3.6:latest","model":"qwen3.6:latest","size":23940000000,"details":{"family":"qwen3","parameter_size":"36.0B","quantization_level":"Q4_K_M"}},{"name":"llama3.2:3b","details":{}},{"name":""}]}"#,
+            );
+        });
+        let models = models(Some(&address)).unwrap();
+        let shown: Vec<_> = models
+            .iter()
+            .map(|model| (model.id.as_str(), model.name.as_str(), model.note.as_str()))
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                ("llama3.2:3b", "llama3.2:3b", ""),
+                ("qwen3.6:latest", "qwen3.6", "36.0B · Q4_K_M"),
+            ]
+        );
+    }
+
+    #[test]
+    fn no_server_says_how_to_start_one() {
+        let (address, _free) = nobody();
+        let error = models(Some(&address)).unwrap_err();
+        assert!(error.contains("ollama serve"), "{error}");
+
+        let (session, woken) = session(&address, "qwen");
+        session.send("hello", &[]);
+        let heard = wait_for(&session, &woken, turn_ended);
+        let [Event::TurnEnded { failure: Some(why) }] = heard.as_slice() else {
+            panic!("{heard:?}");
+        };
+        assert!(why.contains("is not running"), "{why}");
+    }
+
+    #[test]
+    fn a_turn_is_said_as_it_comes_and_the_next_knows_of_it() {
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            assert_eq!(said["model"], "qwen");
+            assert_eq!(said["stream"], true);
+            let messages = said["messages"].as_array().unwrap();
+            chunked_head(stream);
+            if messages.len() == 1 {
+                assert_eq!(messages[0]["role"], "user");
+                assert_eq!(messages[0]["content"], "hello");
+                // What it thinks is not part of what it says.
+                chunk(
+                    stream,
+                    "{\"message\":{\"role\":\"assistant\",\"content\":\"\",\"thinking\":\"hm\"},\"done\":false}\n",
+                );
+                chunk(
+                    stream,
+                    "{\"message\":{\"role\":\"assistant\",\"content\":\"Hi\"},\"done\":false}\n",
+                );
+                chunk(
+                    stream,
+                    "{\"message\":{\"role\":\"assistant\",\"content\":\" there\"},\"done\":false}\n",
+                );
+                chunk(
+                    stream,
+                    "{\"message\":{\"role\":\"assistant\",\"content\":\"\"},\"done\":true,\"done_reason\":\"stop\"}\n",
+                );
+            } else {
+                // All that was said so far comes with the next turn.
+                let roles: Vec<_> = messages
+                    .iter()
+                    .map(|message| message["role"].as_str().unwrap())
+                    .collect();
+                assert_eq!(roles, ["user", "assistant", "user"]);
+                assert_eq!(messages[1]["content"], "Hi there");
+                chunk(
+                    stream,
+                    "{\"message\":{\"content\":\"Again\"},\"done\":true}\n",
+                );
+            }
+            chunk(stream, "");
+        });
+        let (session, woken) = session(&address, "qwen");
+        session.send("hello", &[]);
+        let said = |block: &str, text: &str| Event::Said {
+            block: block.to_string(),
+            text: text.to_string(),
+        };
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [
+                said("ollama-1", "Hi"),
+                said("ollama-1", "Hi there"),
+                Event::TurnEnded { failure: None },
+            ]
+        );
+        session.send("and again", &[]);
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [
+                said("ollama-2", "Again"),
+                Event::TurnEnded { failure: None }
+            ]
+        );
+    }
+
+    #[test]
+    fn a_conversation_of_before_is_gone_on_with() {
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            let roles: Vec<String> = said["messages"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|message| {
+                    format!(
+                        "{}:{}",
+                        message["role"].as_str().unwrap(),
+                        message["content"].as_str().unwrap()
+                    )
+                })
+                .collect();
+            chunked_head(stream);
+            chunk(
+                stream,
+                &format!(
+                    "{{\"message\":{{\"content\":\"{}\"}},\"done\":true}}\n",
+                    roles.join("|")
+                ),
+            );
+            chunk(stream, "");
+        });
+        let mut options = Options::new(Provider::Ollama);
+        options.host = Some(address);
+        options.model = Some("qwen".to_string());
+        options.history = vec![(true, "hi".to_string()), (false, "hello".to_string())];
+        let (wake, woken) = mpsc::channel();
+        let session = Session::start(options, move || {
+            wake.send(()).ok();
+        });
+        session.send("again", &[]);
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended)[0],
+            Event::Said {
+                block: "ollama-1".to_string(),
+                text: "user:hi|assistant:hello|user:again".to_string(),
+            }
+        );
+    }
+
+    /// A server whose model reads `path` when first asked, and then
+    /// says what it was told: the system, a bar, what the tool answered.
+    fn reader(path: &'static str) -> String {
+        serve(move |asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            let messages = said["messages"].as_array().unwrap();
+            chunked_head(stream);
+            let line = match messages.iter().find(|message| message["role"] == "tool") {
+                None if said.get("tools").is_some() => json!({
+                    "message": {"content": "", "tool_calls": [
+                        {"id": "call_1", "function": {"name": "read_file", "arguments": {"path": path}}}
+                    ]},
+                    "done": false,
+                }),
+                answered => {
+                    let system = match &messages[0] {
+                        first if first["role"] == "system" => first["content"].as_str().unwrap(),
+                        _ => "nothing",
+                    };
+                    let answered = answered.map_or("no tool", |tool| {
+                        assert_eq!(tool["tool_name"], "read_file");
+                        assert_eq!(tool["tool_call_id"], "call_1");
+                        tool["content"].as_str().unwrap()
+                    });
+                    json!({"message": {"content": format!("{system}|{answered}")}, "done": false})
+                }
+            };
+            chunk(stream, &format!("{line}\n"));
+            chunk(stream, "{\"message\":{\"content\":\"\"},\"done\":true}\n");
+            chunk(stream, "");
+        })
+    }
+
+    fn in_folder(address: String, folder: &Path) -> (Session, mpsc::Receiver<()>) {
+        let mut options = Options::new(Provider::Ollama);
+        options.host = Some(address);
+        options.model = Some("qwen".to_string());
+        options.folder = Some(folder.to_path_buf());
+        let (wake, woken) = mpsc::channel();
+        let session = Session::start(options, move || {
+            wake.send(()).ok();
+        });
+        (session, woken)
+    }
+
+    fn asked(events: &[Event]) -> bool {
+        events
+            .iter()
+            .any(|event| matches!(event, Event::Asked { .. }))
+    }
+
+    /// What was said last, after the bar.
+    fn last_said(events: &[Event]) -> (String, String) {
+        let said = events.iter().rev().find_map(|event| match event {
+            Event::Said { text, .. } => Some(text.clone()),
+            _ => None,
+        });
+        let said = said.unwrap_or_else(|| panic!("nothing said in {events:?}"));
+        let (system, answered) = said.split_once('|').unwrap();
+        (system.to_string(), answered.to_string())
+    }
+
+    #[test]
+    fn the_model_is_told_the_folder_first() {
+        let dir = files::tests::project("told");
+        let root = dir.join("project");
+        // A model that never uses its tools.
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            let first = &said["messages"][0];
+            let told = if first["role"] == "system" {
+                first["content"].as_str().unwrap().replace('"', "'")
+            } else {
+                "nothing".to_string()
+            };
+            let tools = said["tools"].as_array().map_or(0, Vec::len);
+            chunked_head(stream);
+            chunk(
+                stream,
+                &format!("{{\"message\":{{\"content\":\"{told}|{tools}\"}},\"done\":true}}\n"),
+            );
+            chunk(stream, "");
+        });
+        let (session, woken) = in_folder(address, &root);
+        let told = || last_said(&wait_for(&session, &woken, turn_ended));
+        session.send("where am I?", &[]);
+        let (system, tools) = told();
+        assert!(system.contains(&*root.to_string_lossy()), "{system}");
+        assert!(system.contains("You can list its folders"), "{system}");
+        assert_eq!(tools, "3");
+        // Another folder replaces it; none takes it and the tools away.
+        session.set_folder(Some(&dir));
+        session.send("and now?", &[]);
+        let (system, _) = told();
+        assert!(system.contains(&*dir.to_string_lossy()) && !system.contains("project"));
+        session.set_folder(None);
+        session.send("and now?", &[]);
+        assert_eq!(told(), ("nothing".to_string(), "0".to_string()));
+    }
+
+    #[test]
+    fn a_file_is_read_once_the_user_allows_it() {
+        let dir = files::tests::project("allowed");
+        let root = dir.join("project");
+        let (session, woken) = in_folder(reader("README.md"), &root);
+        session.send("what does the readme say?", &[]);
+        let events = wait_for(&session, &woken, asked);
+        // What is asked is the file in full, and nothing is read yet.
+        let [Event::Asked { request, tool }] = &events[..] else {
+            panic!("heard {events:?}");
+        };
+        assert_eq!(tool.name, "Read");
+        assert_eq!(tool.summary, root.join("README.md").to_string_lossy());
+        assert!(tool.is_path);
+        // An answer to something else is nobody's.
+        session.answer("another", true);
+        session.answer(request, true);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert_eq!(
+            events[0],
+            Event::ToolAnswered {
+                id: tool.id.clone(),
+                text: "# Orion\nA small édítor.\n".to_string(),
+                failed: false,
+            }
+        );
+        // The answer after the tool is a block of its own.
+        let Event::Said { block, .. } = &events[1] else {
+            panic!("heard {events:?}");
+        };
+        assert_eq!(block, "ollama-1-2");
+        let (system, answered) = last_said(&events);
+        assert!(system.contains("You can list its folders"));
+        assert_eq!(answered, "# Orion\nA small édítor.\n");
+        assert_eq!(events.last(), Some(&Event::TurnEnded { failure: None }));
+    }
+
+    #[test]
+    fn a_use_the_user_refuses_is_not_made() {
+        let dir = files::tests::project("refused");
+        let (session, woken) = in_folder(reader("README.md"), &dir.join("project"));
+        session.send("what does the readme say?", &[]);
+        let events = wait_for(&session, &woken, asked);
+        let [Event::Asked { request, .. }] = &events[..] else {
+            panic!("heard {events:?}");
+        };
+        session.answer(request, false);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert_eq!(last_said(&events).1, "The user did not allow this.");
+        assert!(
+            !events
+                .iter()
+                .any(|event| matches!(event, Event::ToolAnswered { .. }))
+        );
+    }
+
+    #[test]
+    fn a_file_outside_the_folder_is_not_asked_for() {
+        let dir = files::tests::project("escape");
+        let (session, woken) = in_folder(reader("../secret.txt"), &dir.join("project"));
+        session.send("what is the secret?", &[]);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert!(!asked(&events), "{events:?}");
+        let refusal = "../secret.txt is outside the open folder.";
+        assert!(matches!(&events[0], Event::ToolUsed(tool) if tool.name == "read_file"));
+        assert!(matches!(
+            &events[1],
+            Event::ToolAnswered { text, failed: true, .. } if text == refusal
+        ));
+        assert_eq!(last_said(&events).1, refusal);
+    }
+
+    #[test]
+    fn a_turn_is_stopped_while_it_asks() {
+        let dir = files::tests::project("stopped");
+        let (session, woken) = in_folder(reader("README.md"), &dir.join("project"));
+        session.send("what does the readme say?", &[]);
+        wait_for(&session, &woken, asked);
+        let start = std::time::Instant::now();
+        session.stop();
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [Event::TurnEnded { failure: None }]
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+        // The conversation goes on, the model told what came of its call.
+        session.send("never mind", &[]);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert_eq!(
+            last_said(&events).1,
+            "The user stopped before allowing this."
+        );
+    }
+
+    #[test]
+    fn a_model_that_uses_no_tools_is_given_none() {
+        let dir = files::tests::project("no-tools");
+        let offered = Arc::new(AtomicU64::new(0));
+        let counted = offered.clone();
+        let address = serve(move |asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            if said.get("tools").is_some() {
+                counted.fetch_add(1, Ordering::SeqCst);
+                whole(
+                    stream,
+                    "400 Bad Request",
+                    r#"{"error":"registry.ollama.ai/library/qwen:latest does not support tools"}"#,
+                );
+                return;
+            }
+            let system = said["messages"][0]["content"].as_str().unwrap();
+            chunked_head(stream);
+            chunk(
+                stream,
+                &format!("{{\"message\":{{\"content\":\"{system}|plain\"}},\"done\":true}}\n"),
+            );
+            chunk(stream, "");
+        });
+        let (session, woken) = in_folder(address, &dir.join("project"));
+        for _ in 0..2 {
+            session.send("hello", &[]);
+            let events = wait_for(&session, &woken, turn_ended);
+            let (system, answered) = last_said(&events);
+            assert!(system.contains("You cannot read its files"), "{system}");
+            assert_eq!(answered, "plain");
+        }
+        // Offered once, and not again.
+        assert_eq!(offered.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn pictures_are_said_as_base64_and_dropped_when_refused() {
+        // As Ollama 0.40 does: a model that sees takes `images` beside the
+        // words; one that does not answers 400, in these words.
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            let messages = said["messages"].as_array().unwrap();
+            let pictures: Vec<&Value> = messages
+                .iter()
+                .filter(|message| message.get("images").is_some())
+                .collect();
+            if said["model"] == "blind" && !pictures.is_empty() {
+                return whole(
+                    stream,
+                    "400 Bad Request",
+                    r#"{"error":"Multimodal data provided, but model does not support multimodal requests."}"#,
+                );
+            }
+            let seen = match pictures.as_slice() {
+                [] => "no picture".to_string(),
+                [message] => format!(
+                    "{} with {}",
+                    message["content"].as_str().unwrap(),
+                    message["images"]
+                ),
+                _ => "several".to_string(),
+            }
+            .replace('"', "'");
+            chunked_head(stream);
+            chunk(
+                stream,
+                &format!("{{\"message\":{{\"content\":\"{seen}\"}},\"done\":true}}\n"),
+            );
+            chunk(stream, "");
+        });
+        let picture = Image {
+            media_type: "image/png".to_string(),
+            bytes: Arc::from(&b"\x89PNG\r\n\x1a\n\xff"[..]),
+        };
+        let told = |events: Vec<Event>| match events.as_slice() {
+            [Event::Said { text, .. }, Event::TurnEnded { failure: None }] => text.clone(),
+            other => panic!("heard {other:?}"),
+        };
+        let (session, woken) = session(&address, "seeing");
+        session.send("look", std::slice::from_ref(&picture));
+        assert_eq!(
+            told(wait_for(&session, &woken, turn_ended)),
+            "look with ['iVBORw0KGgr/']"
+        );
+        // It is part of the conversation: the next turn says it again,
+        // with the message it came with.
+        session.send("and again", &[]);
+        assert_eq!(
+            told(wait_for(&session, &woken, turn_ended)),
+            "look with ['iVBORw0KGgr/']"
+        );
+
+        // What a model that can't see says of it is shown, and the
+        // conversation goes on without the picture.
+        let (session, woken) = self::session(&address, "blind");
+        session.send("look", std::slice::from_ref(&picture));
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [Event::TurnEnded {
+                failure: Some(
+                    "Multimodal data provided, but model does not support multimodal requests."
+                        .to_string()
+                )
+            }]
+        );
+        session.send("in words, then", &[]);
+        assert_eq!(told(wait_for(&session, &woken, turn_ended)), "no picture");
+    }
+
+    #[test]
+    fn a_turn_is_stopped_by_hanging_up() {
+        let address = serve(|_, stream| {
+            chunked_head(stream);
+            chunk(
+                stream,
+                "{\"message\":{\"content\":\"One\"},\"done\":false}\n",
+            );
+            // Goes on for as long as someone listens.
+            let mut rest = [0; 1];
+            let _ = stream.read_exact(&mut rest);
+        });
+        let (session, woken) = session(&address, "qwen");
+        session.send("count", &[]);
+        wait_for(&session, &woken, |events| !events.is_empty());
+        session.stop();
+        // Stopped, not failed.
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [Event::TurnEnded { failure: None }]
+        );
+    }
+
+    #[test]
+    fn a_turn_is_stopped_before_its_answer_begins() {
+        // A model that is being brought into memory: the request is
+        // taken, and nothing comes back for as long as someone waits.
+        let (taken, asked) = mpsc::channel();
+        let address = serve(move |_, stream| {
+            taken.send(()).ok();
+            let mut rest = [0; 1];
+            let _ = stream.read_exact(&mut rest);
+        });
+        let (session, woken) = session(&address, "big");
+        session.send("hello", &[]);
+        asked.recv_timeout(Duration::from_secs(20)).unwrap();
+        let start = std::time::Instant::now();
+        session.stop();
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [Event::TurnEnded { failure: None }]
+        );
+        assert!(start.elapsed() < Duration::from_secs(5));
+    }
+
+    #[test]
+    fn what_the_server_refuses_is_said_in_its_words() {
+        let address = serve(|_, stream| {
+            whole(
+                stream,
+                "404 Not Found",
+                r#"{"error":"model 'nope' not found"}"#,
+            );
+        });
+        let (session, woken) = session(&address, "nope");
+        session.send("hello", &[]);
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [Event::TurnEnded {
+                failure: Some("model 'nope' not found".to_string())
+            }]
+        );
+        // An error in the middle of an answer, and no model at all.
+        let address = serve(|_, stream| {
+            chunked_head(stream);
+            chunk(stream, "{\"error\":\"out of memory\"}\n");
+            chunk(stream, "");
+        });
+        let (session, woken) = self::session(&address, "");
+        session.send("hello", &[]);
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [Event::TurnEnded {
+                failure: Some("Choose a model first.".to_string())
+            }]
+        );
+        session.set_model("big");
+        session.send("hello", &[]);
+        assert_eq!(
+            wait_for(&session, &woken, turn_ended),
+            [Event::TurnEnded {
+                failure: Some("out of memory".to_string())
+            }]
+        );
+    }
+}

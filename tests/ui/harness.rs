@@ -15,6 +15,7 @@ use gpui::{
 use orion::model::git::PathState;
 use orion::model::settings::ThemeChoice;
 use orion::ui::{
+    assistant::AssistantPanel,
     editor::{AUTO_SAVE_DELAY, Content, Editor},
     git_view::GitRow,
     layout,
@@ -422,6 +423,14 @@ impl Ui {
             .update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(String::new())));
     }
 
+    /// Puts a picture on the clipboard, as a program that copies one
+    /// does: the bytes of a file of `format`.
+    pub fn copy_picture(&mut self, format: gpui::ImageFormat, bytes: Vec<u8>) {
+        let picture = gpui::Image::from_bytes(format, bytes);
+        self.cx
+            .update(|cx| cx.write_to_clipboard(ClipboardItem::new_image(&picture)));
+    }
+
     pub fn clipboard(&mut self) -> Option<String> {
         self.draw();
         self.cx
@@ -729,6 +738,19 @@ impl Ui {
                 .terminals()
                 .clone()
                 .update(cx, |terminals, cx| update(terminals, window, cx))
+        })
+    }
+
+    /// Calls a method of the assistant.
+    pub fn assistant<R>(
+        &mut self,
+        update: impl FnOnce(&mut AssistantPanel, &mut Window, &mut Context<AssistantPanel>) -> R,
+    ) -> R {
+        self.workspace(|workspace, window, cx| {
+            workspace
+                .assistant()
+                .clone()
+                .update(cx, |assistant, cx| update(assistant, window, cx))
         })
     }
 

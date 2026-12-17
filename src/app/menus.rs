@@ -54,6 +54,16 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(main("cmd-shift-e", "ctrl-shift-e"), ShowExplorer, None),
         KeyBinding::new("ctrl-shift-g", ShowGit, None),
         KeyBinding::new(main("cmd-,", "ctrl-,"), OpenSettings, None),
+        KeyBinding::new(main("cmd-alt-b", "ctrl-alt-b"), ToggleAssistant, None),
+        KeyBinding::new(main("cmd-b", "ctrl-b"), ToggleSidebar, None),
+        // As VS Code has them. On macOS Ctrl+Shift+- comes as Ctrl+_.
+        KeyBinding::new(main("ctrl--", "alt-left"), GoBack, None),
+        KeyBinding::new(main("ctrl-_", "alt-right"), GoForward, None),
+        KeyBinding::new(main("cmd-p", "ctrl-p"), GoToFile, None),
+        KeyBinding::new("f12", GoToDefinition, None),
+        KeyBinding::new(main("cmd-f12", "ctrl-f12"), GoToImplementations, None),
+        KeyBinding::new("shift-f12", GoToReferences, None),
+        KeyBinding::new("ctrl-g", GoToLine, None),
         // Two keys, one after the other.
         KeyBinding::new(
             main("cmd-k cmd-right", "ctrl-k ctrl-right"),
@@ -84,6 +94,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     for keys in [undo, redo, cut, copy, select_all] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("FindInput")));
     }
+    // And in the box Go to File and Go to Line are typed in, where pasting
+    // goes into the box.
+    for keys in [undo, redo, cut, copy, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, Some("PaletteInput")));
+    }
     // And while typing the message of a commit, where pasting goes into
     // the message.
     for keys in [undo, redo, cut, copy, select_all] {
@@ -96,13 +111,30 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     let terminal = Some("Terminal");
     if !mac {
         for keys in [
-            "ctrl-o", "ctrl-s", "ctrl-w", "ctrl-f", "ctrl-h", "ctrl-\\", undo, redo, cut, copy,
-            paste, select_all,
+            "ctrl-o", "ctrl-s", "ctrl-w", "ctrl-f", "ctrl-h", "ctrl-\\", "ctrl-b", undo, redo, cut,
+            copy, paste, select_all,
         ] {
             bindings.push(KeyBinding::new(keys, NoAction, terminal));
         }
         bindings.push(KeyBinding::new("ctrl-shift-c", Copy, terminal));
         bindings.push(KeyBinding::new("ctrl-shift-v", Paste, terminal));
+        // Ctrl+P is the shell's history, Alt and the arrows go by words.
+        for keys in ["ctrl-p", "alt-left", "alt-right"] {
+            bindings.push(KeyBinding::new(keys, NoAction, terminal));
+        }
+    }
+    // Ctrl+G and Ctrl+- mean something to programs in a terminal (nano's
+    // help, Emacs's quit), on macOS too, and F12 and its kin are the
+    // shell's there as well.
+    for keys in [
+        "ctrl-g",
+        "ctrl--",
+        "ctrl-_",
+        "f12",
+        "shift-f12",
+        main("cmd-f12", "ctrl-f12"),
+    ] {
+        bindings.push(KeyBinding::new(keys, NoAction, terminal));
     }
 
     // The Settings window is closed as a file is, or with Escape. The
@@ -121,58 +153,32 @@ pub fn key_bindings() -> Vec<KeyBinding> {
 
     // Keys that mean something only while the text has the focus.
     let editor = Some("Editor");
+    bindings.extend(caret_bindings(editor, mac));
     bindings.extend([
-        KeyBinding::new("backspace", Backspace, editor),
-        KeyBinding::new("shift-backspace", Backspace, editor),
-        KeyBinding::new("delete", Delete, editor),
         KeyBinding::new("enter", Newline, editor),
         KeyBinding::new("shift-enter", Newline, editor),
         KeyBinding::new("tab", Indent, editor),
         KeyBinding::new("escape", CloseFind, editor),
-        KeyBinding::new("left", MoveLeft, editor),
-        KeyBinding::new("right", MoveRight, editor),
-        KeyBinding::new("up", MoveUp, editor),
-        KeyBinding::new("down", MoveDown, editor),
         KeyBinding::new("pageup", PageUp, editor),
         KeyBinding::new("pagedown", PageDown, editor),
-        KeyBinding::new("shift-left", SelectLeft, editor),
-        KeyBinding::new("shift-right", SelectRight, editor),
-        KeyBinding::new("shift-up", SelectUp, editor),
-        KeyBinding::new("shift-down", SelectDown, editor),
         KeyBinding::new("shift-pageup", SelectPageUp, editor),
         KeyBinding::new("shift-pagedown", SelectPageDown, editor),
-        KeyBinding::new("home", MoveToLineStart, editor),
-        KeyBinding::new("end", MoveToLineEnd, editor),
-        KeyBinding::new("shift-home", SelectToLineStart, editor),
-        KeyBinding::new("shift-end", SelectToLineEnd, editor),
     ]);
-    if mac {
-        bindings.extend([
-            KeyBinding::new("alt-left", MoveWordLeft, editor),
-            KeyBinding::new("alt-right", MoveWordRight, editor),
-            KeyBinding::new("alt-shift-left", SelectWordLeft, editor),
-            KeyBinding::new("alt-shift-right", SelectWordRight, editor),
-            KeyBinding::new("cmd-left", MoveToLineStart, editor),
-            KeyBinding::new("cmd-right", MoveToLineEnd, editor),
-            KeyBinding::new("cmd-shift-left", SelectToLineStart, editor),
-            KeyBinding::new("cmd-shift-right", SelectToLineEnd, editor),
-            KeyBinding::new("cmd-up", MoveToStart, editor),
-            KeyBinding::new("cmd-down", MoveToEnd, editor),
-            KeyBinding::new("cmd-shift-up", SelectToStart, editor),
-            KeyBinding::new("cmd-shift-down", SelectToEnd, editor),
-        ]);
-    } else {
-        bindings.extend([
-            KeyBinding::new("ctrl-left", MoveWordLeft, editor),
-            KeyBinding::new("ctrl-right", MoveWordRight, editor),
-            KeyBinding::new("ctrl-shift-left", SelectWordLeft, editor),
-            KeyBinding::new("ctrl-shift-right", SelectWordRight, editor),
-            KeyBinding::new("ctrl-home", MoveToStart, editor),
-            KeyBinding::new("ctrl-end", MoveToEnd, editor),
-            KeyBinding::new("ctrl-shift-home", SelectToStart, editor),
-            KeyBinding::new("ctrl-shift-end", SelectToEnd, editor),
-        ]);
-    }
+
+    // A message to the assistant is typed with the same keys, except
+    // that Enter sends it and Escape stops the answer.
+    let message = Some("AssistantInput");
+    bindings.extend(caret_bindings(message, mac));
+    bindings.extend([
+        KeyBinding::new("enter", SendMessage, message),
+        KeyBinding::new("shift-enter", Newline, message),
+        KeyBinding::new("escape", StopAgent, message),
+        KeyBinding::new(
+            main("alt-backspace", "ctrl-backspace"),
+            DeleteWordLeft,
+            message,
+        ),
+    ]);
     bindings
 }
 
@@ -216,11 +222,24 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("Split Editor Right", SplitEditor),
         MenuItem::separator(),
+        MenuItem::action("Sidebar", ToggleSidebar),
         MenuItem::action("Explorer", ShowExplorer),
         MenuItem::action("Source Control", ShowGit),
         MenuItem::action("Terminal", ToggleTerminal),
+        MenuItem::action("Assistant", ToggleAssistant),
     ]);
-    let terminal = Menu::new("Terminal").items([MenuItem::action("New Terminal", NewTerminal)]);
+    let go = Menu::new("Go").items([
+        MenuItem::action("Back", GoBack),
+        MenuItem::action("Forward", GoForward),
+        MenuItem::separator(),
+        MenuItem::action("Go to File…", GoToFile),
+        MenuItem::separator(),
+        MenuItem::action("Go to Definition", GoToDefinition),
+        MenuItem::action("Go to Implementations", GoToImplementations),
+        MenuItem::action("Go to References", GoToReferences),
+        MenuItem::separator(),
+        MenuItem::action("Go to Line…", GoToLine),
+    ]);
     let settings = MenuItem::action("Settings…", OpenSettings);
     if cfg!(target_os = "macos") {
         vec![
@@ -234,7 +253,7 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
             Menu::new("File").items(file),
             edit,
             view,
-            terminal,
+            go,
         ]
     } else {
         // Without an application menu, they are at the end of File.
@@ -244,6 +263,56 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Exit", Quit),
         ]);
-        vec![Menu::new("File").items(file), edit, view, terminal]
+        vec![Menu::new("File").items(file), edit, view, go]
     }
+}
+
+/// The keys that move the caret and delete, wherever text of several
+/// lines is typed: in a file, and in a message to the assistant.
+fn caret_bindings(context: Option<&'static str>, mac: bool) -> Vec<KeyBinding> {
+    let mut bindings = vec![
+        KeyBinding::new("backspace", Backspace, context),
+        KeyBinding::new("shift-backspace", Backspace, context),
+        KeyBinding::new("delete", Delete, context),
+        KeyBinding::new("left", MoveLeft, context),
+        KeyBinding::new("right", MoveRight, context),
+        KeyBinding::new("up", MoveUp, context),
+        KeyBinding::new("down", MoveDown, context),
+        KeyBinding::new("shift-left", SelectLeft, context),
+        KeyBinding::new("shift-right", SelectRight, context),
+        KeyBinding::new("shift-up", SelectUp, context),
+        KeyBinding::new("shift-down", SelectDown, context),
+        KeyBinding::new("home", MoveToLineStart, context),
+        KeyBinding::new("end", MoveToLineEnd, context),
+        KeyBinding::new("shift-home", SelectToLineStart, context),
+        KeyBinding::new("shift-end", SelectToLineEnd, context),
+    ];
+    if mac {
+        bindings.extend([
+            KeyBinding::new("alt-left", MoveWordLeft, context),
+            KeyBinding::new("alt-right", MoveWordRight, context),
+            KeyBinding::new("alt-shift-left", SelectWordLeft, context),
+            KeyBinding::new("alt-shift-right", SelectWordRight, context),
+            KeyBinding::new("cmd-left", MoveToLineStart, context),
+            KeyBinding::new("cmd-right", MoveToLineEnd, context),
+            KeyBinding::new("cmd-shift-left", SelectToLineStart, context),
+            KeyBinding::new("cmd-shift-right", SelectToLineEnd, context),
+            KeyBinding::new("cmd-up", MoveToStart, context),
+            KeyBinding::new("cmd-down", MoveToEnd, context),
+            KeyBinding::new("cmd-shift-up", SelectToStart, context),
+            KeyBinding::new("cmd-shift-down", SelectToEnd, context),
+        ]);
+    } else {
+        bindings.extend([
+            KeyBinding::new("ctrl-left", MoveWordLeft, context),
+            KeyBinding::new("ctrl-right", MoveWordRight, context),
+            KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),
+            KeyBinding::new("ctrl-shift-right", SelectWordRight, context),
+            KeyBinding::new("ctrl-home", MoveToStart, context),
+            KeyBinding::new("ctrl-end", MoveToEnd, context),
+            KeyBinding::new("ctrl-shift-home", SelectToStart, context),
+            KeyBinding::new("ctrl-shift-end", SelectToEnd, context),
+        ]);
+    }
+    bindings
 }

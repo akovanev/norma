@@ -20,11 +20,14 @@ use gpui::{
 
 use super::{
     alert,
-    editor::Editor,
+    assistant::{AssistantEvent, AssistantPanel},
+    editor::{Editor, Sides},
     layout::{
-        EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT, PANEL_HEIGHT, PANEL_MIN_HEIGHT,
-        SETTINGS_SIZE, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
+        ASSISTANT_MIN_WIDTH, ASSISTANT_WIDTH, EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT,
+        PALETTE_TOP, PANEL_HEIGHT, PANEL_MIN_HEIGHT, SETTINGS_SIZE, SIDEBAR_MIN_WIDTH,
+        SIDEBAR_WIDTH,
     },
+    palette::{Palette, PaletteEvent},
     resize::{Edge, follow, grip},
     settings::SettingsPanel,
     sidebar::{Sidebar, SidebarEvent, SidebarView},
@@ -60,6 +63,8 @@ enum Dragged {
     Sidebar,
     /// Between the text and the panel under it.
     Panel,
+    /// Between the text and the assistant to the right of it.
+    Assistant,
 }
 
 pub struct Workspace {
@@ -83,8 +88,15 @@ pub struct Workspace {
     watching: Arc<AtomicU64>,
     /// The terminals, in a panel under the text when there are any.
     pub(crate) terminals: Entity<TerminalPanel>,
-    /// How wide the sidebar is.
+    /// The conversations with a model, to the right of the text when
+    /// shown.
+    pub(crate) assistant: Entity<AssistantPanel>,
+    /// How wide the assistant is, when it is there.
+    assistant_width: f32,
+    /// How wide the sidebar is, when it is shown.
     sidebar_width: f32,
+    /// The sidebar is shown. Hiding it keeps what it shows as it is.
+    sidebar_open: bool,
     /// How tall the panel under the text is, when it is there.
     panel_height: f32,
     /// The line being dragged to resize what is on either side of it, and
@@ -112,6 +124,11 @@ pub struct Workspace {
     /// What is remembered of what was just opened is being read: until it
     /// has been, there is nothing here to remember in its place.
     restoring: bool,
+    /// The box at the top of the text that a file, a line or a place is
+    /// chosen in.
+    pub(crate) palette: Entity<Palette>,
+    /// Counts the looks for a name, so that only the newest is answered.
+    pub(crate) symbol_search: u64,
 }
 
 impl Workspace {
@@ -144,8 +161,13 @@ impl Workspace {
         )
         .detach();
         let terminals = cx.new(TerminalPanel::new);
-        // The panel takes room from the text when it has a terminal.
-        cx.observe(&terminals, |_, _, cx| cx.notify()).detach();
+        // The panel takes room from the text when it has a terminal, and
+        // the button that hides and shows it says which it would do.
+        cx.observe(&terminals, |this, _, cx| {
+            this.tell_sides(cx);
+            cx.notify();
+        })
+        .detach();
         cx.subscribe_in(
             &terminals,
             window,
@@ -155,6 +177,34 @@ impl Workspace {
                 }
                 TerminalEvent::Changed => this.save_session(true, cx),
             },
+        )
+        .detach();
+        let assistant = cx.new(AssistantPanel::new);
+        // The assistant takes room from the text when it is shown, and
+        // the button in the row of tabs says whether it is.
+        cx.observe(&assistant, |this, _, cx| {
+            this.tell_sides(cx);
+            cx.notify();
+        })
+        .detach();
+        cx.subscribe_in(
+            &assistant,
+            window,
+            |this, _, event: &AssistantEvent, window, cx| match event {
+                // The keys go back to the text.
+                AssistantEvent::Left => this.editor.update(cx, |editor, cx| {
+                    editor.focus_pane_at(editor.active_pane(), window, cx)
+                }),
+                AssistantEvent::OpenFile(path) => this.open_file(path.clone(), cx),
+            },
+        )
+        .detach();
+        let palette = cx.new(Palette::new);
+        cx.observe(&palette, |_, _, cx| cx.notify()).detach();
+        cx.subscribe_in(
+            &palette,
+            window,
+            |this, _, event: &PaletteEvent, window, cx| this.palette_chose(event, window, cx),
         )
         .detach();
         // However the app is quit, the terminals are there the next time.
@@ -180,7 +230,10 @@ impl Workspace {
             watcher: None,
             watching: Arc::new(AtomicU64::new(0)),
             terminals,
+            assistant,
+            assistant_width: ASSISTANT_WIDTH,
             sidebar_width: SIDEBAR_WIDTH,
+            sidebar_open: true,
             panel_height: PANEL_HEIGHT,
             dragged: None,
             theme: ThemeChoice::default(),
@@ -191,6 +244,8 @@ impl Workspace {
             session_turn: 0,
             session_opened: 0,
             restoring: false,
+            palette,
+            symbol_search: 0,
         };
         this.apply_theme(cx);
         this
@@ -200,6 +255,48 @@ impl Workspace {
     pub fn show_in_sidebar(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.show(view, cx));
+        if !self.sidebar_open {
+            self.sidebar_open = true;
+            self.tell_sides(cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether the sidebar is shown.
+    pub fn sidebar_is_open(&self) -> bool {
+        self.sidebar_open
+    }
+
+    /// Hides the sidebar if it is shown, and shows it if it is hidden.
+    /// The keyboard leaves it for the text when it goes.
+    pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sidebar_open = !self.sidebar_open;
+        if !self.sidebar_open {
+            self.sidebar
+                .update(cx, |sidebar, cx| sidebar.close_context_menu(cx));
+            let elsewhere = self.terminals.read(cx).has_keyboard(window)
+                || self.assistant.read(cx).has_keyboard(window);
+            if !elsewhere {
+                self.editor.update(cx, |editor, cx| {
+                    editor.focus_pane_at(editor.active_pane(), window, cx)
+                });
+            }
+        }
+        self.tell_sides(cx);
+        cx.notify();
+    }
+
+    /// Tells the editor which of the parts around the text are shown, for
+    /// the buttons at the ends of its rows of tabs that hide and show
+    /// them.
+    fn tell_sides(&mut self, cx: &mut Context<Self>) {
+        let sides = Sides {
+            sidebar: self.sidebar_open,
+            terminal: self.terminals.read(cx).is_open(),
+            assistant: self.assistant.read(cx).is_open(),
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.set_sides(sides, cx));
     }
 
     // ---- Terminals ----
@@ -243,6 +340,49 @@ impl Workspace {
                 editor.focus_pane_at(editor.active_pane(), window, cx)
             });
         }
+    }
+
+    // ---- The assistant ----
+
+    /// The conversations with a model, to the right of the text.
+    pub fn assistant(&self) -> &Entity<AssistantPanel> {
+        &self.assistant
+    }
+
+    /// Lets the assistant start the providers as they are installed: the
+    /// user's own Claude Code, and Ollama. Only `main.rs` calls this, so
+    /// the UI test never starts either.
+    pub fn use_agents(&mut self, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, _| assistant.use_installed());
+    }
+
+    /// Shows or hides the assistant.
+    pub fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, cx| assistant.toggle(window, cx));
+    }
+
+    /// Shows the assistant with a conversation in which nothing was said
+    /// yet.
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, cx| assistant.new_chat(window, cx));
+    }
+
+    /// Shows the assistant with the conversations kept for what is open.
+    pub fn show_chat_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, cx| assistant.show_history(window, cx));
+    }
+
+    /// Keeps the conversations with the assistant in `folder`, one folder
+    /// of them for each workspace. Only `main.rs` calls this with the
+    /// app's own folder, so the UI test never touches what is kept for
+    /// whoever runs it.
+    pub fn use_chats(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, _| assistant.use_history(folder));
     }
 
     // ---- Remembering the terminals ----
@@ -319,7 +459,15 @@ impl Workspace {
     /// What is open is about to be left for something else: gives what
     /// to remember of its terminals, and ends them.
     fn leave_session(&mut self, cx: &mut Context<Self>) -> Option<(u64, session::Key, Session)> {
-        // Without a place to remember them, they stay.
+        // The conversations with the assistant are kept, and end.
+        self.assistant
+            .update(cx, |assistant, cx| assistant.leave(cx));
+        // Where the caret was in what is left is not gone back to, and a
+        // look for a name under way there is not answered.
+        self.symbol_search += 1;
+        self.palette.update(cx, |palette, cx| palette.dismiss(cx));
+        self.editor.update(cx, |editor, _| editor.forget_places());
+        // Without a place to remember them, the terminals stay.
         self.sessions.as_ref()?;
         let leaving = self.session_to_save(false, cx);
         // Nothing of what is opened next is remembered until what was
@@ -392,10 +540,37 @@ impl Workspace {
         self.panel_height
     }
 
-    /// The widest the sidebar can be in a window of this size.
-    fn most_sidebar(&self, window: &Window) -> f32 {
+    /// How wide the assistant was last dragged to be.
+    pub fn assistant_width(&self) -> f32 {
+        self.assistant_width
+    }
+
+    /// The widest the sidebar can be in a window of this size: the text
+    /// keeps some room, and so does the assistant while it is shown.
+    fn most_sidebar(&self, window: &Window, cx: &App) -> f32 {
         let window_width = f32::from(window.viewport_size().width);
-        (window_width - EDITOR_MIN_WIDTH).max(SIDEBAR_MIN_WIDTH)
+        let assistant = if self.assistant.read(cx).is_open() {
+            ASSISTANT_MIN_WIDTH
+        } else {
+            0.
+        };
+        (window_width - EDITOR_MIN_WIDTH - assistant).max(SIDEBAR_MIN_WIDTH)
+    }
+
+    /// How wide the sidebar is drawn: as it was dragged, but no wider
+    /// than the window has room for.
+    fn shown_sidebar(&self, window: &Window, cx: &App) -> f32 {
+        if !self.sidebar_open {
+            return 0.;
+        }
+        self.sidebar_width.min(self.most_sidebar(window, cx))
+    }
+
+    /// The widest the assistant can be in a window of this size, beside
+    /// the sidebar as it is drawn.
+    fn most_assistant(&self, window: &Window, cx: &App) -> f32 {
+        let window_width = f32::from(window.viewport_size().width);
+        (window_width - self.shown_sidebar(window, cx) - EDITOR_MIN_WIDTH).max(ASSISTANT_MIN_WIDTH)
     }
 
     /// The tallest the panel can be in a window of this size.
@@ -429,6 +604,10 @@ impl Workspace {
                         f32::from(window.viewport_size().height - event.position.y)
                             - this.panel_height
                     }
+                    Dragged::Assistant => {
+                        f32::from(window.viewport_size().width - event.position.x)
+                            - this.assistant_width
+                    }
                 };
                 this.dragged = Some((dragged, offset));
                 cx.notify();
@@ -441,12 +620,17 @@ impl Workspace {
         match self.dragged {
             Some((Dragged::Sidebar, offset)) => {
                 self.sidebar_width = (f32::from(position.x) - offset)
-                    .clamp(SIDEBAR_MIN_WIDTH, self.most_sidebar(window));
+                    .clamp(SIDEBAR_MIN_WIDTH, self.most_sidebar(window, cx));
             }
             Some((Dragged::Panel, offset)) => {
                 let from_bottom = f32::from(window.viewport_size().height - position.y);
                 self.panel_height =
                     (from_bottom - offset).clamp(PANEL_MIN_HEIGHT, self.most_panel(window));
+            }
+            Some((Dragged::Assistant, offset)) => {
+                let from_right = f32::from(window.viewport_size().width - position.x);
+                self.assistant_width = (from_right - offset)
+                    .clamp(ASSISTANT_MIN_WIDTH, self.most_assistant(window, cx));
             }
             None => return,
         }
@@ -626,7 +810,12 @@ impl Workspace {
         // New terminals start in the first of them.
         let first = folders.first().cloned();
         self.terminals
-            .update(cx, |terminals, _| terminals.set_folder(first));
+            .update(cx, |terminals, _| terminals.set_folder(first.clone()));
+        // And the assistant works in it, and keeps what is said for what
+        // is open.
+        let key = self.session_key(cx);
+        self.assistant
+            .update(cx, |assistant, cx| assistant.set_place(first, key, cx));
         let Some(watcher) = self.watcher.clone() else {
             return;
         };
@@ -675,6 +864,10 @@ impl Workspace {
     }
 
     /// The editor, which shows the open file to the right of the tree.
+    pub fn palette(&self) -> &Entity<Palette> {
+        &self.palette
+    }
+
     pub fn editor(&self) -> &Entity<Editor> {
         &self.editor
     }
@@ -1089,15 +1282,23 @@ impl Render for Workspace {
         let theme = theme();
         // What was dragged out is kept, but never shown wider or taller
         // than a window that has since been made smaller has room for.
-        let sidebar_width = self.sidebar_width.min(self.most_sidebar(window));
+        let sidebar_width = self.shown_sidebar(window, cx);
+        let assistant_width = self
+            .assistant
+            .read(cx)
+            .is_open()
+            .then(|| self.assistant_width.min(self.most_assistant(window, cx)));
         let panel_height = self
             .terminals
             .read(cx)
             .is_open()
             .then(|| self.panel_height.min(self.most_panel(window)));
-        let menu_open = self.open_menu.is_some()
+        let palette_open = self.palette.read(cx).is_open();
+        let menu_open = palette_open
+            || self.open_menu.is_some()
             || self.sidebar.read(cx).context_menu().is_some()
-            || self.terminals.read(cx).menu_is_open();
+            || self.terminals.read(cx).menu_is_open()
+            || self.assistant.read(cx).menu_is_open();
         div()
             .size_full()
             .relative()
@@ -1114,20 +1315,22 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .child(
-                        div()
-                            .relative()
-                            .w(px(sidebar_width))
-                            .flex_none()
-                            .h_full()
-                            .child(self.sidebar.clone())
-                            .child(self.render_grip(
-                                "sidebar-grip",
-                                Edge::Right,
-                                Dragged::Sidebar,
-                                cx,
-                            )),
-                    )
+                    .when(self.sidebar_open, |row| {
+                        row.child(
+                            div()
+                                .relative()
+                                .w(px(sidebar_width))
+                                .flex_none()
+                                .h_full()
+                                .child(self.sidebar.clone())
+                                .child(self.render_grip(
+                                    "sidebar-grip",
+                                    Edge::Right,
+                                    Dragged::Sidebar,
+                                    cx,
+                                )),
+                        )
+                    })
                     .child(
                         div()
                             .relative()
@@ -1166,13 +1369,55 @@ impl Render for Workspace {
                                         cx,
                                     ))
                             }))
+                            .when(self.sidebar_open, |editor| {
+                                editor.child(self.render_grip(
+                                    "editor-grip",
+                                    Edge::Left,
+                                    Dragged::Sidebar,
+                                    cx,
+                                ))
+                            })
+                            .children(assistant_width.map(|_| {
+                                self.render_grip(
+                                    "editor-grip-right",
+                                    Edge::Right,
+                                    Dragged::Assistant,
+                                    cx,
+                                )
+                            }))
+                            // Over the top of the text, above the cover that
+                            // puts it away when the rest is clicked.
+                            .when(palette_open, |column| {
+                                column.child(
+                                    deferred(
+                                        div()
+                                            .absolute()
+                                            .top(px(PALETTE_TOP))
+                                            .left_0()
+                                            .right_0()
+                                            .px_2()
+                                            .flex()
+                                            .justify_center()
+                                            .child(self.palette.clone()),
+                                    )
+                                    .with_priority(1),
+                                )
+                            }),
+                    )
+                    .children(assistant_width.map(|width| {
+                        div()
+                            .relative()
+                            .w(px(width))
+                            .flex_none()
+                            .h_full()
+                            .child(self.assistant.clone())
                             .child(self.render_grip(
-                                "editor-grip",
+                                "assistant-grip",
                                 Edge::Left,
-                                Dragged::Sidebar,
+                                Dragged::Assistant,
                                 cx,
-                            )),
-                    ),
+                            ))
+                    })),
             )
             // Hears the mouse all over the window while a line is dragged.
             .children(
@@ -1190,6 +1435,9 @@ impl Render for Workspace {
                             .update(cx, |sidebar, cx| sidebar.close_context_menu(cx));
                         this.terminals
                             .update(cx, |terminals, cx| terminals.close_menu(cx));
+                        this.assistant
+                            .update(cx, |assistant, cx| assistant.close_menu(cx));
+                        this.palette.update(cx, |palette, cx| palette.dismiss(cx));
                         cx.notify();
                     })
                 };

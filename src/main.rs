@@ -4,7 +4,7 @@
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use orion::{
-    model::{session, settings},
+    model::{chats, session, settings},
     ui::{icons::Assets, workspace::Workspace},
 };
 
@@ -46,6 +46,8 @@ fn main() {
                 let mut workspace = Workspace::new(window, cx);
                 workspace.use_settings(settings_file.clone(), settings, cx);
                 workspace.use_sessions(session::default_folder());
+                workspace.use_agents(cx);
+                workspace.use_chats(chats::default_folder(), cx);
                 workspace.watch_disk(cx);
                 workspace.open_paths(paths, window, cx);
                 workspace

@@ -8,6 +8,7 @@ mod system_menu;
 pub use icon::show_in_dock;
 pub use system_menu::keep_edit_menu_plain;
 
+use crate::model::symbols::Query;
 use crate::ui::{
     editor::Editor, settings::SettingsPanel, sidebar::SidebarView, workspace::Workspace,
 };
@@ -110,6 +111,33 @@ pub fn init(cx: &mut App) {
         in_editor(cx, |editor, window, cx| editor.unfold_all(window, cx))
     });
 
+    // Going from place to place.
+    cx.on_action(|_: &GoBack, cx| in_editor(cx, |editor, window, cx| editor.go_back(window, cx)));
+    cx.on_action(|_: &GoForward, cx| {
+        in_editor(cx, |editor, window, cx| editor.go_forward(window, cx))
+    });
+    cx.on_action(|_: &GoToFile, cx| {
+        in_workspace(cx, |workspace, window, cx| workspace.go_to_file(window, cx))
+    });
+    cx.on_action(|_: &GoToLine, cx| {
+        in_workspace(cx, |workspace, window, cx| workspace.go_to_line(window, cx))
+    });
+    cx.on_action(|_: &GoToDefinition, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.go_to_symbol(Query::Definitions, window, cx)
+        })
+    });
+    cx.on_action(|_: &GoToImplementations, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.go_to_symbol(Query::Implementations, window, cx)
+        })
+    });
+    cx.on_action(|_: &GoToReferences, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.go_to_symbol(Query::References, window, cx)
+        })
+    });
+
     // What the sidebar shows, and the panel under the text.
     cx.on_action(|_: &ShowExplorer, cx| {
         in_workspace(cx, |workspace, _, cx| {
@@ -129,6 +157,26 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &ToggleTerminal, cx| {
         in_workspace(cx, |workspace, window, cx| {
             workspace.toggle_terminal(window, cx)
+        })
+    });
+
+    // The assistant, to the right of the text.
+    cx.on_action(|_: &ToggleAssistant, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.toggle_assistant(window, cx)
+        })
+    });
+    cx.on_action(|_: &NewChat, cx| {
+        in_workspace(cx, |workspace, window, cx| workspace.new_chat(window, cx))
+    });
+    cx.on_action(|_: &ShowChatHistory, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.show_chat_history(window, cx)
+        })
+    });
+    cx.on_action(|_: &ToggleSidebar, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.toggle_sidebar(window, cx)
         })
     });
 

@@ -16,6 +16,7 @@
 //! - `diff_view` shows what changed in a file, in a tab of its own.
 //! - `find` is the bar for finding and replacing text in the file.
 //! - `folding` folds parts of the text away under their first line.
+//! - `navigation` goes to a line or a place, and back and forward.
 //! - `input` receives typed text from the system, including text composed
 //!   with dead keys or an input method.
 //! - `saving` writes changes to disk, by itself a moment after each one,
@@ -28,6 +29,7 @@ pub(crate) mod display;
 mod find;
 mod folding;
 mod input;
+mod navigation;
 mod panes;
 mod rows;
 mod saving;
@@ -43,7 +45,7 @@ use std::{
 use gpui::{
     AnyElement, Context, Div, ElementInputHandler, FocusHandle, HighlightStyle,
     ListHorizontalSizingBehavior, MouseButton, Pixels, ScrollHandle, ShapedLine, SharedString,
-    Stateful, StyledText, Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
+    Size, Stateful, StyledText, Task, UniformListScrollHandle, Window, canvas, div, prelude::*, px,
     uniform_list,
 };
 
@@ -53,6 +55,7 @@ pub use self::diff_view::{DIFF_HEADER_HEIGHT, DIFF_OPEN_RIGHT, DIFF_OPEN_WIDTH, 
 use self::panes::PaneResize;
 pub(crate) use self::saving::writes_settled;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
+pub use self::tabs::Sides;
 use self::{
     display::{
         CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, LINE_HEIGHT, NOTES_HEIGHT, RowMark,
@@ -67,9 +70,10 @@ use super::{
     theme::theme,
 };
 use crate::model::{
-    buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, ReadOnly, Selection},
+    buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, Position, ReadOnly, Selection},
     file_ops::{self, Stamp},
     find as find_model, fold,
+    history::History,
     syntax::{Highlighter, Language, TokenKind},
     watch::DiskChange,
     wrap,
@@ -178,6 +182,11 @@ struct Tab {
     scroll: UniformListScrollHandle,
     /// The rows the text is drawn in.
     rows: Rows,
+    /// Where the caret is to go once the file has been read.
+    pending: Option<Position>,
+    /// The caret is to be brought into view, to the middle, when next
+    /// drawn: it was put there from elsewhere.
+    center: bool,
 }
 
 impl Tab {
@@ -187,6 +196,8 @@ impl Tab {
             selection: Selection::default(),
             scroll: UniformListScrollHandle::new(),
             rows: Rows::default(),
+            pending: None,
+            center: false,
         }
     }
 }
@@ -245,6 +256,10 @@ pub struct Editor {
     word_wrap: bool,
     /// Tabs that don't fit in the row carry on on a second row.
     wrap_tabs: bool,
+    /// Which of the parts of the window around the text are shown, for
+    /// the buttons at the ends of the rows of tabs that hide and show
+    /// them.
+    sides: Sides,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
     /// The pane with the keyboard went away: give it to the one that is
@@ -274,6 +289,9 @@ pub struct Editor {
     /// write or move (a discard, a rename): no write of a file under them
     /// starts until they are let go (`release_writes`). One entry per hold.
     held: Vec<PathBuf>,
+    /// The places the caret was in before it went elsewhere, for going
+    /// back and forward.
+    history: History,
 }
 
 /// The tab being shown in the pane at `pane`, and the file it shows. Takes
@@ -310,6 +328,11 @@ impl Editor {
             next_id: 0,
             word_wrap: false,
             wrap_tabs: false,
+            sides: Sides {
+                sidebar: true,
+                terminal: false,
+                assistant: false,
+            },
             selecting: false,
             refocus: false,
             find: Find::new(cx.focus_handle(), cx.focus_handle()),
@@ -322,6 +345,7 @@ impl Editor {
             diffs_wanted: Vec::new(),
             held: Vec::new(),
             asking_git: false,
+            history: History::default(),
         };
         let pane = editor.new_pane(cx);
         editor.panes.push(pane);
@@ -412,8 +436,18 @@ impl Editor {
 
     /// Shows the file at `path` in the active pane: in the tab it already
     /// has there, or else in a new one. A file that is not open yet is read
-    /// on a background thread.
+    /// on a background thread. Where the caret was in the file shown
+    /// before can be gone back to.
     pub fn open(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.file().is_none_or(|file| file.path != path) {
+            self.leave_place();
+        }
+        self.open_here(path, cx);
+    }
+
+    /// Shows the file at `path` in the active pane, as `open` does, without
+    /// remembering where the caret was.
+    fn open_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let pane = self.active_pane;
         let known = self
             .files
@@ -462,6 +496,9 @@ impl Editor {
         let Some(index) = self.panes[pane].tab_of(id) else {
             return;
         };
+        if pane != self.active_pane || index != self.panes[pane].active {
+            self.leave_place();
+        }
         self.show(pane, index, cx);
         self.reload_if_changed(id, cx);
         window.focus(&self.panes[pane].focus, cx);
@@ -547,9 +584,20 @@ impl Editor {
                 // The text may be shorter than what was shown before, and
                 // its rows are not the rows of the old text.
                 this.clamp_selections(id);
+                let buffer = this
+                    .files
+                    .iter()
+                    .find(|file| file.id == id)
+                    .and_then(OpenFile::buffer);
                 for tab in this.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
                     if tab.file == id {
                         tab.rows.forget();
+                        // The caret was sent here before the text was read.
+                        if let Some(buffer) = buffer
+                            && let Some(position) = tab.pending.take()
+                        {
+                            tab.selection = Selection::caret(buffer.clamp(position));
+                        }
                     }
                 }
                 // What was found in the old text is not where it was.
@@ -696,12 +744,14 @@ impl Editor {
             self.want_base(id, cx);
         }
         self.diffs_renamed(old, new, cx);
+        self.history.renamed(old, new);
         cx.notify();
     }
 
     /// Closes a file that was deleted, or every file in a folder that was,
     /// with whatever unsaved changes there were in them.
     pub fn deleted(&mut self, path: &Path, cx: &mut Context<Self>) {
+        self.history.deleted(path);
         let gone: Vec<FileId> = self
             .files
             .iter()
@@ -777,10 +827,11 @@ impl Editor {
     fn render_rows(
         &mut self,
         pane: PaneId,
-        width: Pixels,
-        _window: &mut Window,
+        size: Size<Pixels>,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<AnyElement> {
+        let width = size.width;
         let word_wrap = self.word_wrap;
         let index = self.pane_index(pane)?;
         // The lines that differ from what git has are marked in the gutter.
@@ -808,6 +859,22 @@ impl Editor {
             offset.y = -row_top(tab.rows.first_row(top_line));
             if rewrapped && tab.rows.wraps() {
                 offset.x = px(0.);
+            }
+            scroll.set_offset(offset);
+        }
+        // The caret was put here from elsewhere: out of view, it is
+        // brought to the middle, where the lines around it show too.
+        if tab.center && tab.pending.is_none() && size.height > px(0.) {
+            tab.center = false;
+            let (row, x) = tab.rows.place_of(buffer, tab.selection.head, window, cx);
+            let top = row_top(row);
+            if top < -offset.y || top + px(LINE_HEIGHT) > -offset.y + size.height {
+                offset.y = (size.height / 2. - top).min(px(0.));
+            }
+            let text_width = width - gutter_width;
+            let margin = px(CHAR_WIDTH * 2.);
+            if !tab.rows.wraps() && (x < -offset.x || x + margin > -offset.x + text_width) {
+                offset.x = (text_width / 2. - x).min(px(0.));
             }
             scroll.set_offset(offset);
         }
@@ -1157,7 +1224,9 @@ impl Editor {
             return area.child(self.render_tab_row(index, cx)).child(diff);
         }
         let Some((_, file)) = self.shown_at(index) else {
-            return area;
+            // Nothing is open in it: the row is there all the same, for
+            // the buttons at its ends.
+            return area.child(self.render_tab_row(index, cx));
         };
 
         let body = match &file.content {

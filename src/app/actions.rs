@@ -36,9 +36,16 @@ actions!(
         NewTerminal,
         ToggleTerminal,
         ShowExplorer,
-        ShowGit
+        ShowGit,
+        ToggleAssistant,
+        NewChat,
+        ShowChatHistory,
+        ToggleSidebar
     ]
 );
+
+// In the assistant, while a message is being typed.
+actions!(assistant, [SendMessage, StopAgent, DeleteWordLeft]);
 
 // In the Settings window, which is closed by keys of its own.
 actions!(settings, [CloseSettings]);
@@ -75,6 +82,21 @@ actions!(
         SelectDown,
         SelectPageUp,
         SelectPageDown
+    ]
+);
+
+// Going from place to place: the Go menu. They reach the app wherever the
+// keyboard focus is, as the first ones do.
+actions!(
+    orion,
+    [
+        GoBack,
+        GoForward,
+        GoToFile,
+        GoToDefinition,
+        GoToImplementations,
+        GoToReferences,
+        GoToLine
     ]
 );
 

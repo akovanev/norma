@@ -20,6 +20,10 @@ async-channel = "2"
 gpui = "0.3"
 # `font-kit` is the macOS text renderer: without it no text is drawn there.
 gpui_platform = { version = "0.3", features = ["font-kit"] }
+# Reads a picture pasted into a message, for a small copy to show and a
+# PNG to send where it was something else. The one GPUI builds with, and
+# no more of it than GPUI asks for.
+image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
 # The logic and data, which know nothing of the window.
 orion-model = { path = "crates/model" }
 

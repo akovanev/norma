@@ -15,6 +15,25 @@ pub(crate) const ICON_SIZE: f32 = 14.;
 pub(crate) const FOLDER_OPEN: &str = "icons/folder-open.svg";
 pub(crate) const NEW_FILE: &str = "icons/new-file.svg";
 pub(crate) const NEW_FOLDER: &str = "icons/new-folder.svg";
+/// The assistant's: its own mark, what sends and what stops, what copies,
+/// and the marks of what opens downwards or to the right.
+pub(crate) const SPARKLE: &str = "icons/sparkle.svg";
+pub(crate) const SEND: &str = "icons/send.svg";
+pub(crate) const STOP: &str = "icons/stop.svg";
+pub(crate) const COPY: &str = "icons/copy.svg";
+pub(crate) const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
+pub(crate) const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
+/// What shows the conversations kept, and what hides or shows the
+/// sidebar, the panel under the text and the assistant: the part of the
+/// window is filled in while it is shown, and only outlined (`_OFF`)
+/// while it is hidden.
+pub(crate) const HISTORY: &str = "icons/history.svg";
+pub(crate) const PANEL_LEFT: &str = "icons/panel-left.svg";
+pub(crate) const PANEL_LEFT_OFF: &str = "icons/panel-left-off.svg";
+pub(crate) const PANEL_BOTTOM: &str = "icons/panel-bottom.svg";
+pub(crate) const PANEL_BOTTOM_OFF: &str = "icons/panel-bottom-off.svg";
+pub(crate) const PANEL_RIGHT: &str = "icons/panel-right.svg";
+pub(crate) const PANEL_RIGHT_OFF: &str = "icons/panel-right-off.svg";
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
@@ -33,6 +52,19 @@ const ICONS: &[(&str, &[u8])] = icons![
     "folder-open",
     "new-file",
     "new-folder",
+    "sparkle",
+    "send",
+    "stop",
+    "copy",
+    "chevron-down",
+    "chevron-right",
+    "history",
+    "panel-left",
+    "panel-left-off",
+    "panel-bottom",
+    "panel-bottom-off",
+    "panel-right",
+    "panel-right-off",
     "rust",
     "python",
     "javascript",
@@ -113,11 +145,13 @@ mod tests {
 
     #[test]
     fn every_icon_is_in_the_program() {
-        let paths =
-            FileIcon::ALL
-                .into_iter()
-                .map(icon_path)
-                .chain([FOLDER_OPEN, NEW_FILE, NEW_FOLDER]);
+        let paths = FileIcon::ALL
+            .into_iter()
+            .map(icon_path)
+            .chain([FOLDER_OPEN, NEW_FILE, NEW_FOLDER])
+            .chain([SPARKLE, SEND, STOP, COPY, CHEVRON_DOWN, CHEVRON_RIGHT])
+            .chain([HISTORY, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
+            .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF, PANEL_RIGHT_OFF]);
         for path in paths {
             let bytes = Assets.load(path).unwrap();
             let bytes = bytes.unwrap_or_else(|| panic!("no icon called {path}"));

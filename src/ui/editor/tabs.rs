@@ -6,6 +6,8 @@ use gpui::{
 };
 
 use super::{Editor, FileId, PaneId, display::HEADER_HEIGHT};
+use crate::app::actions::{ToggleAssistant, ToggleSidebar, ToggleTerminal};
+use crate::ui::icons::{self, icon};
 use crate::{
     model::paths::display_name,
     ui::{layout::TAB_BUTTON_WIDTH, theme::theme},
@@ -39,6 +41,73 @@ impl Render for TabPreview {
             .text_size(px(13.))
             .opacity(0.9)
             .child(self.name.clone())
+    }
+}
+
+/// Which of the parts of the window around the text are shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sides {
+    pub sidebar: bool,
+    /// The panel under the text, with the terminals.
+    pub terminal: bool,
+    pub assistant: bool,
+}
+
+/// A button at an end of a row of tabs that hides a part of the window
+/// around the text, or shows it again: always there, whichever it does.
+/// `path` is its icon as the part is now, `hint` what the button would do.
+fn side_button(id: &'static str, path: &'static str, hint: &'static str) -> Stateful<Div> {
+    let theme = theme();
+    div()
+        .id(id)
+        .w(px(TAB_BUTTON_WIDTH))
+        .h(px(HEADER_HEIGHT))
+        .flex_none()
+        .flex()
+        .items_center()
+        .justify_center()
+        .group(id)
+        .child(
+            div()
+                .w(px(24.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .group_hover(id, |style| style.bg(theme.hover))
+                .child(icon(path, theme.text_muted)),
+        )
+        .tooltip(move |_, cx| cx.new(|_| Hint(hint)).into())
+}
+
+/// What the button of the sidebar would do, shown as it is or hidden.
+fn sidebar_hint(shown: bool) -> &'static str {
+    match (shown, cfg!(target_os = "macos")) {
+        (true, true) => "Hide Sidebar (⌘B)",
+        (true, false) => "Hide Sidebar (Ctrl+B)",
+        (false, true) => "Show Sidebar (⌘B)",
+        (false, false) => "Show Sidebar (Ctrl+B)",
+    }
+}
+
+/// The same for the panel under the text.
+fn terminal_hint(shown: bool) -> &'static str {
+    match (shown, cfg!(target_os = "macos")) {
+        (true, true) => "Hide Terminal (⌃`)",
+        (true, false) => "Hide Terminal (Ctrl+`)",
+        (false, true) => "Show Terminal (⌃`)",
+        (false, false) => "Show Terminal (Ctrl+`)",
+    }
+}
+
+/// And for the assistant.
+fn assistant_hint(shown: bool) -> &'static str {
+    match (shown, cfg!(target_os = "macos")) {
+        (true, true) => "Hide Assistant (⌥⌘B)",
+        (true, false) => "Hide Assistant (Ctrl+Alt+B)",
+        (false, true) => "Show Assistant (⌥⌘B)",
+        (false, false) => "Show Assistant (Ctrl+Alt+B)",
     }
 }
 
@@ -137,11 +206,31 @@ impl Editor {
         Some(bounds + scroll.offset())
     }
 
-    /// What is above the text of the pane at `pane_index`: its tabs, and
-    /// at the right end, where it stays however many tabs there are, the
-    /// button that splits the pane.
+    /// Which of the parts of the window around the text are shown: the
+    /// sidebar, the panel under the text, the assistant. The buttons at
+    /// the ends of the rows of tabs say so, and hide or show them.
+    pub fn set_sides(&mut self, sides: Sides, cx: &mut Context<Self>) {
+        // Asked at every byte a shell writes: only a change is news.
+        if self.sides != sides {
+            self.sides = sides;
+            cx.notify();
+        }
+    }
+
+    /// What is above the text of the pane at `pane_index`, also when
+    /// nothing is open in it: its tabs, and at the right end, where it
+    /// stays however many tabs there are, the button that splits the
+    /// pane. The buttons that hide and show the parts of the window
+    /// around the text are always there, whichever they would do, before
+    /// the split button of the last pane: the sidebar's, the panel's
+    /// under the text, the assistant's.
     pub(super) fn render_tab_row(&self, pane_index: usize, cx: &mut Context<Self>) -> Div {
         let id = self.panes[pane_index].id;
+        let sides = self.sides;
+        let last = pane_index + 1 == self.panes.len();
+        let icon_of = |shown: bool, on: &'static str, off: &'static str| {
+            if shown { on } else { off }
+        };
         div()
             .flex_none()
             .flex()
@@ -153,6 +242,30 @@ impl Editor {
                 this.drop_tab(*dragged, id, usize::MAX, cx)
             }))
             .child(self.render_tabs(pane_index, cx))
+            .children(last.then(|| {
+                side_button(
+                    "toggle-sidebar",
+                    icon_of(sides.sidebar, icons::PANEL_LEFT, icons::PANEL_LEFT_OFF),
+                    sidebar_hint(sides.sidebar),
+                )
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
+            }))
+            .children(last.then(|| {
+                side_button(
+                    "toggle-terminal",
+                    icon_of(sides.terminal, icons::PANEL_BOTTOM, icons::PANEL_BOTTOM_OFF),
+                    terminal_hint(sides.terminal),
+                )
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleTerminal), cx))
+            }))
+            .children(last.then(|| {
+                side_button(
+                    "toggle-assistant",
+                    icon_of(sides.assistant, icons::PANEL_RIGHT, icons::PANEL_RIGHT_OFF),
+                    assistant_hint(sides.assistant),
+                )
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleAssistant), cx))
+            }))
             .child(self.render_split_button(pane_index, cx))
     }
 
@@ -160,6 +273,8 @@ impl Editor {
     /// a new pane to its right.
     fn render_split_button(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme();
+        // Nothing to split while nothing is open in the pane.
+        let empty = self.panes[pane_index].tab().is_none();
         let pane = self.panes[pane_index].id;
         // Drawn, not a character of some font: a frame with a line down
         // the middle.
@@ -180,6 +295,7 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
+            .when(empty, |button| button.opacity(0.4))
             .child(
                 div()
                     .w(px(24.))
@@ -188,8 +304,10 @@ impl Editor {
                     .items_center()
                     .justify_center()
                     .rounded_sm()
-                    .group_hover(SharedString::from(format!("split-{}", pane.0)), |style| {
-                        style.bg(theme.hover)
+                    .when(!empty, |mark| {
+                        mark.group_hover(SharedString::from(format!("split-{}", pane.0)), |style| {
+                            style.bg(theme.hover)
+                        })
                     })
                     .child(icon),
             )

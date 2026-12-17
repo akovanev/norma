@@ -17,6 +17,7 @@ cargo run -- <folder>...          # open folders
 cargo run -- x.orion-workspace    # open a workspace file
 cargo test                        # unit tests of both crates + the UI test
 cargo test --test ui              # the UI test only
+ORION_UI_ONLY=assistant cargo test --test ui   # only scenarios named so
 cargo clippy --all-targets        # must be clean
 cargo fmt
 ```
@@ -53,6 +54,18 @@ both (`default-members`).
   - `watch.rs` — hears of changes other programs make in the open folders
     (the `notify` crate), on a thread of its own.
   - `file_tree.rs` — the tree of open folders, as a flat list of visible rows.
+  - `file_list.rs` — every file in the open folders, expanded in the tree
+    or not, for Go to File and the name search: skips `.git`,
+    `node_modules` and folders with a `CACHEDIR.TAG` (Cargo's `target`),
+    follows no links to folders, stops at 50,000. Blocking.
+  - `fuzzy.rs` — whether what was typed matches a path loosely (letters
+    in order), how well, and which characters did.
+  - `symbols.rs` (and `symbols/tests.rs`) — where a name is declared,
+    implemented and used, by name alone (no language server), from the
+    lexers' tokens: `word_at`, `scan` for one text, `search` through the
+    files of the same languages. Blocking.
+  - `history.rs` — the places left behind, for Back and Forward: a path
+    and a position each, following renames.
   - `file_icon.rs` — which icon a name gets (`FileIcon::of`): whole names
     first, then what follows the last dot; kept in the tree's `Row` when
     it is listed.
@@ -75,6 +88,26 @@ both (`default-members`).
     (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
     of its own per terminal; keys as the bytes a terminal sends; `folder()`
     says where the shell is now (macOS only).
+  - `agent.rs` and `agent/` — a conversation with a model, whoever runs
+    it: a `Session` on threads of its own that only says there is news,
+    and the `Event`s every provider is heard as (said, tool used and
+    answered, asked, turn ended, models offered). `agent/claude.rs` is
+    the user's own Claude Code: the `claude` program, talked to in its
+    streaming JSON, a message a line each way. `agent/ollama.rs` is the
+    models Ollama keeps on this machine, asked over HTTP by
+    `agent/http.rs` (one request a connection, no TLS).
+    `agent/files.rs` is the tools such a model is given to look at the
+    open folder with (list a folder, read a file, look for text), which
+    change nothing and reach nothing outside it. Blocking.
+  - `chats.rs` — the conversations with the assistant, kept for each
+    workspace (or set of folders) as `session.rs` keeps the terminals:
+    `chats/<hash of the key>/<id>.json` beside the settings, a file each,
+    naming the key it was kept for. `Store` writes them, newest turn
+    wins; times are in milliseconds. Blocking.
+  - `markdown.rs` — Markdown as an answer is written in it, read into
+    blocks, each with its text and where in it the text is styled.
+  - `text_area.rs` — the text of an input of several lines, the caret,
+    the selection, undo: the message typed to the assistant.
   - `text_field.rs`, `paths.rs` — small helpers.
 - `src/ui/` — the window.
   - `workspace.rs` — root view: the workspace file, pickers, the title,
@@ -95,6 +128,24 @@ both (`default-members`).
     click or right click to name one; `session`/`restore` remember them), the +
     and × buttons, the `Screen` element that draws a terminal, keys,
     selection.
+  - `assistant.rs` — the `AssistantPanel` view to the right of the text:
+    conversations in tabs, the list of what was said (GPUI's `list`, so
+    only what is in view is built), the cards of the tools with Allow and
+    Deny, the menu of models, the button that sends and stops.
+    `assistant/markdown.rs` draws an answer, `assistant/composer.rs` is
+    the field a message is typed in (an element of its own, and the
+    panel's `EntityInputHandler`), `assistant/history.rs` keeps the
+    conversations, lists them in a tab of their own, opens them again
+    and deletes them, `assistant/selection.rs` is what is selected of
+    what was said: places in a conversation, the mark under the text,
+    where the texts were painted, what is copied,
+    `assistant/pictures.rs` is what a paste into the message is taken
+    as, and a pasted picture made ready to send and to show.
+  - `palette.rs` — the `Palette` view, the box over the top of the text
+    that Go to File (a `:` in front for Go to Line) is typed in and the
+    places found are chosen from; it says what was chosen with a
+    `PaletteEvent`. `navigate.rs` is what the workspace does for the Go
+    menu: opening the palette and running the name search.
   - `resize.rs` — the strips along the lines between parts of the window
     (`grip`) and hearing the mouse while one is dragged (`follow`).
   - `theme.rs` — the dark and the light colours, and which is in use.
@@ -113,7 +164,8 @@ both (`default-members`).
     measured, and the gutter), `changes.rs` (the staged text of each open
     file, the marks beside the lines that differ from it, and the one
     queue git is asked through), `diff_view.rs` (the tab that shows what
-    changed in a file).
+    changed in a file), `navigation.rs` (going to a line or a place,
+    Back and Forward).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
   `system_menu.rs` keeps macOS from adding AutoFill and Start Dictation to
   the Edit menu; `icon.rs` shows the app's icon in the Dock (the two uses
@@ -244,9 +296,10 @@ both (`default-members`).
   the last child of a `relative` element, and is `occlude`d so that the
   press does not also select text under it.
 - The buttons of the terminal panel, the sidebar's switch, the git rows,
-  the split button at the end of a row of tabs and the rows of the
-  Settings window are clicked by position in `tests/ui/`; moving them
-  moves those.
+  the buttons at the right end of a row of tabs (the sidebar's, the
+  terminal's, the assistant's and the split button, each
+  `TAB_BUTTON_WIDTH` wide) and the rows of the Settings window are
+  clicked by position in `tests/ui/`; moving them moves those.
 - **There are two kinds of window.** The main one is found by its root,
   `Workspace` (`in_workspace`); the Settings window holds nothing of its
   own and reads the choice from the workspace. A change of theme redraws
@@ -333,6 +386,192 @@ both (`default-members`).
   items of its menu are clicked by position in `tests/ui/terminals.rs`.
 - **The app's icon is set as the app starts** (`app::show_in_dock`, from
   `main.rs` only), since there is no bundle to take it from.
+- **Only `main.rs` lets the assistant start what is installed**
+  (`use_agents`): the user's own Claude Code and their Ollama. Without
+  it both count as not there, so the UI test never starts either; it
+  runs a shell script as Claude Code (`set_claude_program`) and a server
+  of its own as Ollama (`set_ollama_host`), or feeds events with no
+  provider at all (`hear`).
+- **Claude Code is started by the first message, never by opening a
+  folder, the panel or the menu of models.** It runs with the folder's
+  own settings and hooks, as `claude -p` does, with no question about
+  trusting the folder. The models are asked of one started in the temp
+  folder and ended at once (`claude::models`).
+- **A tool runs only if Claude Code's own settings allow it or the user
+  clicked Allow**: `--permission-prompt-tool stdio` is always passed,
+  never a flag that skips permissions. A request nothing here answers
+  is refused with an error, or Claude Code waits on it for ever. Allow
+  hands back the input as it was asked (`updatedInput`).
+- **A model of Ollama's looks at the open folder only through
+  `agent/files.rs`, and each use is asked first**, even though it
+  changes nothing: what is in the folder is sent to a model. The path
+  is followed through its links before it is asked (`files::prepare`),
+  so what is shown, in full, is what is read; one that ends outside the
+  folder is refused without asking. Every call the model makes is
+  answered in what is said to it next (allowed, refused, stopped or
+  failed), or the server refuses the conversation. The turn's thread
+  waits for the answer with no connection open, so `stop` wakes it. A
+  model that says it uses no tools is asked again without them and not
+  offered them again (`without_tools`), and is told it can't look.
+- **What is allowed is what is shown.** While a card asks it shows the
+  path in full and all the tool was given (`ToolCard::asked`), in a box
+  that scrolls when it is long; only afterwards is it cut. In its head a
+  path is said from the open folder on and cut at its start, so the name
+  of the file is always there. A tool whose input has a field that is
+  not drawn is shown whole, as JSON (`agent::tool`).
+- **A conversation is identified by `ChatId`, not by its tab's place**,
+  and what a provider says comes later, on its own threads: only that
+  there is news crosses over (a channel), and the events are taken on
+  the main thread (`woken`). Dropping a `Session` ends its program and
+  everything it started (its process group); closing a tab, another
+  folder (`leave`) and quitting all do. When the first folder changes
+  without leaving (it was removed from the workspace), a provider that
+  works in a folder is ended and the chat stays (`set_place`).
+- **A Claude Code chat whose conversation is gone goes on in a new one**:
+  started with `--resume`, it ends its turn with an error and exits
+  ("No conversation found…") before any `Started`. That turn's end is
+  passed over, `resume` is dropped, a note says so, and what was said
+  last is sent again to one started anew (`resuming`, `resend`).
+- **Stop interrupts, it does not kill**: the conversation goes on with
+  the next message. A turn's end that comes when no turn is under way is
+  dropped (a stop that crossed it). With Ollama, stopping is hanging up:
+  the connection is kept from before the answer begins (`http::connect`,
+  then `http::ask`), which may be long in coming. Each answer of a turn
+  of Ollama's is a block of its own (`ollama-N`, then `ollama-N-2`…),
+  or the one after a tool would take the place of the one before it.
+- **Every start of an answer is read**, on the UI thread, as it comes,
+  and a release build ends on a panic: the tests that read every prefix
+  of a text (`every_start_of_a_text_is_read` in the model,
+  `code_cut_anywhere…` beside the drawing) are to be kept passing, with
+  letters of several bytes in whatever is added. Words that came several
+  times in a row are read once (`latest_words`).
+- **The message is typed outside `Editor`, in the key context
+  `AssistantInput`**, with the same caret keys (`caret_bindings` in
+  `menus.rs`) and the editor's actions handled by the panel; Find,
+  Replace and Close File are swallowed there, or they would be done to
+  the file beside it. Where its rows wrap is known only after layout,
+  so `Input` is an element that leaves a `Layout` for the mouse and the
+  arrows.
+- **The parts of a conversation are a `list`**: tell it when one is
+  added (`splice`, in `Chat::push`) or may have changed height
+  (`remeasure_items`), or it draws them where they were. A part is only
+  as wide as what is in it unless it is `w_full()`. Ids inside a part
+  count from nothing, so each part is inside an element with an id of
+  its own.
+- **An answer is prepared once for each change of its text**
+  (`markdown::prepare`), with nothing in it that depends on the colours:
+  those are read as it is drawn.
+- The buttons of the assistant (send and stop, the models; history
+  and + at the end of its tabs), the rows of its menu and of its
+  history, and the buttons of a card are clicked by position in
+  `tests/ui/assistant.rs`; the menu opens upwards from where it was
+  clicked, and every row but a note is `MENU_ROW_HEIGHT` tall.
+- **A picture pasted into the message is read once, on a background
+  thread** (`pictures::prepare`, started by `attach`): PNG, JPEG, GIF
+  and WebP are sent as they were pasted, anything else as a PNG made of
+  it (Windows hands over a bitmap, macOS sometimes a TIFF), and what is
+  drawn is a copy at most 480 pixels a side, never the picture decoded
+  whole (`img(Arc<Image>)` would keep that cached). Nothing is sent
+  while one is still being read. A paste is text where the clipboard
+  has any (`pictures::pasted`): macOS hands over a picture only when
+  there is no text. The bytes become base64 on the provider's own
+  thread (`Out::Said` for Claude Code, the turn's thread for Ollama),
+  never on the caller's; once sent, the panel keeps the small copy,
+  and the bytes only in `last_said`, for saying again. The thumbnails
+  are over the field, so what is clicked by position under it stays
+  where it was; their marks are clicked by position in
+  `tests/ui/assistant.rs` (`remove_picture`).
+- **Kept chats keep what a picture was, not the picture**
+  (`chats::Picture`: kind and size). A chat's file is read whole to
+  list it and written whole at each turn, and nothing kept is ever
+  cleared away. Opened again, such a message says "not kept".
+- **Stop is in the message box, not in a menu**: while an answer comes,
+  Send is a button that says Stop. Escape in the message does the same
+  (`StopAgent`, bound only in `AssistantInput`).
+- **The conversations are kept for what is open (`session::Key`), never
+  in the `.orion-workspace` file.** Only `main.rs` says where
+  (`use_chats`), so the UI test never reads or writes what is kept for
+  whoever runs it; without it nothing is kept. One is kept when
+  something is said, when a turn or its provider ends, when its model
+  changes, when its tab closes, when something else is opened
+  (`leave`, from `leave_session`, before anything else there) and at
+  quitting (synchronously). One in which nothing was said is never kept.
+  Adding a folder or saving the workspace changes the key: the open ones
+  go on and are kept under the new one (`set_place`), the old ones stay
+  under the old. A list read from disk has the open ones laid over it
+  (`with_open`), as their latest write may not have landed yet.
+- **A kept conversation is gone on with by what its provider needs**:
+  Claude Code by its session (`--resume`, which it keeps per folder, so
+  in the folder it began in); Ollama, which keeps nothing, is sent all
+  that was said before (`Options::history`, from `Chat::said_before`).
+- **The sidebar, the panel under the text and the assistant are each
+  hidden and shown by a button that is always there**, side by side
+  before the split button of the editor's last pane: the sidebar's, the
+  terminal's, the assistant's. Their icon is filled while the part is shown and outlined
+  while it is hidden (`Editor::set_sides`, which the workspace keeps up
+  to date from its observers; the terminals' fires at every byte, so
+  only a change is news). They dispatch `ToggleSidebar`,
+  `ToggleTerminal` and `ToggleAssistant`. **The row of tabs is drawn in
+  a pane with nothing open too**, or there would be nothing to show a
+  hidden part with. These are the only buttons that hide them: the
+  sidebar and the assistant have none of their own.
+- **The list of kept chats is one tab of the assistant, never two**:
+  panel state (`history_tab`, `history_open`), not a `Chat`, so `chats`
+  is still never empty and `active` still names a conversation. It is
+  drawn after the chats' tabs, which stay where they are. Showing a
+  chat (`show`, `new_chat`, `open_saved`, `send`) leaves it; the tab
+  stays until closed. While it is shown there is no message field, so
+  its body tracks the panel's focus (key context `AssistantHistory`)
+  and swallows what would be done to the file beside it; the key that
+  closes a file closes the tab.
+- **What is selected of a conversation is told by part, piece of text
+  and byte (`selection::Place`), never by pixels**: parts out of view
+  are not built. The texts of an answer are numbered as it is prepared
+  (`Prepared::pieces`), in the order they are drawn; `Chat::pieces_of`
+  must name the texts of every part as `render_part` draws them. A
+  text's layout is asked where it is only if it was painted in the
+  frame being shown (`Selectable` leaves a `Spot` as it paints; the
+  list is emptied in `render`): GPUI's `TextLayout` panics otherwise.
+  The mark is a background merged into the text's styles
+  (`with_selection`), which must stay in order, apart and between
+  characters; offsets are clamped to the text as it is now, since an
+  answer changes under a selection. Either the message or the
+  conversation has a selection, never both, and Copy in
+  `AssistantInput` takes whichever there is. A press in the
+  conversation gives the panel the keyboard.
+
+- **Going to a place goes through `Editor::go_to`** (or `go_to_line`),
+  which remembers where the caret was (`History::leave`) and then puts it
+  there. A file not read yet keeps where its caret is to go in
+  `Tab::pending`, which `load` applies; `Tab::center` brings the caret to
+  the middle when next drawn (`render_rows`, which knows the height).
+  `Editor::open` and clicking another tab remember the place left too;
+  Back and Forward do not (`jump`). A place is a path and a position,
+  never a `FileId`: Back opens again a file closed since. A comparison
+  has no place.
+- **The palette is drawn by the workspace, outside `Editor`**, in the key
+  context `PaletteInput` (undo, cut, copy, select all bound to
+  `NoAction`; Paste goes into it), `deferred` above the cover that puts it
+  away when the rest of the window is clicked (the same cover as the
+  menus'). Its lists are `uniform_list`s that read through the view.
+  Listing the files and matching them run on background threads, and a
+  newer one wins (`listing`, `matching`).
+- **The name search reads the disk on a background thread, at each
+  question**: no index is kept. The texts of open files with unsaved
+  changes are given in place of the disk's. One declaration or
+  implementation is gone to at once; otherwise the places are listed.
+  Only the newest question is answered (`symbol_search`). Leaving for
+  other folders (`leave_session`) forgets the places to go back to, puts
+  the palette away and drops a search under way.
+- Go to Definition, Implementations and References act on the caret in
+  the file, so the terminal and the assistant's message and history
+  swallow them, as they do Find. Ctrl+G, Ctrl+-, Ctrl+_ (Ctrl+Shift+- as
+  macOS reports it), F12, Shift+F12 and Cmd/Ctrl+F12 are `NoAction` in
+  `Terminal` on every system, and Ctrl+P, Alt+Left and Alt+Right where
+  the main modifier is Ctrl, so the shell gets them.
+- The rows of the palette are clicked by position in
+  `tests/ui/navigating.rs` (`palette_row`): its header and the gap under
+  it decide where they are.
 
 ## Checking UI work
 
@@ -446,6 +685,70 @@ platform behaviour.
   folded, every line is looked at again after each change, as with Word
   Wrap. After more than 256 changes to the lines between two frames
   (never by typing) the folds are dropped.
+- Assistant: two providers. Claude Code is an agent in the open folder
+  (the first one, of several); Ollama is a chat that is told the path of
+  the folder (a system message, kept up to date when the first folder
+  changes) and, if the model uses tools, can list, read and search it,
+  asked each time (no "always allow"); it changes nothing and runs
+  nothing. A search is of the text as it is (no regular expression), a
+  file is read to its first 100,000 bytes, and one over 2 MB or not
+  UTF-8 not at all. A chat opened again from the list is sent what was
+  said, not what the tools answered, so the model has forgotten what it
+  read. After 25 rounds of tools with no answer the turn ends with an
+  error. Ollama is not started by the app: its server has
+  to be running. No other provider yet (see the next steps). Nothing of
+  a conversation's provider outlives it: closing its tab, opening
+  another folder or quitting ends it, without asking, even while it
+  works (what was said is kept, the answer under way is cut where it
+  was). Claude Code's own history (`~/.claude`) is not listed, only
+  what was said here; a kept conversation of Claude Code's opened in
+  another folder of the workspace can't be gone on with. Chats kept
+  under a key the workspace no longer has (before a folder was added)
+  are not listed. Deleting asks first, in a system dialog (only the
+  method behind it was tested). Nothing limits how many are kept; the
+  list shows the newest 200, each file read whole to list it. A picture
+  is sent only by pasting one that was copied as a picture (a
+  screenshot, Copy Image): not a file copied in Finder or Explorer
+  (its path is pasted), not by dragging, and not when the clipboard has
+  text as well. At most 30 MB as sent (a bitmap or TIFF is measured as
+  the PNG made of it); an SVG is refused; nothing is
+  made smaller before it is sent (Claude Code took a 6.7 MB PNG and one
+  9,000 pixels wide; what a model of Ollama's makes of a large one was
+  not tried). A sent picture is shown small and can't be opened larger,
+  selected or copied. A chat opened again from the list shows what its
+  pictures were, not the pictures, and Ollama is not sent them again
+  (Claude Code has them in its own record). With Ollama, after a turn
+  the server refused, for whatever reason, the pictures said before it
+  are no longer sent: a model that can't see refuses a conversation with one in it.
+  Whether a model sees is not asked beforehand; what the server answers
+  is shown. Pasting was tried with the test's clipboard only, never
+  the system's (a real screenshot, a TIFF from Preview, a bitmap on
+  Windows). No slash
+  commands, no `@` files, no plan mode or questions from the model (those
+  tools are turned off), no "always allow". Once a tool has been
+  answered, what its card shows is cut at 60 lines, with the rest
+  counted. What the model thinks is not shown, only "Working…", which
+  does not move. A wide block of code moves sideways only by a sideways
+  movement (two fingers, or Shift and the wheel): it has no scrollbar. The text of a conversation is selected with the mouse only
+  (drag, double and triple click, Shift+click) and copied as plain
+  text, the marks of lists put back but not bold, links or headings;
+  no Select All there, no keys that move the selection, and a drag
+  past the top or bottom scrolls only while the mouse moves. The head
+  of a tool's card, the marks of a list and the name of a block's
+  language are not selectable. A line break
+  inside a paragraph is kept, not joined as Markdown has it; no nested
+  styles across links, no footnotes, no HTML, a table's columns are all
+  as wide. A link to a file opens it, wherever in it; one that is not
+  there opens a tab that says so. The model chosen, the panel's width,
+  whether it or the sidebar is shown, and which chats were open are not
+  remembered. Up and Down in the message go
+  by the rows as drawn; Home and End by the line, not the row. Tried with
+  the real Claude Code 2.1 (a streamed answer, a tool allowed by a click,
+  Stop, a change of model) and the real Ollama (at the model's layer
+  only; the tools only as far as the shape of a call and of its answer,
+  with qwen3.6, from a probe), in the headless window and from a probe; never by hand in the
+  real window, nor an input method in the message, nor on Windows, where
+  ending Claude Code relies on closing what it reads from.
 - The sizes dragged out (sidebar, panes) are not remembered.
 - Icons in the tree: one colour each, told from the name alone; none in
   tabs or the git list. The New File and New Folder buttons have no
@@ -513,6 +816,31 @@ platform behaviour.
   to what is on screen). Lines over 20,000 bytes are not coloured.
 - The `trash` crate describes itself as unmaintained; it is used only in
   `file_ops::trash`.
+- Go to Definition, Implementations and References go by the name, not
+  by what the code means: there is no language server (none was
+  installed to write one against). Two things with one name are not
+  told apart; a name is declared where a declaring word comes before it
+  on the same line (so a declaration over several lines, a field of a
+  struct, a variant of an enum, a name brought in by `import`/`use` or a
+  pattern such as `if let Some(x)` is not one), and only in Python,
+  JavaScript, TypeScript, Rust, C# and Go (JavaScript and TypeScript are
+  looked through together). Of locals, the nearest declaration above the
+  caret in the same file is taken, whatever scope it is in. Go's
+  interfaces have no implementations; implementations of a function are
+  its declarations with a body. F12 is one item, Go to Definition: there
+  is no separate declaration or type definition. Every file of the
+  language is read at each question, on a background thread (files over
+  2 MB are passed over), and at most 10,000 places are found. Places are
+  of the text when it was searched; Back and Forward keep line numbers,
+  not text, so they drift when lines are added above. Caret moves inside
+  a file (clicks, arrows) are not places to go back to, only jumps and
+  opening or switching files. Go to File lists the open files first, not
+  by how recently they were used, honours no `.gitignore`, and lists
+  the folders again each time it is opened. Its field has the find bar's
+  limits (raw keys, no selection, no input methods). The keys of the Go
+  menu were only sent by the headless test, not typed on a real
+  keyboard, and Ctrl+Shift+- on macOS is bound as `ctrl-_` from reading
+  GPUI's source; the native Go menu was not seen.
 - Idle memory is about 98 MB in release and has not been profiled.
 - Not built yet: Shift+Tab, word delete, double-click word select, drag
   auto-scroll, file cut/copy/paste.
@@ -528,3 +856,13 @@ platform behaviour.
    wrapping of a large file off the UI thread.
 4. Git: pull and fetch, a message of several lines, selection and find in
    the view of what changed. Split downwards.
+5. Go: a language server behind `symbols::search` (the question and the
+   list of places it answers with stay as they are), for the languages
+   whose server is installed, with the name search for the rest;
+   a preview of the places, Go to Symbol, places kept as text moves.
+6. Assistant: other agents through the Agent Client Protocol (Codex,
+   Gemini, Copilot and OpenCode speak it over stdio, some through an
+   adapter), as one more provider beside the two in `model::agent`,
+   written against a real one that is installed. Then Claude Code's kept
+   conversations, keeping the pictures of a chat (as files beside it),
+   pictures from files and by dragging, and remembering the model chosen.

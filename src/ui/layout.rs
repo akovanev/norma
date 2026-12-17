@@ -23,9 +23,21 @@ pub const PANEL_HEIGHT: f32 = 220.;
 pub(crate) const PANEL_MIN_HEIGHT: f32 = 80.;
 /// The row at the top of the panel, with its tabs and buttons.
 pub const PANEL_HEADER_HEIGHT: f32 = 30.;
+/// How wide the assistant, to the right of the text, is until it is
+/// dragged.
+pub const ASSISTANT_WIDTH: f32 = 380.;
+pub(crate) const ASSISTANT_MIN_WIDTH: f32 = 280.;
 pub(crate) const ROW_HEIGHT: f32 = 22.;
 pub(crate) const INDENT: f32 = 12.;
 pub(crate) const MENU_BAR_HEIGHT: f32 = 28.;
+
+/// The box at the top of the text that a file, a line or a place is
+/// chosen in: how wide it is, how tall each of its rows is, how many show
+/// at once, and how far below the top of the text it is.
+pub const PALETTE_WIDTH: f32 = 560.;
+pub const PALETTE_ROW_HEIGHT: f32 = 24.;
+pub const PALETTE_ROWS: usize = 12;
+pub const PALETTE_TOP: f32 = 6.;
 
 /// How wide the button at the end of a pane's row of tabs is.
 pub const TAB_BUTTON_WIDTH: f32 = 34.;

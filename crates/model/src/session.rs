@@ -74,7 +74,7 @@ impl Key {
     /// The name of the file this key's session is kept in. The same on
     /// every run and every system, which the standard hasher does not
     /// promise to be.
-    fn file_name(&self) -> String {
+    pub(crate) fn file_name(&self) -> String {
         // FNV-1a, 64 bits.
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
         let mut take = |bytes: &[u8]| {
@@ -99,7 +99,7 @@ impl Key {
     }
 
     /// The key as it is written in its file.
-    fn write(&self, into: &mut Map<String, Value>) {
+    pub(crate) fn write(&self, into: &mut Map<String, Value>) {
         let text = |path: &PathBuf| Value::from(path.to_string_lossy().into_owned());
         match &self.workspace {
             Some(file) => into.insert("workspace".into(), text(file)),
@@ -112,7 +112,7 @@ impl Key {
 
     /// Whether `file` says it was written for this key. Two keys can have
     /// the same hash.
-    fn wrote(&self, file: &Map<String, Value>) -> bool {
+    pub(crate) fn wrote(&self, file: &Map<String, Value>) -> bool {
         let mut own = Map::new();
         self.write(&mut own);
         own.iter()

@@ -6,6 +6,8 @@ description = "What Orion knows and does, without the window: text, folders, fil
 
 # No UI framework in here, so all of it is tested without a window.
 [dependencies]
+# Pictures are sent to a model as base64. GPUI builds with the same one.
+base64 = "0.22"
 notify = "9"
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"

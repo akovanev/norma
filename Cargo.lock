@@ -3665,6 +3665,7 @@ dependencies = [
  "embed-resource",
  "gpui",
  "gpui_platform",
+ "image",
  "objc2 0.6.5",
  "orion-model",
 ]
@@ -3674,6 +3675,7 @@ name = "orion-model"
 version = "0.1.0"
 dependencies = [
  "alacritty_terminal",
+ "base64 0.22.1",
  "libc",
  "notify",
  "serde",

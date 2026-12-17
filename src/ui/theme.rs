@@ -26,6 +26,14 @@ pub(crate) struct Theme {
     pub found: Hsla,
     pub warning: Hsla,
     pub error: Hsla,
+    /// Where a link leads from, in a text that is read.
+    pub link: Hsla,
+    /// Behind what the user said in a conversation.
+    pub chat_mine: Hsla,
+    /// Behind a block of code in an answer, and behind code in a line of
+    /// its words.
+    pub code_block: Hsla,
+    pub code_inline: Hsla,
     /// The icons beside names in the tree, which are one colour each: a
     /// folder's, then orange, yellow, blue, cyan, green, purple, red and
     /// grey for the kinds of file (`icon_color`).
@@ -84,6 +92,10 @@ static DARK: LazyLock<Theme> = LazyLock::new(|| Theme {
     found: rgb(0x5a4a1f).into(),
     warning: rgb(0xcca700).into(),
     error: rgb(0xf48771).into(),
+    link: rgb(0x4daafc).into(),
+    chat_mine: rgb(0x2b3d50).into(),
+    code_block: rgb(0x181818).into(),
+    code_inline: rgb(0x313131).into(),
     icons: [
         0xc09553, 0xe37933, 0xcbcb41, 0x519aba, 0x4fc1d9, 0x8dc149, 0xa074c4, 0xe05561, 0x8f969e,
     ],
@@ -134,6 +146,10 @@ static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
     found: rgb(0xf8e2a0).into(),
     warning: rgb(0x8e5f00).into(),
     error: rgb(0xb3261e).into(),
+    link: rgb(0x005fb8).into(),
+    chat_mine: rgb(0xdce8f5).into(),
+    code_block: rgb(0xefefec).into(),
+    code_inline: rgb(0xe6e6e2).into(),
     icons: [
         0xa97b2c, 0xc4560f, 0x8a7a00, 0x2f6f9f, 0x0f7f95, 0x4c8a1e, 0x7b4bb0, 0xb3262c, 0x6b7178,
     ],

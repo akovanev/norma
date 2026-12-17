@@ -23,7 +23,8 @@ use super::{
 };
 use crate::{
     app::actions::{
-        CloseFile, Copy, Cut, Find, FindNext, FindPrevious, Paste, Redo, Replace, SelectAll, Undo,
+        CloseFile, Copy, Cut, Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations,
+        GoToReferences, Paste, Redo, Replace, SelectAll, Undo,
     },
     model::{
         session::{Session, TerminalEntry},
@@ -1145,6 +1146,9 @@ fn ignoring_file_actions(element: Stateful<Div>) -> Stateful<Div> {
         .on_action(|_: &Replace, _, _| {})
         .on_action(|_: &FindNext, _, _| {})
         .on_action(|_: &FindPrevious, _, _| {})
+        .on_action(|_: &GoToDefinition, _, _| {})
+        .on_action(|_: &GoToImplementations, _, _| {})
+        .on_action(|_: &GoToReferences, _, _| {})
 }
 
 /// Types `text` in the field of a name, as far as a name may be long.

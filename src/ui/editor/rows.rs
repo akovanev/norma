@@ -386,7 +386,7 @@ impl Element for TextArea {
     ) -> Option<AnyElement> {
         let pane = self.pane;
         let mut list = self.editor.update(cx, |editor, cx| {
-            editor.render_rows(pane, bounds.size.width, window, cx)
+            editor.render_rows(pane, bounds.size, window, cx)
         })?;
         let space = size(
             AvailableSpace::Definite(bounds.size.width),

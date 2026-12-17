@@ -160,16 +160,17 @@ pub fn wrapped_tabs() {
     assert_eq!(first_y, last_y);
     ui.screenshot("one-row");
 
-    // Wrapped, they carry on on a second row, all in view, and the text
+    // Wrapped, they carry on on the rows under the first (two more, with
+    // the buttons at both ends of the row), all in view, and the text
     // starts lower.
     ui.action(ToggleWrapTabs);
     let (first_left, _, first_y) = ui.tab(0);
     let (_, last_right, last_y) = ui.tab(9);
-    assert_eq!(last_y, first_y + 30.);
+    assert_eq!(last_y, first_y + 60.);
     assert!(first_left >= layout::SIDEBAR_WIDTH && last_right <= 900.);
-    ui.screenshot("two-rows");
+    ui.screenshot("more-rows");
 
-    // A tab on the second row is clicked and closed like any other.
+    // A tab on a row further down is clicked and closed like any other.
     ui.click_tab(8);
     assert!(ui.file().unwrap().starts_with("package.json:"));
     ui.close_tab(9);

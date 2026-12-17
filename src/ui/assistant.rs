@@ -1,0 +1,2935 @@
+//! The assistant, to the right of the text: conversations with a model,
+//! one to a tab. What the model says is drawn as Markdown as it comes,
+//! each tool it uses is a card that asks the user's leave where their
+//! settings do, a menu chooses the model, and what sends a message stops
+//! the answer while one is coming.
+//!
+//! Who the model is and how it is talked to is in the model crate
+//! (`model::agent`): Claude Code, as the user has it installed, and the
+//! models Ollama keeps on this machine. A provider is started by the
+//! first message, never by opening a folder or the panel.
+
+mod composer;
+mod history;
+mod markdown;
+mod pictures;
+mod selection;
+
+use std::{
+    cell::RefCell,
+    collections::HashSet,
+    ops::Range,
+    path::{Path, PathBuf},
+    rc::Rc,
+    sync::Arc,
+};
+
+use gpui::{
+    Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, EventEmitter,
+    FocusHandle, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, MouseButton,
+    MouseDownEvent, ObjectFit, Pixels, Point, ScrollEvent, SharedString, Stateful, Task, Window,
+    anchored, deferred, div, img, list, prelude::*, px, relative,
+};
+
+use self::{
+    composer::{Input, LINE, Layout},
+    history::Listing,
+    markdown::Prepared,
+    pictures::{Pasted, Picture},
+    selection::{Marker, Piece, Selection, Spots, place_at, word_at},
+};
+use super::{
+    editor::display::CODE_FONT,
+    icons::{self, icon},
+    layout::PANEL_HEADER_HEIGHT,
+    resize::follow,
+    theme::theme,
+};
+use crate::{
+    app::actions::{
+        Backspace, CloseFile, Copy, Cut, Delete, DeleteWordLeft, Find, FindNext, FindPrevious,
+        GoToDefinition, GoToImplementations, GoToReferences, MoveDown, MoveLeft, MoveRight,
+        MoveToEnd, MoveToLineEnd, MoveToLineStart, MoveToStart, MoveUp, MoveWordLeft,
+        MoveWordRight, Newline, Paste, Redo, Replace, SelectAll, SelectDown, SelectLeft,
+        SelectRight, SelectToEnd, SelectToLineEnd, SelectToLineStart, SelectToStart, SelectUp,
+        SelectWordLeft, SelectWordRight, SendMessage, StopAgent, Undo,
+    },
+    model::{
+        agent::{self, Event, Model, Options, Provider, Session, Tool},
+        chats, session,
+        text_area::TextArea,
+    },
+};
+
+/// The longest name of a tab, in characters: the start of what was first
+/// said in its conversation.
+const LONGEST_TITLE: usize = 32;
+/// How many lines of what a tool was given, and of what it answered, are
+/// drawn; the rest is counted.
+const TOOL_LINES: usize = 60;
+/// How many lines of what a tool asks to be allowed are in view at once;
+/// more of them scroll.
+const ASKED_LINES: usize = 16;
+/// How tall a row of the menu of models is.
+pub const MENU_ROW_HEIGHT: f32 = 26.;
+/// How big a picture waiting to be sent is drawn over the message, and
+/// the mark in its corner that takes it away.
+pub const ATTACHED_SIZE: f32 = 48.;
+pub const ATTACHED_REMOVE_SIZE: f32 = 16.;
+/// What is said of Ollama where only `main.rs` may ask the real one.
+const OLLAMA_NOT_ASKED: &str = "Ollama is not running.";
+
+/// What the panel tells whoever is listening.
+pub enum AssistantEvent {
+    /// The panel was hidden while it had the keyboard, which is free for
+    /// something else.
+    Left,
+    /// A link in an answer leads to this file.
+    OpenFile(PathBuf),
+}
+
+/// Names a conversation for as long as it is there: its place among the
+/// tabs shifts when one before it is closed, while its model answers
+/// later.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct ChatId(u64);
+
+/// What is known of the models a provider offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Offers {
+    /// Nothing: it was never asked.
+    Unknown,
+    /// It is being asked.
+    Asking,
+    Known(Vec<Model>),
+    /// It could not be asked, and why.
+    Failed(String),
+}
+
+/// How far a tool has got.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ToolState {
+    Running,
+    /// It waits for the user's leave, asked by this request.
+    Asking(String),
+    Allowed,
+    Denied,
+    /// It was asked about and nobody answered: the turn ended first.
+    Unanswered,
+    Done,
+    Failed,
+    /// It was running when its turn was stopped.
+    Stopped,
+}
+
+impl ToolState {
+    fn label(&self) -> &'static str {
+        match self {
+            ToolState::Running => "Running",
+            ToolState::Asking(_) => "Waiting",
+            ToolState::Allowed => "Allowed",
+            ToolState::Denied => "Denied",
+            ToolState::Unanswered => "Not answered",
+            ToolState::Done => "Done",
+            ToolState::Failed => "Failed",
+            ToolState::Stopped => "Stopped",
+        }
+    }
+}
+
+/// A tool the model used, as its card shows it.
+struct ToolCard {
+    tool: Tool,
+    /// What it works on, as the head of the card says it: a path inside
+    /// the open folder from there on.
+    summary: SharedString,
+    /// What it was given and what it answered, cut to what is drawn.
+    detail: SharedString,
+    /// All it was given, while it asks: what is allowed is what is shown.
+    asked: Option<SharedString>,
+    answer: Option<SharedString>,
+    state: ToolState,
+    /// The card shows what the tool was given and what it answered.
+    open: bool,
+}
+
+/// A part of a conversation, in the order they came.
+enum Part {
+    /// What the user said, and the pictures said with it.
+    Mine {
+        text: SharedString,
+        pictures: Vec<Picture>,
+    },
+    /// A block of what the model said, by the key the provider gave it.
+    Answer {
+        block: String,
+        text: String,
+        prepared: Prepared,
+    },
+    Tool(ToolCard),
+    /// A line from the panel itself: that a turn was stopped, or failed.
+    Note {
+        text: SharedString,
+        error: bool,
+    },
+}
+
+/// A picture pasted into the message, which is sent with it.
+struct Attached {
+    /// Names it while it is read, which is done elsewhere and ends later.
+    id: u64,
+    /// As it is sent and shown, once it has been read.
+    picture: Option<Picture>,
+}
+
+/// One conversation.
+struct Chat {
+    id: ChatId,
+    /// Its name in the history of the workspace, for as long as it is
+    /// kept there.
+    saved_id: String,
+    /// When it began, and when something was last said in it.
+    created: u64,
+    updated: u64,
+    /// The start of what was first said, for its tab.
+    title: Option<SharedString>,
+    provider: Provider,
+    /// The model chosen; `None` for the provider's own choice.
+    model: Option<Model>,
+    /// The model the last turn ran on, as the provider names it.
+    running: Option<String>,
+    /// The provider's end of it, from the first message on.
+    session: Option<Session>,
+    /// Hears from the session's threads that there is news.
+    _woken: Option<Task<()>>,
+    /// What the conversation can be gone on with if its program ends.
+    resume: Option<String>,
+    /// Its provider was started to go on with `resume`, and has not said
+    /// yet that it does.
+    resuming: bool,
+    /// What the user said last, with its pictures, to say again to a
+    /// provider that could not go on with the conversation and was
+    /// started anew.
+    last_said: Option<(String, Vec<agent::Image>)>,
+    resend: bool,
+    parts: Vec<Part>,
+    /// Which parts are in view, and how tall each is.
+    list: ListState,
+    /// The model is answering.
+    busy: bool,
+    /// It was asked to stop and has not said that it has.
+    stopping: bool,
+    /// The message being typed.
+    message: TextArea,
+    /// The pictures pasted into it, in the order they were.
+    attached: Vec<Attached>,
+    /// Where the rows of the message were last drawn.
+    layout: Rc<RefCell<Layout>>,
+    /// The part of the message the system is still composing.
+    composing: Option<Range<usize>>,
+    /// Why the last message was not sent.
+    refused: Option<SharedString>,
+    /// What is selected of what was said, to be copied. Never while
+    /// something is selected in the message.
+    selection: Option<Selection>,
+    /// What was answered to the tools that asked, for tests: with no
+    /// provider behind the conversation, nothing else hears it.
+    answered: Vec<(String, bool)>,
+}
+
+/// The menu of models, open for a conversation at a place in the window.
+struct Menu {
+    chat: ChatId,
+    position: Point<Pixels>,
+    /// The older models are listed too.
+    more: bool,
+}
+
+/// A row of the menu of models.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MenuRow {
+    /// The name of a provider, over its models.
+    Provider(Provider),
+    Model(Model),
+    /// Why a provider has no models to list.
+    Note(String),
+    /// Lists the older models as well.
+    More,
+}
+
+pub struct AssistantPanel {
+    /// In the order of their tabs. Never empty.
+    chats: Vec<Chat>,
+    /// Index in `chats` of the one being shown.
+    active: usize,
+    /// The panel is shown. Hiding it keeps the conversations going.
+    open: bool,
+    next_id: u64,
+    /// The folder the providers work in.
+    folder: Option<PathBuf>,
+    /// The providers as they are installed may be started. Only `main.rs`
+    /// says so: a test never starts the user's own Claude Code.
+    installed: bool,
+    /// The program to run as Claude Code, and where Ollama is, instead
+    /// of the real ones. For tests.
+    claude_program: Option<(String, Vec<String>)>,
+    ollama_host: Option<String>,
+    /// The models each provider offers, as far as is known.
+    claude: Offers,
+    ollama: Offers,
+    /// The model chosen last, which new conversations start with.
+    chosen: Option<Model>,
+    menu: Option<Menu>,
+    /// Keyboard focus of the field a message is typed in.
+    focus: FocusHandle,
+    /// A selection is being dragged out in the message.
+    selecting: bool,
+    /// A selection is being dragged out in what was said.
+    selecting_text: bool,
+    /// Where the texts of the conversation were painted in the frame
+    /// being shown, for the mouse.
+    spots: Spots,
+    /// Where the conversations are kept, once `main.rs` (or a test) says.
+    store: Option<Arc<chats::Store>>,
+    /// What is open, which the conversations are kept for.
+    key: Option<session::Key>,
+    /// Counts the pictures pasted, to name each.
+    next_attached: u64,
+    /// Counts what was handed over to be kept, so that what was handed
+    /// over last is what stays.
+    saving_turn: u64,
+    /// The list of the workspace's conversations has a tab, the last of
+    /// the row. There is never more than the one.
+    history_tab: bool,
+    /// That tab is the one shown, and not a conversation. Never without
+    /// `history_tab`.
+    history_open: bool,
+    listed: Listing,
+    /// What went wrong the last time a kept conversation was opened or
+    /// forgotten.
+    history_error: Option<SharedString>,
+    /// The kept conversations forgotten in this run, which a list read
+    /// before their files were gone would still have.
+    forgotten: HashSet<String>,
+}
+
+impl EventEmitter<AssistantEvent> for AssistantPanel {}
+
+impl AssistantPanel {
+    pub fn new(cx: &mut Context<Self>) -> Self {
+        // The conversations are kept, and their providers go with the app,
+        // however it is quit.
+        cx.on_app_quit(|this, _| {
+            this.save_all_now();
+            for chat in &mut this.chats {
+                chat.session = None;
+            }
+            async {}
+        })
+        .detach();
+        let mut this = Self {
+            chats: Vec::new(),
+            active: 0,
+            open: false,
+            next_id: 0,
+            folder: None,
+            installed: false,
+            claude_program: None,
+            ollama_host: None,
+            claude: Offers::Unknown,
+            ollama: Offers::Unknown,
+            chosen: None,
+            menu: None,
+            focus: cx.focus_handle(),
+            selecting: false,
+            selecting_text: false,
+            spots: Spots::default(),
+            store: None,
+            key: None,
+            next_attached: 0,
+            saving_turn: 0,
+            history_tab: false,
+            history_open: false,
+            listed: Listing::Unknown,
+            history_error: None,
+            forgotten: HashSet::new(),
+        };
+        let first = this.new_conversation();
+        this.chats.push(first);
+        this
+    }
+
+    /// A conversation in which nothing was said yet, with the model
+    /// chosen last.
+    fn new_conversation(&mut self) -> Chat {
+        self.next_id += 1;
+        let list = ListState::new(0, ListAlignment::Top, px(400.));
+        // The end stays in view as the answer grows, until the user
+        // scrolls away from it.
+        list.set_follow_mode(FollowMode::Tail);
+        let now = chats::now();
+        Chat {
+            id: ChatId(self.next_id),
+            saved_id: chats::new_id(),
+            created: now,
+            updated: now,
+            title: None,
+            provider: self
+                .chosen
+                .as_ref()
+                .map_or(Provider::Claude, |model| model.provider),
+            model: self.chosen.clone(),
+            running: None,
+            session: None,
+            _woken: None,
+            resume: None,
+            resuming: false,
+            last_said: None,
+            resend: false,
+            parts: Vec::new(),
+            list,
+            busy: false,
+            stopping: false,
+            message: TextArea::default(),
+            attached: Vec::new(),
+            layout: Rc::default(),
+            composing: None,
+            refused: None,
+            selection: None,
+            answered: Vec::new(),
+        }
+    }
+
+    // ---- What tests and the workspace ask ----
+
+    /// Whether the panel is to be drawn.
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// How many conversations there are.
+    pub fn count(&self) -> usize {
+        self.chats.len()
+    }
+
+    /// Which conversation is shown, counting from the left of the tabs.
+    pub fn active(&self) -> usize {
+        self.active
+    }
+
+    /// The names on the tabs.
+    pub fn titles(&self) -> Vec<String> {
+        self.chats
+            .iter()
+            .map(|chat| chat.name().to_string())
+            .collect()
+    }
+
+    /// Whether the model of the conversation being shown is answering.
+    pub fn is_busy(&self) -> bool {
+        self.shown().is_some_and(|chat| chat.busy)
+    }
+
+    /// The message being typed in the conversation being shown.
+    pub fn message(&self) -> String {
+        self.shown()
+            .map_or(String::new(), |chat| chat.message.text().to_string())
+    }
+
+    /// Where the caret is in that message, in bytes of it.
+    pub fn caret(&self) -> usize {
+        self.shown().map_or(0, |chat| chat.message.head())
+    }
+
+    /// Where the part at `index` of the conversation being shown was last
+    /// drawn, if it is in view. For tests that click on what is in it.
+    pub fn part_bounds(&self, index: usize) -> Option<gpui::Bounds<Pixels>> {
+        self.shown()?.list.bounds_for_item(index)
+    }
+
+    /// What is selected in that message.
+    pub fn selected_message(&self) -> String {
+        self.shown().map_or(String::new(), |chat| {
+            chat.message.selected_text().to_string()
+        })
+    }
+
+    /// What is selected of what was said in the conversation being shown,
+    /// as it would be copied.
+    pub fn selected_said(&self) -> String {
+        self.shown()
+            .and_then(|chat| Some(chat.selection?.text(|part| chat.pieces_of(part))))
+            .unwrap_or_default()
+    }
+
+    /// Why the last message was not sent, if it was not.
+    pub fn refusal(&self) -> Option<String> {
+        self.shown()?.refused.as_ref().map(ToString::to_string)
+    }
+
+    /// The pictures waiting to be sent with the message, in words; one
+    /// still being read is "…".
+    pub fn attached(&self) -> Vec<String> {
+        let Some(chat) = self.shown() else {
+            return Vec::new();
+        };
+        chat.attached
+            .iter()
+            .map(|attached| match &attached.picture {
+                Some(picture) => picture.label(),
+                None => "…".to_string(),
+            })
+            .collect()
+    }
+
+    /// The conversation being shown, a line for each part: who said it,
+    /// then what, and the pictures said with it.
+    pub fn transcript(&self) -> Vec<String> {
+        let Some(chat) = self.shown() else {
+            return Vec::new();
+        };
+        chat.parts
+            .iter()
+            .map(|part| match part {
+                Part::Mine { text, pictures } => {
+                    let mut line = format!("me: {text}");
+                    for picture in pictures {
+                        let kept = if picture.preview.is_some() {
+                            ""
+                        } else {
+                            ", not kept"
+                        };
+                        line.push_str(&format!(" [{}{kept}]", picture.label()));
+                    }
+                    line
+                }
+                Part::Answer { text, .. } => format!("answer: {text}"),
+                Part::Tool(card) => format!(
+                    "tool: {} {} [{}]",
+                    card.tool.name,
+                    card.summary,
+                    card.state.label()
+                ),
+                Part::Note { text, error: true } => format!("error: {text}"),
+                Part::Note { text, error: false } => format!("note: {text}"),
+            })
+            .collect()
+    }
+
+    /// What the button that opens the menu of models says.
+    pub fn model_label(&self) -> String {
+        self.shown()
+            .map_or(String::new(), |chat| self.label_of(chat))
+    }
+
+    /// The rows of the menu of models, top to bottom, if it is open.
+    pub fn menu(&self) -> Option<Vec<MenuRow>> {
+        self.menu.as_ref().map(|menu| self.menu_rows(menu.more))
+    }
+
+    /// What was answered to the tools that asked in the conversation
+    /// being shown since this was last asked: the request, and whether
+    /// it was allowed. For tests.
+    pub fn take_answers(&mut self) -> Vec<(String, bool)> {
+        self.shown_mut()
+            .map_or(Vec::new(), |chat| std::mem::take(&mut chat.answered))
+    }
+
+    /// Lets the providers be started as they are installed: the user's
+    /// own Claude Code, and Ollama where it listens. Only `main.rs` calls
+    /// this, so the UI test never starts either.
+    pub fn use_installed(&mut self) {
+        self.installed = true;
+    }
+
+    /// Runs `program` with `arguments` as Claude Code from now on.
+    pub fn set_claude_program(&mut self, program: &str, arguments: &[&str]) {
+        self.claude_program = Some((
+            program.to_string(),
+            arguments.iter().map(ToString::to_string).collect(),
+        ));
+        self.claude = Offers::Unknown;
+    }
+
+    /// Asks Ollama at `host` from now on.
+    pub fn set_ollama_host(&mut self, host: &str) {
+        self.ollama_host = Some(host.to_string());
+        self.ollama = Offers::Unknown;
+    }
+
+    fn shown(&self) -> Option<&Chat> {
+        self.chats.get(self.active)
+    }
+
+    fn shown_mut(&mut self) -> Option<&mut Chat> {
+        self.chats.get_mut(self.active)
+    }
+
+    fn index_of(&self, id: ChatId) -> Option<usize> {
+        self.chats.iter().position(|chat| chat.id == id)
+    }
+
+    /// The message of the conversation `id`, for the field that draws it:
+    /// its text, what is selected, where the caret is, what is being
+    /// composed, and where its rows are kept.
+    #[allow(clippy::type_complexity)]
+    fn message_of(
+        &self,
+        id: ChatId,
+    ) -> Option<(
+        SharedString,
+        Range<usize>,
+        usize,
+        Option<Range<usize>>,
+        Rc<RefCell<Layout>>,
+    )> {
+        let chat = &self.chats[self.index_of(id)?];
+        Some((
+            SharedString::from(chat.message.text().to_string()),
+            chat.message.selection(),
+            chat.message.head(),
+            chat.composing.clone(),
+            chat.layout.clone(),
+        ))
+    }
+
+    /// What the field of the conversation `id` says while it is empty.
+    fn hint_of(&self, id: ChatId) -> SharedString {
+        let provider = self
+            .index_of(id)
+            .map_or(Provider::Claude, |index| self.chats[index].provider);
+        format!("Ask {}…", provider.name()).into()
+    }
+
+    // ---- Showing, opening and closing ----
+
+    /// Shows the panel if it is hidden, with the keyboard in the message;
+    /// hides it if it is shown.
+    pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.open {
+            self.hide(window, cx);
+        } else {
+            self.open = true;
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    /// Whether the keys typed go to the message.
+    pub fn has_keyboard(&self, window: &Window) -> bool {
+        self.focus.is_focused(window)
+    }
+
+    /// Hides the panel. The conversations go on.
+    pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        self.menu = None;
+        self.selecting = false;
+        self.selecting_text = false;
+        if self.focus.is_focused(window) {
+            cx.emit(AssistantEvent::Left);
+        }
+        cx.notify();
+    }
+
+    /// Shows a conversation in which nothing was said yet: the one being
+    /// shown if it is such, or a new one in a tab of its own.
+    pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let untouched = |chat: &Chat| chat.parts.is_empty() && !chat.busy;
+        if !self.shown().is_some_and(untouched) {
+            let chat = self.new_conversation();
+            self.chats.push(chat);
+            self.active = self.chats.len() - 1;
+        }
+        self.open = true;
+        // The conversation, not the list of them, if that was shown.
+        self.history_open = false;
+        self.selecting = false;
+        self.selecting_text = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Shows the conversation at `index` and gives its message the
+    /// keyboard.
+    pub fn show(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {
+        if index >= self.chats.len() {
+            return;
+        }
+        self.active = index;
+        // Its tab, not the one of the list of conversations.
+        self.history_open = false;
+        self.menu = None;
+        self.selecting = false;
+        self.selecting_text = false;
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Closes the conversation at `index`, which ends its provider and
+    /// whatever it was doing. The last one leaves a new one behind.
+    pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
+        if index >= self.chats.len() {
+            return;
+        }
+        self.menu = None;
+        self.selecting = false;
+        self.selecting_text = false;
+        // It stays in the history, as it is now.
+        self.save(index, cx);
+        self.chats.remove(index);
+        if self.chats.is_empty() {
+            let chat = self.new_conversation();
+            self.chats.push(chat);
+        }
+        if index < self.active || self.active == self.chats.len() {
+            self.active = self.active.saturating_sub(1);
+        }
+        cx.notify();
+    }
+
+    // ---- Saying and hearing ----
+
+    /// Why the conversation at `index` can't be gone on with, if it can't.
+    fn why_not(&self, index: usize) -> Option<String> {
+        let chat = &self.chats[index];
+        if chat.provider.needs_folder() && self.folder.is_none() {
+            return Some(format!(
+                "Open a folder first: {} works in it.",
+                chat.provider.name()
+            ));
+        }
+        if chat.provider == Provider::Ollama && chat.model.is_none() {
+            return Some("Choose a model first.".to_string());
+        }
+        None
+    }
+
+    /// Sends the message being typed, which starts a turn.
+    pub fn send(&mut self, cx: &mut Context<Self>) {
+        let index = self.active;
+        let Some(chat) = self.chats.get(index) else {
+            return;
+        };
+        let text = chat.message.text().trim().to_string();
+        // One turn at a time: what is typed meanwhile waits in the field.
+        // And nothing is sent while a picture is still being read.
+        let reading = chat.attached.iter().any(|one| one.picture.is_none());
+        if (text.is_empty() && chat.attached.is_empty()) || chat.busy || reading {
+            return;
+        }
+        if let Some(why) = self.why_not(index) {
+            self.chats[index].refused = Some(why.into());
+            cx.notify();
+            return;
+        }
+        self.menu = None;
+        let chat = &mut self.chats[index];
+        chat.message.take();
+        chat.composing = None;
+        chat.refused = None;
+        if chat.title.is_none() {
+            chat.title = Some(if text.is_empty() {
+                "Picture".into()
+            } else {
+                title_of(&text).into()
+            });
+        }
+        // The pictures go to the provider whole; what stays to be shown
+        // is the small copy of each.
+        let mut pictures: Vec<Picture> = std::mem::take(&mut chat.attached)
+            .into_iter()
+            .filter_map(|attached| attached.picture)
+            .collect();
+        let images: Vec<agent::Image> = pictures
+            .iter_mut()
+            .filter_map(|picture| picture.image.take())
+            .collect();
+        chat.push(Part::Mine {
+            text: text.clone().into(),
+            pictures,
+        });
+        chat.last_said = Some((text.clone(), images.clone()));
+        chat.updated = chats::now();
+        // What was just said is seen, wherever the list was scrolled to.
+        chat.list.set_follow_mode(FollowMode::Tail);
+        self.history_open = false;
+        self.save(index, cx);
+        cx.notify();
+        if self.chats[index].session.is_none()
+            && let Err(why) = self.start(index, cx)
+        {
+            self.chats[index].note(why, true);
+            self.save(index, cx);
+            return;
+        }
+        let chat = &mut self.chats[index];
+        chat.busy = true;
+        chat.stopping = false;
+        if let Some(session) = &chat.session {
+            session.send(&text, &images);
+        }
+    }
+
+    /// Starts the provider of the conversation at `index`, and hears
+    /// from it. Or says why it is not started.
+    fn start(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        let chat = &self.chats[index];
+        let mut options = Options::new(chat.provider);
+        options.model = chat.model.as_ref().map(|model| model.id.clone());
+        options.folder = self.folder.clone();
+        options.resume = chat.resume.clone();
+        options.program = self.claude_program.clone();
+        options.host = self.ollama_host.clone();
+        // What was said before, but not what was just said, which is sent.
+        options.history = chat.said_before();
+        let stands_in = match chat.provider {
+            Provider::Claude => options.program.is_some(),
+            Provider::Ollama => options.host.is_some(),
+        };
+        let id = chat.id;
+        if !stands_in && !self.installed {
+            // Nothing of the user's own is started here: as if it were
+            // not installed.
+            return Err(match chat.provider {
+                Provider::Claude => agent::claude::NOT_INSTALLED,
+                Provider::Ollama => OLLAMA_NOT_ASKED,
+            });
+        }
+        // The session's threads only say that there is news; what the
+        // news is, is looked at on the main thread.
+        let (woke, woken) = async_channel::bounded(1);
+        let session = Session::start(options, move || {
+            woke.try_send(()).ok();
+        });
+        let woken = cx.spawn(async move |this, cx| {
+            while woken.recv().await.is_ok() {
+                if this.update(cx, |this, cx| this.woken(id, cx)).is_err() {
+                    break;
+                }
+            }
+        });
+        let chat = &mut self.chats[index];
+        chat.resuming = chat.resume.is_some() && chat.provider == Provider::Claude;
+        chat.session = Some(session);
+        chat._woken = Some(woken);
+        Ok(())
+    }
+
+    /// The provider of the conversation `id` said something.
+    fn woken(&mut self, id: ChatId, cx: &mut Context<Self>) {
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        let events = match &self.chats[index].session {
+            Some(session) => session.take_events(),
+            None => return,
+        };
+        let mut over = false;
+        for event in latest_words(events) {
+            over |= self.heard(index, event);
+        }
+        // Its provider could not go on with the conversation: what was
+        // said last is said again, to one started anew.
+        if std::mem::take(&mut self.chats[index].resend) {
+            match self.start(index, cx) {
+                Ok(()) => {
+                    let chat = &mut self.chats[index];
+                    chat.busy = true;
+                    if let (Some(session), Some((said, images))) = (&chat.session, &chat.last_said)
+                    {
+                        session.send(said, images);
+                    }
+                }
+                Err(why) => self.chats[index].note(why, true),
+            }
+        }
+        if over {
+            self.save(index, cx);
+        }
+        cx.notify();
+    }
+
+    /// Takes `events` as if the provider of the conversation being shown
+    /// had said them. For tests, which need no provider for this.
+    pub fn hear(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        // Whoever says something is answering.
+        if let Some(chat) = self.shown_mut() {
+            chat.busy = true;
+        }
+        let mut over = false;
+        for event in events {
+            over |= self.heard(self.active, event);
+        }
+        if over {
+            self.save(self.active, cx);
+        }
+        cx.notify();
+    }
+
+    /// Takes what the provider of the conversation at `index` said. Says
+    /// whether a turn, or the provider, is over.
+    fn heard(&mut self, index: usize, event: Event) -> bool {
+        let folder = self.folder.clone();
+        let chat = &mut self.chats[index];
+        match event {
+            Event::Started {
+                model,
+                conversation,
+            } => {
+                chat.running = Some(model);
+                chat.resuming = false;
+                // What was said last has been taken: its pictures need
+                // not be held to be said again.
+                if let Some((_, images)) = &mut chat.last_said {
+                    images.clear();
+                }
+                chat.resume = conversation.or(chat.resume.take());
+            }
+            Event::Models(models) => {
+                self.claude = Offers::Known(models);
+            }
+            Event::Said { block, text } => {
+                let known = chat.parts.iter().rposition(
+                    |part| matches!(part, Part::Answer { block: known, .. } if *known == block),
+                );
+                match known {
+                    Some(at) => {
+                        if let Part::Answer {
+                            text: shown,
+                            prepared,
+                            ..
+                        } = &mut chat.parts[at]
+                            && *shown != text
+                        {
+                            *prepared = markdown::prepare(&text);
+                            *shown = text;
+                            chat.list.remeasure_items(at..at + 1);
+                        }
+                    }
+                    None => {
+                        chat.push(Part::Answer {
+                            prepared: markdown::prepare(&text),
+                            block,
+                            text,
+                        });
+                    }
+                }
+            }
+            Event::ToolUsed(tool) => {
+                chat.card(tool, folder.as_deref());
+            }
+            Event::ToolAnswered { id, text, failed } => {
+                if let Some((at, card)) = chat.card_of(&id) {
+                    card.answer = (!text.is_empty()).then(|| clipped(&text).into());
+                    card.state = if failed {
+                        ToolState::Failed
+                    } else {
+                        ToolState::Done
+                    };
+                    chat.list.remeasure_items(at..at + 1);
+                }
+            }
+            Event::Asked { request, tool } => {
+                // Asked while stopping: nobody is going to answer.
+                if chat.stopping {
+                    chat.answer(&request, false);
+                    return false;
+                }
+                let at = chat.card(tool, folder.as_deref());
+                if let Part::Tool(card) = &mut chat.parts[at] {
+                    card.state = ToolState::Asking(request);
+                    card.asked = Some(card.tool.detail.trim_end().replace('\t', "    ").into());
+                    card.open = true;
+                }
+                chat.list.remeasure_items(at..at + 1);
+            }
+            Event::Withdrawn { request } => chat.settle(Some(&request)),
+            Event::TurnEnded { failure } => {
+                // The end of a turn that is over already: a stop that
+                // came as it ended by itself.
+                if !chat.busy {
+                    return false;
+                }
+                // What a provider that could not go on with the
+                // conversation says of it is said once, when it ends.
+                if chat.resuming && !chat.stopping {
+                    return false;
+                }
+                let stopped = chat.stopping;
+                chat.busy = false;
+                chat.stopping = false;
+                // A question its turn ended under has nobody left to
+                // hear an answer.
+                chat.settle(None);
+                chat.finish_tools();
+                if stopped {
+                    chat.note("Stopped.", false);
+                } else if let Some(why) = failure {
+                    chat.note(&format!("The answer failed: {why}"), true);
+                }
+                chat.updated = chats::now();
+                chat.turn_changed();
+                return true;
+            }
+            Event::Ended { why } if chat.resuming && !chat.stopping => {
+                // Claude Code no longer has the conversation (it forgets
+                // old ones, and keeps them for the folder they began in).
+                chat.session = None;
+                chat._woken = None;
+                chat.resuming = false;
+                chat.resume = None;
+                let why = why.lines().next().unwrap_or("").trim().to_string();
+                chat.note(
+                    &format!(
+                        "{} could not go on with the earlier conversation{}: going on in a new one, \
+                         without what was said before.",
+                        chat.provider.name(),
+                        if why.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" ({why})")
+                        }
+                    ),
+                    false,
+                );
+                chat.resend = chat.last_said.is_some();
+                if !chat.resend {
+                    chat.busy = false;
+                }
+                return true;
+            }
+            Event::Ended { why } => {
+                chat.session = None;
+                chat._woken = None;
+                chat.settle(None);
+                chat.finish_tools();
+                let name = chat.provider.name();
+                let unasked = !chat.busy;
+                chat.busy = false;
+                chat.stopping = false;
+                // One that ended between two turns with nothing to say
+                // is started again by the next message.
+                if !(unasked && why.is_empty()) {
+                    let said = if why.is_empty() {
+                        format!("{name} ended.")
+                    } else {
+                        why
+                    };
+                    chat.note(&said, true);
+                }
+                chat.turn_changed();
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Stops the answer that is coming in the conversation being shown.
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        if !chat.busy || chat.stopping {
+            return;
+        }
+        chat.stopping = true;
+        // Each question still open is refused.
+        let asking: Vec<String> = chat
+            .parts
+            .iter()
+            .filter_map(|part| match part {
+                Part::Tool(ToolCard {
+                    state: ToolState::Asking(request),
+                    ..
+                }) => Some(request.clone()),
+                _ => None,
+            })
+            .collect();
+        for request in asking {
+            chat.answer(&request, false);
+        }
+        chat.settle(None);
+        match &chat.session {
+            Some(session) => session.stop(),
+            // Nothing is answering: there is nothing to wait for.
+            None => {
+                chat.busy = false;
+                chat.stopping = false;
+                chat.note("Stopped.", false);
+                chat.turn_changed();
+            }
+        }
+        cx.notify();
+    }
+
+    /// Lets the tool that asked by `request` run, or refuses it.
+    pub fn answer(&mut self, request: &str, allow: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        let asked = chat
+            .parts
+            .iter_mut()
+            .enumerate()
+            .find_map(|(at, part)| match part {
+                Part::Tool(card) if card.state == ToolState::Asking(request.to_string()) => {
+                    Some((at, card))
+                }
+                _ => None,
+            });
+        let Some((at, card)) = asked else {
+            return;
+        };
+        card.state = if allow {
+            ToolState::Allowed
+        } else {
+            ToolState::Denied
+        };
+        card.asked = None;
+        card.open = false;
+        chat.list.remeasure_items(at..at + 1);
+        chat.answer(request, allow);
+        cx.notify();
+    }
+
+    /// A link in an answer was clicked: a web address opens in the
+    /// browser, a file in the editor.
+    pub fn follow_link(&mut self, address: &str, cx: &mut Context<Self>) {
+        if ["http://", "https://", "mailto:"]
+            .iter()
+            .any(|scheme| address.starts_with(scheme))
+        {
+            cx.open_url(address);
+            return;
+        }
+        // "src/main.rs#L10" is the file, wherever in it.
+        let path = address.split('#').next().unwrap_or(address);
+        let path = path.strip_prefix("file://").unwrap_or(path);
+        if path.is_empty() {
+            return;
+        }
+        let path = Path::new(path);
+        let file = match (&self.folder, path.is_absolute()) {
+            (_, true) => path.to_path_buf(),
+            (Some(folder), false) => folder.join(path),
+            (None, false) => return,
+        };
+        cx.emit(AssistantEvent::OpenFile(file));
+    }
+
+    // ---- The models ----
+
+    /// What the button of the models says for `chat`: the model chosen,
+    /// or the one its last turn ran on, or who provides it.
+    fn label_of(&self, chat: &Chat) -> String {
+        if let Some(model) = &chat.model {
+            return model.name.clone();
+        }
+        let Some(running) = &chat.running else {
+            return chat.provider.name().to_string();
+        };
+        // By the name its provider gives it, not the one that stands for
+        // whichever is current.
+        let known = match &self.claude {
+            Offers::Known(models) => models
+                .iter()
+                .find(|model| model.resolved == *running && model.id != "default"),
+            _ => None,
+        };
+        known.map_or(running.clone(), |model| model.name.clone())
+    }
+
+    /// The rows of the menu of models: each provider, then its models or
+    /// why it has none.
+    fn menu_rows(&self, more: bool) -> Vec<MenuRow> {
+        let mut rows = Vec::new();
+        for provider in Provider::ALL {
+            rows.push(MenuRow::Provider(provider));
+            let offers = match provider {
+                Provider::Claude => &self.claude,
+                Provider::Ollama => &self.ollama,
+            };
+            match offers {
+                Offers::Unknown | Offers::Asking => {
+                    rows.push(MenuRow::Note(format!("Asking {}…", provider.name())));
+                }
+                Offers::Failed(why) => rows.push(MenuRow::Note(why.clone())),
+                Offers::Known(models) if models.is_empty() => {
+                    rows.push(MenuRow::Note("No models.".to_string()));
+                }
+                Offers::Known(models) => {
+                    let older = models.iter().any(|model| model.more);
+                    let listed = models.iter().filter(|model| more || !model.more);
+                    rows.extend(listed.cloned().map(MenuRow::Model));
+                    if older && !more {
+                        rows.push(MenuRow::More);
+                    }
+                }
+            }
+        }
+        rows
+    }
+
+    /// Opens the menu of models for the conversation being shown, at
+    /// `position`, and asks the providers what they offer.
+    pub fn open_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(chat) = self.shown() else {
+            return;
+        };
+        self.menu = Some(Menu {
+            chat: chat.id,
+            position,
+            more: false,
+        });
+        self.ask_models(cx);
+        cx.notify();
+    }
+
+    /// Whether the menu of models is open.
+    pub fn menu_is_open(&self) -> bool {
+        self.menu.is_some()
+    }
+
+    pub fn close_menu(&mut self, cx: &mut Context<Self>) {
+        if self.menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Asks each provider for its models, on a background thread: Claude
+    /// Code once, Ollama each time, as it may have been started since.
+    fn ask_models(&mut self, cx: &mut Context<Self>) {
+        if matches!(self.claude, Offers::Unknown | Offers::Failed(_)) {
+            if self.claude_program.is_none() && !self.installed {
+                self.claude = Offers::Failed(agent::claude::NOT_INSTALLED.to_string());
+            } else {
+                self.claude = Offers::Asking;
+                let program = self.claude_program.clone();
+                cx.spawn(async move |this, cx| {
+                    let models = cx
+                        .background_spawn(async move { agent::claude::models(program.as_ref()) })
+                        .await;
+                    this.update(cx, |this, cx| {
+                        // A conversation may have said meanwhile.
+                        if this.claude == Offers::Asking {
+                            this.claude = match models {
+                                Ok(models) => Offers::Known(models),
+                                Err(error) => Offers::Failed(error.to_string()),
+                            };
+                            cx.notify();
+                        }
+                    })
+                    .ok();
+                })
+                .detach();
+            }
+        }
+        if self.ollama_host.is_none() && !self.installed {
+            self.ollama = Offers::Failed(OLLAMA_NOT_ASKED.to_string());
+            return;
+        }
+        if !matches!(self.ollama, Offers::Known(_)) {
+            self.ollama = Offers::Asking;
+        }
+        let host = self.ollama_host.clone();
+        cx.spawn(async move |this, cx| {
+            let models = cx
+                .background_spawn(async move { agent::ollama::models(host.as_deref()) })
+                .await;
+            this.update(cx, |this, cx| {
+                this.ollama = match models {
+                    Ok(models) => Offers::Known(models),
+                    Err(why) => Offers::Failed(why),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Whether the models of both providers are known, or known not to
+    /// be had. For tests, which wait for it.
+    pub fn models_are_settled(&self) -> bool {
+        [&self.claude, &self.ollama]
+            .iter()
+            .all(|offers| matches!(offers, Offers::Known(_) | Offers::Failed(_)))
+    }
+
+    /// Goes on with `model` in the conversation being shown. A model of
+    /// another provider can't go on with what this one was told: it gets
+    /// a conversation of its own, unless nothing was said here yet.
+    pub fn choose_model(&mut self, model: Model, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        self.chosen = Some(model.clone());
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        if chat.provider == model.provider {
+            if let Some(session) = &chat.session {
+                session.set_model(&model.id);
+            }
+            chat.model = Some(model);
+            chat.refused = None;
+            let index = self.active;
+            self.save(index, cx);
+        } else if chat.parts.is_empty() && !chat.busy {
+            chat.session = None;
+            chat._woken = None;
+            chat.resume = None;
+            chat.running = None;
+            chat.provider = model.provider;
+            chat.model = Some(model);
+            chat.refused = None;
+        } else {
+            let chat = self.new_conversation();
+            self.chats.push(chat);
+            self.active = self.chats.len() - 1;
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    // ---- The message ----
+
+    /// Changes the message being typed, and draws it again.
+    fn edit(&mut self, cx: &mut Context<Self>, change: impl FnOnce(&mut TextArea)) {
+        if let Some(chat) = self.shown_mut() {
+            chat.composing = None;
+            chat.refused = None;
+            // One selection at a time: the message's from now on.
+            chat.selection = None;
+            change(&mut chat.message);
+            cx.notify();
+        }
+    }
+
+    /// Moves the caret a row up or down, as the rows were last drawn.
+    fn move_rows(&mut self, down: bool, select: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        chat.selection = None;
+        let head = chat.message.head();
+        let to = {
+            let layout = chat.layout.borrow();
+            if down {
+                layout.below(head)
+            } else {
+                layout.above(head)
+            }
+        };
+        chat.message.move_to(to, select);
+        cx.notify();
+    }
+
+    fn copy(&mut self, cut: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        // What is selected of what was said, which can't be cut.
+        if let Some(selection) = chat.selection.filter(|selection| !selection.is_empty()) {
+            let said = selection.text(|part| chat.pieces_of(part));
+            if !said.is_empty() {
+                cx.write_to_clipboard(ClipboardItem::new_string(said));
+            }
+            return;
+        }
+        let selected = chat.message.selected_text().to_string();
+        if selected.is_empty() {
+            return;
+        }
+        cx.write_to_clipboard(ClipboardItem::new_string(selected));
+        if cut {
+            self.edit(cx, TextArea::backspace);
+        }
+    }
+
+    fn paste(&mut self, cx: &mut Context<Self>) {
+        let Some(item) = cx.read_from_clipboard() else {
+            return;
+        };
+        match pictures::pasted(&item) {
+            Pasted::Text(text) => {
+                let text = text.replace("\r\n", "\n");
+                self.edit(cx, |message| message.insert(&text));
+            }
+            Pasted::Picture(image) => self.attach(image, cx),
+            Pasted::Nothing => {}
+        }
+    }
+
+    /// Takes a pasted picture to send with the message being typed. It
+    /// is read on a background thread, and is there to send once it has
+    /// been.
+    fn attach(&mut self, image: gpui::Image, cx: &mut Context<Self>) {
+        self.next_attached += 1;
+        let id = self.next_attached;
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        let conversation = chat.id;
+        chat.refused = None;
+        chat.attached.push(Attached { id, picture: None });
+        let reading = cx.background_spawn(async move { pictures::prepare(image) });
+        cx.spawn(async move |this, cx| {
+            let read = reading.await;
+            this.update(cx, |this, cx| {
+                // Unless its conversation was closed or it was taken
+                // away meanwhile.
+                let Some(chat) = this
+                    .index_of(conversation)
+                    .map(|index| &mut this.chats[index])
+                else {
+                    return;
+                };
+                let Some(at) = chat.attached.iter().position(|one| one.id == id) else {
+                    return;
+                };
+                match read {
+                    Ok(picture) => chat.attached[at].picture = Some(picture),
+                    Err(why) => {
+                        chat.attached.remove(at);
+                        chat.refused = Some(why.into());
+                    }
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// Takes the picture at `index` of those waiting to be sent away.
+    pub fn remove_attached(&mut self, index: usize, cx: &mut Context<Self>) {
+        if let Some(chat) = self.shown_mut()
+            && index < chat.attached.len()
+        {
+            chat.attached.remove(index);
+            cx.notify();
+        }
+    }
+
+    fn mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        chat.selection = None;
+        let index = chat.layout.borrow().index_at(event.position);
+        match event.click_count {
+            1 => chat.message.move_to(index, event.modifiers.shift),
+            2 => chat.message.select_word_at(index),
+            _ => chat.message.select_all(),
+        }
+        self.selecting = event.click_count == 1;
+        cx.notify();
+    }
+
+    fn select_to(&mut self, position: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(chat) = self.shown_mut() {
+            let index = chat.layout.borrow().index_at(position);
+            chat.message.move_to(index, true);
+            cx.notify();
+        }
+    }
+
+    fn stop_selecting(&mut self, cx: &mut Context<Self>) {
+        self.selecting = false;
+        self.selecting_text = false;
+        cx.notify();
+    }
+
+    // ---- Selecting what was said ----
+
+    /// The mouse went down in the conversation: a selection begins where
+    /// it is, or is carried on to there with Shift; twice takes the word,
+    /// three times the whole piece of text.
+    fn press_text(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // The keys are the panel's from now on, or Copy would be asked
+        // of the file beside it.
+        window.focus(&self.focus, cx);
+        let place = place_at(&self.spots.borrow(), event.position);
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        // One selection at a time: none in the message.
+        let head = chat.message.head();
+        chat.message.move_to(head, false);
+        let Some(place) = place else {
+            chat.selection = None;
+            cx.notify();
+            return;
+        };
+        let pieces = chat.pieces_of(place.part);
+        let text = pieces.get(place.piece).map(|piece| piece.text.clone());
+        let text = text.unwrap_or_default();
+        chat.selection = Some(match (event.click_count, chat.selection) {
+            (1, Some(selection)) if event.modifiers.shift => Selection {
+                anchor: selection.anchor,
+                head: place,
+            },
+            (1, _) => Selection::at(place),
+            (2, _) => Selection::of(place, word_at(&text, place.index)),
+            _ => Selection::of(place, 0..text.len()),
+        });
+        self.selecting_text = event.click_count == 1;
+        cx.notify();
+    }
+
+    /// The mouse moved with the button held: the selection ends where it
+    /// is now. Past the top or the bottom of what is in view, more comes
+    /// into view.
+    fn select_text_to(&mut self, position: Point<Pixels>, _: &mut Window, cx: &mut Context<Self>) {
+        let place = place_at(&self.spots.borrow(), position);
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        if let (Some(place), Some(selection)) = (place, &mut chat.selection) {
+            selection.head = place;
+        }
+        let view = chat.list.viewport_bounds();
+        let past = if position.y < view.top() {
+            position.y - view.top()
+        } else if position.y > view.bottom() {
+            position.y - view.bottom()
+        } else {
+            px(0.)
+        };
+        chat.list.scroll_by(past.clamp(px(-40.), px(40.)));
+        cx.notify();
+    }
+
+    fn stop_selecting_text(&mut self, cx: &mut Context<Self>) {
+        self.selecting_text = false;
+        cx.notify();
+    }
+
+    // ---- Drawing ----
+
+    fn render_header(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        // The × of a tab: there on the tab being shown, and under the
+        // mouse on the others.
+        let close_button = |id: ElementId, shown: bool, group: SharedString| {
+            div()
+                .id(id)
+                .w(px(16.))
+                .h(px(16.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded_sm()
+                .hover(|style| style.bg(theme.hover))
+                .when(!shown, |close| {
+                    close
+                        .invisible()
+                        .group_hover(group, |style| style.visible())
+                })
+                .child("×")
+        };
+        let tab = |id: ElementId, shown: bool, group: SharedString| {
+            div()
+                .id(id)
+                .group(group)
+                .h_full()
+                .flex_none()
+                .pl_3()
+                .pr_1()
+                .flex()
+                .items_center()
+                .gap_1()
+                .cursor_pointer()
+                .border_b_2()
+                .map(|tab| {
+                    if shown {
+                        tab.border_color(theme.accent).text_color(theme.text)
+                    } else {
+                        tab.border_color(theme.sidebar).text_color(theme.text_muted)
+                    }
+                })
+        };
+        let tabs = self.chats.iter().enumerate().map(|(index, chat)| {
+            // None of them while the list of conversations is.
+            let shown = index == self.active && !self.history_open;
+            let id = chat.id;
+            let group = SharedString::from(format!("chat-tab-{}", id.0));
+            let close = close_button(("close-chat", id.0).into(), shown, group.clone()).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(index) = this.index_of(id) {
+                        this.close(index, cx);
+                    }
+                }),
+            );
+            tab(("chat-tab", id.0).into(), shown, group)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if let Some(index) = this.index_of(id) {
+                        this.show(index, window, cx);
+                    }
+                }))
+                // A dot while its model is answering.
+                .children(chat.busy.then(|| {
+                    div()
+                        .w(px(6.))
+                        .h(px(6.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(theme.accent)
+                }))
+                .child(div().max_w(px(150.)).truncate().child(chat.name()))
+                .child(close)
+        });
+        // The list of conversations has one tab, after the others, so
+        // that theirs stay where they are.
+        let history = self.history_tab.then(|| {
+            let shown = self.history_open;
+            let group = SharedString::from("history-tab");
+            let close = close_button("close-history".into(), shown, group.clone()).on_click(
+                cx.listener(|this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.close_history(window, cx);
+                }),
+            );
+            tab("history-tab".into(), shown, group)
+                .on_click(
+                    cx.listener(|this, _: &ClickEvent, window, cx| this.show_history(window, cx)),
+                )
+                .child(
+                    icon(
+                        icons::HISTORY,
+                        if shown { theme.text } else { theme.text_muted },
+                    )
+                    .size(px(12.)),
+                )
+                .child("History")
+                .child(close)
+        });
+        div()
+            .h(px(PANEL_HEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .bg(theme.sidebar)
+            .border_b_1()
+            .border_color(theme.border)
+            .text_size(px(12.))
+            .child(
+                div()
+                    .id("chat-tabs")
+                    .flex_1()
+                    .min_w_0()
+                    .h_full()
+                    .flex()
+                    .overflow_x_scroll()
+                    .children(tabs)
+                    .children(history),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .px_2()
+                    .flex()
+                    .items_center()
+                    .gap_1()
+                    .child(
+                        header_button("chat-history", self.history_open)
+                            .tooltip(|_, cx| cx.new(|_| Hint("Chat History")).into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.toggle_history(window, cx)
+                            }))
+                            .child(icon(
+                                icons::HISTORY,
+                                if self.history_open {
+                                    theme.text
+                                } else {
+                                    theme.text_muted
+                                },
+                            )),
+                    )
+                    .child(
+                        header_button("new-chat", false)
+                            .text_size(px(15.))
+                            .tooltip(|_, cx| cx.new(|_| Hint("New Chat")).into())
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.new_chat(window, cx)
+                            }))
+                            .child("+"),
+                    ),
+            )
+    }
+
+    /// What is shown in place of a conversation in which nothing was
+    /// said yet.
+    fn render_welcome(&self, chat: &Chat) -> Div {
+        let theme = theme();
+        let about = match chat.provider {
+            Provider::Claude => {
+                "Claude Code works in the open folder: it reads and changes files and runs \
+                 commands, and asks first where your settings say so."
+            }
+            Provider::Ollama => {
+                "A model on this machine: it sees what you say to it, and nothing of the \
+                 open folder."
+            }
+        };
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .justify_center()
+            .gap_2()
+            .px_6()
+            .child(icon(icons::SPARKLE, theme.accent).size(px(28.)).mb_1())
+            .child(
+                div()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child("How can I help?"),
+            )
+            .child(
+                div()
+                    .max_w(px(300.))
+                    .text_color(theme.text_muted)
+                    .text_size(px(12.))
+                    .line_height(relative(1.5))
+                    .child(about),
+            )
+            .child(
+                div()
+                    .pt_2()
+                    .text_color(theme.text_muted)
+                    .text_size(px(11.))
+                    .child("Enter sends · Shift+Enter starts a line · Esc stops"),
+            )
+    }
+
+    /// The part at `index` of the conversation `id`, as the list asks
+    /// for it.
+    fn render_part(&self, id: ChatId, index: usize, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme();
+        let Some(chat) = self.index_of(id).map(|at| &self.chats[at]) else {
+            return div().into_any_element();
+        };
+        let Some(part) = chat.parts.get(index) else {
+            return div().into_any_element();
+        };
+        let last = index + 1 == chat.parts.len();
+        let marker = Marker {
+            part: index,
+            selection: chat.selection,
+            spots: self.spots.clone(),
+        };
+        // Ids inside are counted from nothing in each part.
+        let row = div()
+            .id(("chat-part", id.0 * 1_000_000 + index as u64))
+            .w_full()
+            .px(px(14.))
+            .pt(px(12.))
+            .when(last, |row| row.pb(px(14.)));
+        match part {
+            Part::Mine { text, pictures } => row
+                .flex()
+                .justify_end()
+                .child(
+                    div()
+                        .max_w(relative(0.88))
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(theme.chat_mine)
+                        .flex()
+                        .flex_col()
+                        .gap_2()
+                        .children(pictures.iter().map(render_picture))
+                        // Pictures said with no words are all there is.
+                        .when(!text.is_empty() || pictures.is_empty(), |said| {
+                            said.child(marker.plain(0, text, Vec::new()))
+                        }),
+                )
+                .into_any_element(),
+            Part::Answer { prepared, .. } => {
+                // Under the last words of a turn that is over, a button
+                // that copies all the turn said.
+                let copy = chat.closes_turn(index).then(|| {
+                    div().pt_1().flex().child(
+                        div()
+                            .id("copy-answer")
+                            .h(px(20.))
+                            .px_1()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .rounded_sm()
+                            .cursor_pointer()
+                            .text_size(px(11.))
+                            .text_color(theme.text_muted)
+                            .hover(|style| style.bg(theme.hover).text_color(theme.text))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                let said = this
+                                    .index_of(id)
+                                    .map(|at| this.chats[at].said_in_turn(index));
+                                if let Some(said) = said {
+                                    cx.write_to_clipboard(ClipboardItem::new_string(said));
+                                }
+                            }))
+                            .child(icon(icons::COPY, theme.text_muted).size(px(12.)))
+                            .child("Copy"),
+                    )
+                });
+                row.child(prepared.render(&marker, cx))
+                    .children(copy)
+                    .into_any_element()
+            }
+            Part::Tool(card) => row
+                .child(self.render_tool(id, index, card, &marker, cx))
+                .into_any_element(),
+            Part::Note { text, error } => row
+                .text_size(px(12.))
+                .text_color(if *error {
+                    theme.error
+                } else {
+                    theme.text_muted
+                })
+                .child(marker.plain(0, text, Vec::new()))
+                .into_any_element(),
+        }
+    }
+
+    /// The card of a tool: what it is and what it works on; under it,
+    /// when open, what it was given and what it answered; and when it
+    /// asks, the buttons that answer.
+    fn render_tool(
+        &self,
+        id: ChatId,
+        index: usize,
+        card: &ToolCard,
+        marker: &Marker,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = theme();
+        let asking = match &card.state {
+            ToolState::Asking(request) => Some(request.clone()),
+            _ => None,
+        };
+        let state_color = match card.state {
+            ToolState::Failed | ToolState::Denied => theme.error,
+            ToolState::Asking(_) => theme.warning,
+            _ => theme.text_muted,
+        };
+        let head = div()
+            .id("tool-head")
+            .h(px(28.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                let Some(chat) = this.index_of(id).map(|at| &mut this.chats[at]) else {
+                    return;
+                };
+                if let Some(Part::Tool(card)) = chat.parts.get_mut(index) {
+                    card.open = !card.open;
+                    chat.list.remeasure_items(index..index + 1);
+                    cx.notify();
+                }
+            }))
+            .child(icon(
+                if card.open {
+                    icons::CHEVRON_DOWN
+                } else {
+                    icons::CHEVRON_RIGHT
+                },
+                theme.text_muted,
+            ))
+            .child(
+                div()
+                    .flex_none()
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(SharedString::from(card.tool.name.clone())),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .overflow_hidden()
+                    .whitespace_nowrap()
+                    // The end of a path is what tells a file from
+                    // another; the start of anything else.
+                    .map(|summary| {
+                        if card.tool.is_path {
+                            summary.text_ellipsis_start()
+                        } else {
+                            summary.text_ellipsis()
+                        }
+                    })
+                    .font_family(CODE_FONT)
+                    .text_size(px(11.5))
+                    .text_color(theme.text_muted)
+                    .child(card.summary.clone()),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(px(11.))
+                    .text_color(state_color)
+                    .child(card.state.label()),
+            );
+        // The texts of a card are its pieces 0 and 1, as `pieces_of` has
+        // them: where and what it asks, or what it was given and what it
+        // answered.
+        let code = |piece: usize, text: &SharedString, is_diff: bool| {
+            // Lines taken out and put in, in the colours git has for them.
+            let mut highlights = Vec::new();
+            if is_diff {
+                let mut start = 0;
+                for line in text.split('\n') {
+                    let color = match line.as_bytes().first() {
+                        Some(b'-') => Some(theme.git_deleted),
+                        Some(b'+') => Some(theme.git_added),
+                        _ => None,
+                    };
+                    if let Some(color) = color.filter(|_| !line.is_empty()) {
+                        highlights.push((
+                            start..start + line.len(),
+                            HighlightStyle {
+                                color: Some(color),
+                                ..Default::default()
+                            },
+                        ));
+                    }
+                    start += line.len() + 1;
+                }
+            }
+            div()
+                .px_2()
+                .py_1p5()
+                .border_t_1()
+                .border_color(theme.border)
+                .bg(theme.code_block)
+                .font_family(CODE_FONT)
+                .text_size(px(11.5))
+                .line_height(relative(1.45))
+                .child(marker.plain(piece, text, highlights))
+        };
+        let button = |id: &'static str, label: &'static str, primary: bool| {
+            div()
+                .id(id)
+                .h(px(24.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .map(|button| {
+                    if primary {
+                        button
+                            .bg(theme.accent)
+                            .text_color(theme.on_accent)
+                            .hover(|style| style.opacity(0.9))
+                    } else {
+                        button
+                            .border_1()
+                            .border_color(theme.border)
+                            .hover(|style| style.bg(theme.hover))
+                    }
+                })
+                .child(label)
+        };
+        div()
+            .rounded_md()
+            .border_1()
+            .border_color(if asking.is_some() {
+                theme.warning
+            } else {
+                theme.border
+            })
+            .bg(theme.sidebar)
+            .overflow_hidden()
+            .text_size(px(12.))
+            .child(head)
+            .map(|tool| match &card.asked {
+                // While it asks: where, in full, and all it was given.
+                Some(asked) => {
+                    let long = asked.lines().count() > ASKED_LINES || asked.len() > 2_000;
+                    tool.children(card.tool.is_path.then(|| {
+                        div()
+                            .px_2()
+                            .py_1()
+                            .border_t_1()
+                            .border_color(theme.border)
+                            .font_family(CODE_FONT)
+                            .text_size(px(11.5))
+                            .child(marker.plain(
+                                0,
+                                &SharedString::from(card.tool.summary.clone()),
+                                Vec::new(),
+                            ))
+                    }))
+                    .when(!asked.is_empty(), |tool| {
+                        let all = code(1, asked, card.tool.is_diff);
+                        if long {
+                            tool.child(
+                                div()
+                                    .id("tool-asked")
+                                    .max_h(px(ASKED_LINES as f32 * 17.))
+                                    .overflow_y_scroll()
+                                    // The wheel is this box's while the
+                                    // mouse is over it.
+                                    .on_scroll(|_, _, cx| cx.stop_propagation())
+                                    .child(all),
+                            )
+                        } else {
+                            tool.child(all)
+                        }
+                    })
+                }
+                None => tool.when(card.open, |tool| {
+                    tool.when(!card.detail.is_empty(), |tool| {
+                        tool.child(code(0, &card.detail, card.tool.is_diff))
+                    })
+                    .children(card.answer.as_ref().map(|answer| code(1, answer, false)))
+                }),
+            })
+            .children(asking.map(|request| {
+                let (allowed, denied) = (request.clone(), request);
+                div()
+                    .px_2()
+                    .py_2()
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .border_t_1()
+                    .border_color(theme.border)
+                    .child(div().flex_1().min_w_0().child(SharedString::from(format!(
+                        "Allow {} to run?",
+                        card.tool.name
+                    ))))
+                    .child(button("deny-tool", "Deny", false).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.answer(&denied, false, cx),
+                    )))
+                    .child(button("allow-tool", "Allow", true).on_click(cx.listener(
+                        move |this, _: &ClickEvent, _, cx| this.answer(&allowed, true, cx),
+                    )))
+            }))
+    }
+
+    /// The field a message is typed in, with the button of the models
+    /// and the one that sends or stops under it.
+    fn render_composer(&self, chat: &Chat, window: &Window, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let focused = self.focus.is_focused(window);
+        let reading = chat.attached.iter().any(|one| one.picture.is_none());
+        let nothing = chat.message.text().trim().is_empty() && chat.attached.is_empty();
+        let can_send = !chat.busy && !nothing && !reading;
+        // The pictures that go with the message, over it: each with a
+        // mark in its corner that takes it away.
+        let attached = (!chat.attached.is_empty()).then(|| {
+            div()
+                .px(px(10.))
+                .pt_2()
+                .flex()
+                .flex_wrap()
+                .gap_2()
+                .children(chat.attached.iter().map(|one| {
+                    let id = one.id;
+                    div()
+                        .relative()
+                        .flex_none()
+                        .w(px(ATTACHED_SIZE))
+                        .h(px(ATTACHED_SIZE))
+                        .rounded_md()
+                        .border_1()
+                        .border_color(theme.border)
+                        .bg(theme.background)
+                        .overflow_hidden()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .text_color(theme.text_muted)
+                        .child(
+                            match one.picture.as_ref().and_then(|it| it.preview.clone()) {
+                                Some(preview) => img(preview)
+                                    .size_full()
+                                    .object_fit(ObjectFit::Cover)
+                                    .into_any_element(),
+                                // Still being read.
+                                None => "…".into_any_element(),
+                            },
+                        )
+                        .child(
+                            div()
+                                .id(("remove-picture", id as usize))
+                                .absolute()
+                                .top(px(2.))
+                                .right(px(2.))
+                                .w(px(ATTACHED_REMOVE_SIZE))
+                                .h(px(ATTACHED_REMOVE_SIZE))
+                                .rounded_full()
+                                .bg(theme.sidebar)
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .cursor_pointer()
+                                .text_size(px(12.))
+                                .text_color(theme.text_muted)
+                                .hover(|style| style.bg(theme.hover).text_color(theme.text))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    let at = this.shown().and_then(|chat| {
+                                        chat.attached.iter().position(|one| one.id == id)
+                                    });
+                                    if let Some(at) = at {
+                                        this.remove_attached(at, cx);
+                                    }
+                                }))
+                                .child("×"),
+                        )
+                }))
+        });
+        let field = div()
+            .id("assistant-message")
+            .relative()
+            .px(px(10.))
+            .pt_2()
+            .pb_1()
+            .cursor_text()
+            .track_focus(&self.focus)
+            .key_context("AssistantInput")
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
+            .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
+                if let Some(chat) = this.shown() {
+                    let delta = event.delta.pixel_delta(px(LINE)).y;
+                    chat.layout.borrow_mut().scroll_by(-delta);
+                    cx.notify();
+                }
+            }))
+            // The keys of a text of several lines.
+            .on_action(cx.listener(|this, _: &Backspace, _, cx| this.edit(cx, TextArea::backspace)))
+            .on_action(cx.listener(|this, _: &Delete, _, cx| this.edit(cx, TextArea::delete)))
+            .on_action(cx.listener(|this, _: &DeleteWordLeft, _, cx| {
+                this.edit(cx, TextArea::delete_word_left)
+            }))
+            .on_action(
+                cx.listener(|this, _: &Newline, _, cx| {
+                    this.edit(cx, |message| message.insert("\n"))
+                }),
+            )
+            .on_action(cx.listener(|this, _: &MoveLeft, _, cx| {
+                this.edit(cx, |message| message.move_left(false))
+            }))
+            .on_action(cx.listener(|this, _: &MoveRight, _, cx| {
+                this.edit(cx, |message| message.move_right(false))
+            }))
+            .on_action(cx.listener(|this, _: &SelectLeft, _, cx| {
+                this.edit(cx, |message| message.move_left(true))
+            }))
+            .on_action(cx.listener(|this, _: &SelectRight, _, cx| {
+                this.edit(cx, |message| message.move_right(true))
+            }))
+            .on_action(cx.listener(|this, _: &MoveWordLeft, _, cx| {
+                this.edit(cx, |message| message.move_word_left(false))
+            }))
+            .on_action(cx.listener(|this, _: &MoveWordRight, _, cx| {
+                this.edit(cx, |message| message.move_word_right(false))
+            }))
+            .on_action(cx.listener(|this, _: &SelectWordLeft, _, cx| {
+                this.edit(cx, |message| message.move_word_left(true))
+            }))
+            .on_action(cx.listener(|this, _: &SelectWordRight, _, cx| {
+                this.edit(cx, |message| message.move_word_right(true))
+            }))
+            .on_action(cx.listener(|this, _: &MoveToLineStart, _, cx| {
+                this.edit(cx, |message| message.move_to_line_start(false))
+            }))
+            .on_action(cx.listener(|this, _: &MoveToLineEnd, _, cx| {
+                this.edit(cx, |message| message.move_to_line_end(false))
+            }))
+            .on_action(cx.listener(|this, _: &SelectToLineStart, _, cx| {
+                this.edit(cx, |message| message.move_to_line_start(true))
+            }))
+            .on_action(cx.listener(|this, _: &SelectToLineEnd, _, cx| {
+                this.edit(cx, |message| message.move_to_line_end(true))
+            }))
+            .on_action(cx.listener(|this, _: &MoveToStart, _, cx| {
+                this.edit(cx, |message| message.move_to_start(false))
+            }))
+            .on_action(cx.listener(|this, _: &MoveToEnd, _, cx| {
+                this.edit(cx, |message| message.move_to_end(false))
+            }))
+            .on_action(cx.listener(|this, _: &SelectToStart, _, cx| {
+                this.edit(cx, |message| message.move_to_start(true))
+            }))
+            .on_action(cx.listener(|this, _: &SelectToEnd, _, cx| {
+                this.edit(cx, |message| message.move_to_end(true))
+            }))
+            .on_action(cx.listener(|this, _: &MoveUp, _, cx| this.move_rows(false, false, cx)))
+            .on_action(cx.listener(|this, _: &MoveDown, _, cx| this.move_rows(true, false, cx)))
+            .on_action(cx.listener(|this, _: &SelectUp, _, cx| this.move_rows(false, true, cx)))
+            .on_action(cx.listener(|this, _: &SelectDown, _, cx| this.move_rows(true, true, cx)))
+            // What the menus do to a text is done to the message, not to
+            // the file beside it.
+            .on_action(cx.listener(|this, _: &Undo, _, cx| this.edit(cx, TextArea::undo)))
+            .on_action(cx.listener(|this, _: &Redo, _, cx| this.edit(cx, TextArea::redo)))
+            .on_action(
+                cx.listener(|this, _: &SelectAll, _, cx| this.edit(cx, TextArea::select_all)),
+            )
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(false, cx)))
+            .on_action(cx.listener(|this, _: &Cut, _, cx| this.copy(true, cx)))
+            .on_action(cx.listener(|this, _: &Paste, _, cx| this.paste(cx)))
+            .on_action(cx.listener(|this, _: &SendMessage, _, cx| this.send(cx)))
+            .on_action(cx.listener(|this, _: &StopAgent, _, cx| this.stop(cx)))
+            // And what means something only to a file does nothing here.
+            .on_action(|_: &Find, _, _| {})
+            .on_action(|_: &Replace, _, _| {})
+            .on_action(|_: &FindNext, _, _| {})
+            .on_action(|_: &FindPrevious, _, _| {})
+            .on_action(|_: &GoToDefinition, _, _| {})
+            .on_action(|_: &GoToImplementations, _, _| {})
+            .on_action(|_: &GoToReferences, _, _| {})
+            .on_action(|_: &CloseFile, _, _| {})
+            .child(Input {
+                panel: cx.entity(),
+                chat: chat.id,
+            })
+            .children(
+                self.selecting
+                    .then(|| follow(cx.entity(), Self::select_to, Self::stop_selecting)),
+            );
+        let model = div()
+            .id("assistant-model")
+            .h(px(24.))
+            .max_w(px(220.))
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded_md()
+            .cursor_pointer()
+            .text_size(px(12.))
+            .text_color(theme.text_muted)
+            .hover(|style| style.bg(theme.hover).text_color(theme.text))
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                this.open_menu(event.position(), cx);
+            }))
+            .child(icon(icons::SPARKLE, theme.text_muted))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(self.label_of(chat))),
+            )
+            .child(icon(icons::CHEVRON_DOWN, theme.text_muted).size(px(12.)));
+        // One button: it sends, and while an answer is coming it stops.
+        let send = div()
+            .id("assistant-send")
+            .min_w(px(28.))
+            .h(px(24.))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded_md()
+            .map(|button| {
+                if chat.busy {
+                    let stopping = chat.stopping;
+                    let color = if stopping {
+                        theme.text_muted
+                    } else {
+                        theme.error
+                    };
+                    // While an answer is coming: Stop, in words.
+                    button
+                        .px_2()
+                        .gap_1()
+                        .border_1()
+                        .border_color(color.opacity(0.6))
+                        .text_size(px(12.))
+                        .text_color(color)
+                        .when(!stopping, |button| {
+                            button.cursor_pointer().hover(|style| style.bg(theme.hover))
+                        })
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.stop(cx)))
+                        .child(icon(icons::STOP, color).size(px(12.)))
+                        .child(if stopping { "Stopping" } else { "Stop" })
+                } else if can_send {
+                    button
+                        .bg(theme.accent)
+                        .cursor_pointer()
+                        .hover(|style| style.opacity(0.9))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.send(cx)))
+                        .child(icon(icons::SEND, theme.on_accent))
+                } else {
+                    button
+                        .bg(theme.selected)
+                        .child(icon(icons::SEND, theme.text_muted))
+                }
+            });
+        div()
+            .flex_none()
+            .px_3()
+            .pb_3()
+            .pt_1()
+            .flex()
+            .flex_col()
+            .gap_1p5()
+            .children(chat.busy.then(|| {
+                div()
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .gap_1p5()
+                    .text_size(px(12.))
+                    .text_color(theme.text_muted)
+                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(theme.accent))
+                    .child(if chat.stopping {
+                        "Stopping…"
+                    } else {
+                        "Working…"
+                    })
+            }))
+            .children(chat.refused.as_ref().map(|why| {
+                div()
+                    .px_1()
+                    .text_size(px(12.))
+                    .text_color(theme.warning)
+                    .child(why.clone())
+            }))
+            .child(
+                div()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(if focused { theme.accent } else { theme.border })
+                    .bg(theme.sidebar)
+                    .flex()
+                    .flex_col()
+                    .children(attached)
+                    .child(field)
+                    .child(
+                        div()
+                            .h(px(32.))
+                            .px(px(6.))
+                            .flex()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .child(model)
+                            .child(send),
+                    ),
+            )
+    }
+
+    /// The menu of models, opening upwards from where it was asked for.
+    fn render_menu(&self, menu: &Menu, most: f32, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme();
+        let chat = self.index_of(menu.chat).map(|at| &self.chats[at]);
+        // The model in use has a tick: the one chosen, or the provider's
+        // own choice where none was.
+        let current = |model: &Model| {
+            chat.is_some_and(|chat| {
+                chat.provider == model.provider
+                    && match &chat.model {
+                        Some(chosen) => chosen.id == model.id,
+                        None => model.id == "default",
+                    }
+            })
+        };
+        let rows =
+            self.menu_rows(menu.more)
+                .into_iter()
+                .enumerate()
+                .map(|(index, row)| match row {
+                    MenuRow::Provider(provider) => div()
+                        .h(px(MENU_ROW_HEIGHT))
+                        .px_3()
+                        .flex()
+                        .items_center()
+                        .text_size(px(11.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text_muted)
+                        .child(provider.name())
+                        .into_any_element(),
+                    MenuRow::Note(note) => div()
+                        .px_3()
+                        .py_1()
+                        .text_size(px(12.))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(note))
+                        .into_any_element(),
+                    MenuRow::More => div()
+                        .id(("model-row", index))
+                        .h(px(MENU_ROW_HEIGHT))
+                        .pl(px(30.))
+                        .pr_3()
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_color(theme.text_muted)
+                        .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            if let Some(menu) = &mut this.menu {
+                                menu.more = true;
+                                cx.notify();
+                            }
+                        }))
+                        .child("More models…")
+                        .into_any_element(),
+                    MenuRow::Model(model) => {
+                        let ticked = current(&model);
+                        let (name, note) = (
+                            SharedString::from(model.name.clone()),
+                            SharedString::from(model.note.clone()),
+                        );
+                        let group = SharedString::from(format!("model-row-{index}"));
+                        div()
+                            .id(("model-row", index))
+                            .group(group.clone())
+                            .h(px(MENU_ROW_HEIGHT))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.choose_model(model.clone(), window, cx);
+                            }))
+                            .child(div().w(px(10.)).flex_none().child(if ticked {
+                                "✓"
+                            } else {
+                                ""
+                            }))
+                            .child(div().flex_none().child(name))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(theme.text_muted)
+                                    .group_hover(group, |style| style.text_color(theme.on_accent))
+                                    .child(note),
+                            )
+                            .into_any_element()
+                    }
+                });
+        let list = div()
+            .id("model-menu")
+            .w(px(320.))
+            // No taller than the window: a long list of models scrolls.
+            .max_h(px(most))
+            .overflow_y_scroll()
+            .py_1()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .text_color(theme.text)
+            .text_size(px(13.))
+            .border_1()
+            .border_color(theme.border)
+            .rounded_md()
+            .shadow_md()
+            .occlude()
+            .children(rows);
+        // Over what covers the rest of the window while it is open.
+        deferred(
+            anchored()
+                .anchor(Anchor::BottomLeft)
+                .position(menu.position)
+                .snap_to_window_with_margin(px(4.))
+                .child(list),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+}
+
+impl Render for AssistantPanel {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme();
+        // Where the texts are is said again as this frame is painted.
+        self.spots.borrow_mut().clear();
+        let panel = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.background)
+            .border_l_1()
+            .border_color(theme.border)
+            .child(self.render_header(cx));
+        if self.history_open {
+            // A tab of its own: no conversation, and no message to type.
+            // The keys stay in the panel, and what they would do to a
+            // text is not done to the file beside it.
+            return panel.child(
+                div()
+                    .id("chat-history")
+                    .flex_1()
+                    .min_h_0()
+                    .line_height(relative(1.5))
+                    .track_focus(&self.focus)
+                    .key_context("AssistantHistory")
+                    .on_action(|_: &Undo, _, _| {})
+                    .on_action(|_: &Redo, _, _| {})
+                    .on_action(|_: &Cut, _, _| {})
+                    .on_action(|_: &Copy, _, _| {})
+                    .on_action(|_: &Paste, _, _| {})
+                    .on_action(|_: &SelectAll, _, _| {})
+                    .on_action(|_: &Find, _, _| {})
+                    .on_action(|_: &Replace, _, _| {})
+                    .on_action(|_: &FindNext, _, _| {})
+                    .on_action(|_: &FindPrevious, _, _| {})
+                    .on_action(|_: &GoToDefinition, _, _| {})
+                    .on_action(|_: &GoToImplementations, _, _| {})
+                    .on_action(|_: &GoToReferences, _, _| {})
+                    // The key that closes a file closes this tab.
+                    .on_action(
+                        cx.listener(|this, _: &CloseFile, window, cx| {
+                            this.close_history(window, cx)
+                        }),
+                    )
+                    .child(self.render_history(cx)),
+            );
+        }
+        let Some(chat) = self.shown() else {
+            return panel;
+        };
+        let conversation: Stateful<Div> = div()
+            .id(("chat", chat.id.0))
+            .flex_1()
+            .min_h_0()
+            .line_height(relative(1.5));
+        let conversation =
+            if chat.parts.is_empty() {
+                conversation.child(self.render_welcome(chat))
+            } else {
+                let (view, id) = (cx.entity(), chat.id);
+                conversation
+                    .cursor_text()
+                    .child(
+                        list(chat.list.clone(), move |index, _, cx: &mut App| {
+                            view.update(cx, |this, cx| this.render_part(id, index, cx))
+                        })
+                        .size_full(),
+                    )
+                    // What was said is selected with the mouse.
+                    .on_mouse_down(MouseButton::Left, cx.listener(Self::press_text))
+                    .children(self.selecting_text.then(|| {
+                        follow(cx.entity(), Self::select_text_to, Self::stop_selecting_text)
+                    }))
+            };
+        panel
+            .child(conversation)
+            .child(self.render_composer(chat, window, cx))
+            .children(self.menu.as_ref().map(|menu| {
+                let most = f32::from(window.viewport_size().height) - 16.;
+                self.render_menu(menu, most.max(MENU_ROW_HEIGHT * 4.), cx)
+            }))
+    }
+}
+
+impl Chat {
+    /// What was said in it before what was said last, which is being
+    /// sent: whether the user said it, and what. The words of the model
+    /// in one turn are one answer.
+    fn said_before(&self) -> Vec<(bool, String)> {
+        let before = &self.parts[..self.parts.len().saturating_sub(1)];
+        let mut said: Vec<(bool, String)> = Vec::new();
+        for part in before {
+            match part {
+                // Pictures are not kept to be said again; ones said with
+                // no words are still a turn of the user's.
+                Part::Mine { text, pictures } if text.is_empty() && !pictures.is_empty() => {
+                    said.push((true, "(a picture)".to_string()));
+                }
+                Part::Mine { text, .. } => said.push((true, text.to_string())),
+                Part::Answer { text, .. } => match said.last_mut() {
+                    Some((false, answer)) => {
+                        answer.push_str("\n\n");
+                        answer.push_str(text);
+                    }
+                    _ => said.push((false, text.clone())),
+                },
+                Part::Tool(_) | Part::Note { .. } => {}
+            }
+        }
+        said
+    }
+
+    /// The texts of the part at `part`, in the order they are drawn, as
+    /// they are copied. A card's are two, there or not, as it is drawn
+    /// now: where and what it asks, or, open, what it was given and what
+    /// it answered.
+    fn pieces_of(&self, part: usize) -> Vec<Piece> {
+        match self.parts.get(part) {
+            Some(Part::Mine { text, .. }) | Some(Part::Note { text, .. }) => {
+                vec![Piece::new(text.clone(), "")]
+            }
+            Some(Part::Answer { prepared, .. }) => prepared.pieces().to_vec(),
+            Some(Part::Tool(card)) => {
+                let (first, second) = match &card.asked {
+                    Some(asked) => {
+                        let path = if card.tool.is_path {
+                            SharedString::from(card.tool.summary.clone())
+                        } else {
+                            SharedString::default()
+                        };
+                        (path, asked.clone())
+                    }
+                    None if card.open => {
+                        (card.detail.clone(), card.answer.clone().unwrap_or_default())
+                    }
+                    None => Default::default(),
+                };
+                vec![Piece::new(first, ""), Piece::new(second, "\n")]
+            }
+            None => Vec::new(),
+        }
+    }
+
+    /// A tool still running when its turn is over was stopped with it.
+    fn finish_tools(&mut self) {
+        for (at, part) in self.parts.iter_mut().enumerate() {
+            if let Part::Tool(card) = part
+                && matches!(card.state, ToolState::Running | ToolState::Allowed)
+            {
+                card.state = ToolState::Stopped;
+                self.list.remeasure_items(at..at + 1);
+            }
+        }
+    }
+
+    /// Whether anything was said in it, or it was started.
+    fn is_begun(&self) -> bool {
+        !self.parts.is_empty() || self.session.is_some()
+    }
+
+    /// The parts of the turn the part at `index` is in: from what the
+    /// user said before it to what they said next.
+    fn turn_of(&self, index: usize) -> Range<usize> {
+        let is_mine = |part: &Part| matches!(part, Part::Mine { .. });
+        let start = self.parts[..index.min(self.parts.len())]
+            .iter()
+            .rposition(is_mine)
+            .map_or(0, |at| at + 1);
+        let end = self.parts[start..]
+            .iter()
+            .position(is_mine)
+            .map_or(self.parts.len(), |at| start + at);
+        start..end
+    }
+
+    /// Whether the part at `index` is the last words of a turn that is
+    /// over.
+    fn closes_turn(&self, index: usize) -> bool {
+        let turn = self.turn_of(index);
+        let is_answer = |part: &Part| matches!(part, Part::Answer { .. });
+        let last_words = self.parts[turn.clone()]
+            .iter()
+            .rposition(is_answer)
+            .map(|at| turn.start + at);
+        last_words == Some(index) && (turn.end < self.parts.len() || !self.busy)
+    }
+
+    /// All the model said in the turn the part at `index` is in.
+    fn said_in_turn(&self, index: usize) -> String {
+        self.parts[self.turn_of(index)]
+            .iter()
+            .filter_map(|part| match part {
+                Part::Answer { text, .. } => Some(text.trim()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+
+    /// The turn under way began or ended: its parts may be drawn taller
+    /// or less tall than they were.
+    fn turn_changed(&mut self) {
+        let turn = self.turn_of(self.parts.len());
+        self.list.remeasure_items(turn);
+    }
+
+    /// What its tab says.
+    fn name(&self) -> SharedString {
+        self.title.clone().unwrap_or("New chat".into())
+    }
+
+    /// Adds a part after the others.
+    fn push(&mut self, part: Part) -> usize {
+        let at = self.parts.len();
+        self.parts.push(part);
+        self.list.splice(at..at, 1);
+        at
+    }
+
+    fn note(&mut self, text: &str, error: bool) {
+        self.push(Part::Note {
+            text: SharedString::from(text.to_string()),
+            error,
+        });
+    }
+
+    /// The card of the tool used as `id`, and where it is.
+    fn card_of(&mut self, id: &str) -> Option<(usize, &mut ToolCard)> {
+        self.parts
+            .iter_mut()
+            .enumerate()
+            .rev()
+            .find_map(|(at, part)| match part {
+                Part::Tool(card) if card.tool.id == id => Some((at, card)),
+                _ => None,
+            })
+    }
+
+    /// Where the card of `tool` is, made now if it has none yet.
+    fn card(&mut self, tool: Tool, folder: Option<&Path>) -> usize {
+        if let Some((at, _)) = self.card_of(&tool.id) {
+            return at;
+        }
+        self.push(Part::Tool(ToolCard {
+            summary: summary_of(&tool, folder).into(),
+            asked: None,
+            detail: clipped(&tool.detail).into(),
+            tool,
+            answer: None,
+            state: ToolState::Running,
+            open: false,
+        }))
+    }
+
+    /// Tells the provider whether the tool of `request` may run.
+    fn answer(&mut self, request: &str, allow: bool) {
+        match &self.session {
+            Some(session) => session.answer(request, allow),
+            None => self.answered.push((request.to_string(), allow)),
+        }
+    }
+
+    /// Takes the question of `request` away, or every question, as one
+    /// nobody answered.
+    fn settle(&mut self, request: Option<&str>) {
+        for (at, part) in self.parts.iter_mut().enumerate() {
+            if let Part::Tool(card) = part
+                && let ToolState::Asking(asked) = &card.state
+                && request.is_none_or(|request| request == asked)
+            {
+                card.state = ToolState::Unanswered;
+                card.asked = None;
+                card.open = false;
+                self.list.remeasure_items(at..at + 1);
+            }
+        }
+    }
+}
+
+/// A small square button in the row of tabs, lit while `on`.
+/// A picture said with a message: its small copy, at the size it has
+/// from what is known of it, so that nothing changes height when it is
+/// first drawn. Of one whose conversation was kept and opened again,
+/// only what it was.
+fn render_picture(picture: &Picture) -> AnyElement {
+    let theme = theme();
+    let (width, height) = picture.shown_size();
+    match &picture.preview {
+        Some(preview) => img(preview.clone())
+            .w(px(width))
+            .h(px(height))
+            .flex_none()
+            .rounded_md()
+            .into_any_element(),
+        None => div()
+            .px_2()
+            .py_1()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(11.))
+            .text_color(theme.text_muted)
+            .child(SharedString::from(format!(
+                "Picture · {} · not kept",
+                picture.label()
+            )))
+            .into_any_element(),
+    }
+}
+
+fn header_button(id: &'static str, on: bool) -> Stateful<Div> {
+    let theme = theme();
+    div()
+        .id(id)
+        .w(px(22.))
+        .h(px(22.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_sm()
+        .text_color(theme.text_muted)
+        .cursor_pointer()
+        .when(on, |button| button.bg(theme.selected))
+        .hover(|style| style.bg(theme.hover).text_color(theme.text))
+}
+
+/// A line of words shown under the mouse.
+pub(crate) struct Hint(pub &'static str);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme();
+        div()
+            .px_2()
+            .py_1()
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .text_size(px(12.))
+            .text_color(theme.text)
+            .child(self.0)
+    }
+}
+
+/// What a tool works on, as the head of its card says it: a path inside
+/// `folder` is said from there on.
+fn summary_of(tool: &Tool, folder: Option<&Path>) -> String {
+    if tool.is_path
+        && let Some(folder) = folder
+        && let Ok(inside) = Path::new(&tool.summary).strip_prefix(folder)
+        && !inside.as_os_str().is_empty()
+    {
+        return inside.to_string_lossy().into_owned();
+    }
+    tool.summary.clone()
+}
+
+/// Of the words of a block that came several times in a row, only the
+/// last: each is the whole block so far, and each would be read again.
+fn latest_words(events: Vec<Event>) -> Vec<Event> {
+    let mut kept: Vec<Event> = Vec::with_capacity(events.len());
+    for event in events {
+        if let (Some(Event::Said { block: before, .. }), Event::Said { block, .. }) =
+            (kept.last(), &event)
+            && before == block
+        {
+            kept.pop();
+        }
+        kept.push(event);
+    }
+    kept
+}
+
+/// The name of a tab for a conversation that began with `text`.
+fn title_of(text: &str) -> String {
+    let line = text.lines().next().unwrap_or("").trim();
+    if line.chars().count() <= LONGEST_TITLE {
+        return line.to_string();
+    }
+    let cut: String = line.chars().take(LONGEST_TITLE).collect();
+    format!("{}…", cut.trim_end())
+}
+
+/// `text` as far as it is drawn in a card, with tabs as blanks and the
+/// lines that are left out counted.
+fn clipped(text: &str) -> String {
+    let text = text.trim_end().replace('\t', "    ");
+    let lines = text.lines().count();
+    if lines <= TOOL_LINES {
+        return text;
+    }
+    let shown: Vec<&str> = text.lines().take(TOOL_LINES).collect();
+    format!("{}\n… {} more lines", shown.join("\n"), lines - TOOL_LINES)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_tab_is_named_by_the_start_of_what_was_first_said() {
+        assert_eq!(title_of("Fix the bug"), "Fix the bug");
+        assert_eq!(title_of("  first line\nsecond"), "first line");
+        assert_eq!(
+            title_of("Explain how the editor saves a file that changed on disk"),
+            "Explain how the editor saves a f…"
+        );
+        assert_eq!(title_of("ünïcödé ".repeat(8).as_str()).chars().count(), 32);
+    }
+
+    #[test]
+    fn a_path_in_the_open_folder_is_said_from_there_on() {
+        let tool = |summary: &str, is_path: bool| Tool {
+            id: "t".to_string(),
+            name: "Edit".to_string(),
+            summary: summary.to_string(),
+            is_path,
+            detail: String::new(),
+            is_diff: false,
+        };
+        let folder = Path::new("/work/orion");
+        let said = |summary: &str, is_path: bool, folder: Option<&Path>| {
+            summary_of(&tool(summary, is_path), folder)
+        };
+        assert_eq!(
+            said("/work/orion/src/ui/a.rs", true, Some(folder)),
+            "src/ui/a.rs"
+        );
+        // Outside it, and with no folder, in full.
+        assert_eq!(said("/etc/hosts", true, Some(folder)), "/etc/hosts");
+        assert_eq!(said("/work/orion/a.rs", true, None), "/work/orion/a.rs");
+        assert_eq!(said("/work/orion", true, Some(folder)), "/work/orion");
+        // A command is not a path, whatever it starts with.
+        assert_eq!(
+            said("/work/orion/run.sh --all", false, Some(folder)),
+            "/work/orion/run.sh --all"
+        );
+    }
+
+    #[test]
+    fn of_words_that_came_several_times_in_a_row_the_last_are_kept() {
+        let said = |block: &str, text: &str| Event::Said {
+            block: block.to_string(),
+            text: text.to_string(),
+        };
+        let ended = || Event::TurnEnded { failure: None };
+        let kept = latest_words(vec![
+            said("a", "1"),
+            said("a", "12"),
+            said("b", "x"),
+            said("a", "123"),
+            ended(),
+            said("a", "1234"),
+            said("a", "12345"),
+        ]);
+        // Not across anything else: the order of the parts is the order
+        // they first came in.
+        assert_eq!(
+            kept,
+            [
+                said("a", "12"),
+                said("b", "x"),
+                said("a", "123"),
+                ended(),
+                said("a", "12345")
+            ]
+        );
+        assert!(latest_words(Vec::new()).is_empty());
+    }
+
+    #[test]
+    fn a_long_text_in_a_card_is_cut_and_counted() {
+        assert_eq!(clipped("a\n\tb\n"), "a\n    b");
+        let long: String = (1..=100).map(|n| format!("line {n}\n")).collect();
+        let shown = clipped(&long);
+        assert_eq!(shown.lines().count(), TOOL_LINES + 1);
+        assert!(shown.ends_with("… 40 more lines"), "{shown}");
+    }
+}

@@ -68,6 +68,75 @@ impl Language {
             .find(|(name, _)| extension.eq_ignore_ascii_case(name))
             .map(|(_, language)| *language)
     }
+
+    /// The language called `name` where code is quoted in a text: after
+    /// the fence of a block of code in Markdown.
+    pub fn named(name: &str) -> Option<Self> {
+        const NAMES: [(&str, Language); 21] = [
+            ("python", Language::Python),
+            ("py", Language::Python),
+            ("javascript", Language::JavaScript),
+            ("js", Language::JavaScript),
+            ("jsx", Language::JavaScript),
+            ("typescript", Language::TypeScript),
+            ("ts", Language::TypeScript),
+            ("tsx", Language::TypeScript),
+            ("json", Language::Json),
+            ("jsonc", Language::Json),
+            ("html", Language::Html),
+            ("xml", Language::Html),
+            ("markdown", Language::Markdown),
+            ("md", Language::Markdown),
+            ("rust", Language::Rust),
+            ("rs", Language::Rust),
+            ("csharp", Language::CSharp),
+            ("cs", Language::CSharp),
+            ("c#", Language::CSharp),
+            ("go", Language::Go),
+            ("golang", Language::Go),
+        ];
+        NAMES
+            .iter()
+            .find(|(known, _)| name.eq_ignore_ascii_case(known))
+            .map(|(_, language)| *language)
+    }
+}
+
+/// The tokens of each line of `text`, which is code in `language` from
+/// its first line on: for code that is shown and not edited.
+pub fn tokens_of_text(language: Language, text: &str) -> Vec<Vec<Token>> {
+    let mut state = State::default();
+    text.split('\n')
+        .map(|line| {
+            let mut tokens = Vec::new();
+            state = lex(language, state, line, &mut tokens);
+            tokens
+        })
+        .collect()
+}
+
+/// Reads code in a language line after line, from its first line on,
+/// carrying what each line ends inside to the next.
+#[derive(Debug)]
+pub struct LineLexer {
+    language: Language,
+    state: State,
+}
+
+impl LineLexer {
+    pub fn new(language: Language) -> Self {
+        Self {
+            language,
+            state: State::default(),
+        }
+    }
+
+    /// Puts the tokens of `line`, the line after the last one read, in
+    /// `tokens`, in order.
+    pub fn tokens(&mut self, line: &str, tokens: &mut Vec<Token>) {
+        tokens.clear();
+        self.state = lex(self.language, self.state, line, tokens);
+    }
 }
 
 /// What a piece of a line is, which decides its colour.
@@ -1419,6 +1488,22 @@ fn is_url(bytes: &[u8]) -> bool {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn code_quoted_in_a_text_is_coloured_from_its_first_line() {
+        use super::{Language, TokenKind, tokens_of_text};
+        assert_eq!(Language::named("Rust"), Some(Language::Rust));
+        assert_eq!(Language::named("c#"), Some(Language::CSharp));
+        assert_eq!(Language::named("cobol"), None);
+        assert_eq!(Language::named(""), None);
+        // A comment that runs on is one in the next line too.
+        let lines = tokens_of_text(Language::Rust, "let a = 1; /* one\ntwo */ let b;\n");
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0][0].kind, TokenKind::Keyword);
+        assert_eq!(lines[1][0].kind, TokenKind::Comment);
+        assert_eq!(lines[1][0].range, 0..6);
+        assert!(lines[2].is_empty());
+    }
+
     use super::{TokenKind::*, *};
 
     /// The tokens of `text` as (text, kind), read line by line.

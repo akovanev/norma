@@ -1,10 +1,13 @@
 //! The window and everything drawn in it.
 
+pub mod assistant;
 pub mod editor;
 pub mod git_view;
 pub mod icons;
 pub mod layout;
 mod menu_bar;
+mod navigate;
+pub mod palette;
 mod resize;
 pub mod settings;
 pub mod sidebar;

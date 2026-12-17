@@ -1,0 +1,464 @@
+//! A conversation with a model, whoever runs it: what is said to it, and
+//! what it says and does as it answers.
+//!
+//! Each provider has its own way of talking ([`claude`] is the user's own
+//! Claude Code, a program that is written to and read from; [`ollama`] is
+//! a server on this machine that is asked over HTTP), and all of them are
+//! heard here as the same [`Event`]s, so that whoever shows a conversation
+//! need not know which it is.
+//!
+//! A [`Session`] works on threads of its own and only says that there is
+//! news; the news is taken on the caller's thread ([`Session::take_events`]).
+//! Nothing here blocks.
+
+pub mod claude;
+mod files;
+mod http;
+pub mod ollama;
+
+use std::{
+    path::{Path, PathBuf},
+    sync::{
+        Arc, Mutex, MutexGuard,
+        atomic::{AtomicBool, Ordering},
+    },
+};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+/// Who runs the models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Provider {
+    /// Claude Code, as the user has it installed and signed in: an agent,
+    /// which reads and changes files and runs commands in the open folder.
+    Claude,
+    /// Ollama, with the models kept on this machine: a chat, which sees
+    /// only what is said to it.
+    Ollama,
+}
+
+impl Provider {
+    /// In the order they are listed.
+    pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Ollama];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Provider::Claude => "Claude Code",
+            Provider::Ollama => "Ollama",
+        }
+    }
+
+    /// Whether it works in a folder, and so needs one to be open.
+    pub fn needs_folder(self) -> bool {
+        self == Provider::Claude
+    }
+}
+
+/// A model a provider offers.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Model {
+    pub provider: Provider,
+    /// What the provider is asked for it by.
+    pub id: String,
+    /// What it is called in a list.
+    pub name: String,
+    /// A few words about it.
+    pub note: String,
+    /// The model `id` comes to, where `id` is a name for whichever is
+    /// current ("default", "opus"); a turn says which model it runs on by
+    /// this.
+    pub resolved: String,
+    /// One of the older ones, listed after the others.
+    pub more: bool,
+}
+
+/// A tool a model uses: what it is and what it is used on, to show.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Tool {
+    /// Names this use of it, for what it answers.
+    pub id: String,
+    pub name: String,
+    /// A line saying what it works on: a file, a command.
+    pub summary: String,
+    /// What it works on is a file or a folder, named by its path: the end
+    /// of the line is what tells one from another.
+    pub is_path: bool,
+    /// All it was given, as text.
+    pub detail: String,
+    /// The detail is lines taken out (`-`) and put in (`+`).
+    pub is_diff: bool,
+}
+
+/// A picture said with a message, as it is sent: a PNG, JPEG, GIF or WebP
+/// file, whole.
+#[derive(Clone, PartialEq, Eq)]
+pub struct Image {
+    /// What kind of file it is: `image/png`.
+    pub media_type: String,
+    pub bytes: Arc<[u8]>,
+}
+
+impl Image {
+    /// Its bytes as text, which is how a provider is given them. As long
+    /// as the picture is big, so for a thread of the provider's own.
+    pub(crate) fn base64(&self) -> String {
+        use base64::Engine;
+        base64::engine::general_purpose::STANDARD.encode(&self.bytes)
+    }
+}
+
+impl std::fmt::Debug for Image {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "Image({}, {} bytes)", self.media_type, self.bytes.len())
+    }
+}
+
+/// What a session says, in order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Event {
+    /// A turn began: the model it runs on, as the provider names it, and
+    /// what the conversation can be gone on with later by.
+    Started {
+        model: String,
+        conversation: Option<String>,
+    },
+    /// The models the provider offers.
+    Models(Vec<Model>),
+    /// A block of the answer so far, whole each time, by the block's key.
+    Said { block: String, text: String },
+    /// The model used a tool.
+    ToolUsed(Tool),
+    /// What a tool answered.
+    ToolAnswered {
+        id: String,
+        text: String,
+        failed: bool,
+    },
+    /// A tool waits for the user's leave, given or refused by the
+    /// request's key ([`Session::answer`]).
+    Asked { request: String, tool: Tool },
+    /// A question that is asked no longer, and takes no answer.
+    Withdrawn { request: String },
+    /// The turn is over, with what went wrong if something did.
+    TurnEnded { failure: Option<String> },
+    /// The session is over: its program ended or could not be started.
+    /// With why, where that is known.
+    Ended { why: String },
+}
+
+/// What a session is started with.
+#[derive(Debug, Clone)]
+pub struct Options {
+    pub provider: Provider,
+    /// The model to use, by its id; the provider's own choice without.
+    pub model: Option<String>,
+    /// The folder to work in.
+    pub folder: Option<PathBuf>,
+    /// A conversation to go on with ([`Event::Started`]), for a provider
+    /// that keeps them.
+    pub resume: Option<String>,
+    /// The program to run and what to pass it first, instead of the one
+    /// that is installed. For tests.
+    pub program: Option<(String, Vec<String>)>,
+    /// Where the provider's server is, instead of where it usually is.
+    pub host: Option<String>,
+    /// What was said before, in order, for a provider that keeps nothing
+    /// of a conversation itself: whether the user said it, and what.
+    pub history: Vec<(bool, String)>,
+}
+
+impl Options {
+    pub fn new(provider: Provider) -> Self {
+        Self {
+            provider,
+            model: None,
+            folder: None,
+            resume: None,
+            program: None,
+            host: None,
+            history: Vec::new(),
+        }
+    }
+}
+
+/// What a session has said and not been asked for yet, and how it says
+/// that there is more.
+pub(crate) struct Inbox {
+    events: Mutex<Vec<Event>>,
+    wake: Box<dyn Fn() + Send + Sync>,
+    /// Nobody listens any more.
+    closed: AtomicBool,
+}
+
+impl Inbox {
+    pub(crate) fn push(&self, event: Event) {
+        if self.is_closed() {
+            return;
+        }
+        locked(&self.events).push(event);
+        (self.wake)();
+    }
+
+    pub(crate) fn is_closed(&self) -> bool {
+        self.closed.load(Ordering::SeqCst)
+    }
+}
+
+/// A lock that is taken even if a thread that held it panicked: what it
+/// guards here is whole after each change.
+pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+enum Backend {
+    Claude(claude::Process),
+    Ollama(ollama::Chat),
+}
+
+/// One conversation with one provider. Dropping it ends it, and whatever
+/// it started.
+pub struct Session {
+    backend: Backend,
+    inbox: Arc<Inbox>,
+}
+
+impl Session {
+    /// Starts a conversation. `wake` is called, on some thread, each time
+    /// there is something new to take; it must not block. A provider that
+    /// can't be started says so as an [`Event::Ended`].
+    pub fn start(options: Options, wake: impl Fn() + Send + Sync + 'static) -> Self {
+        let inbox = Arc::new(Inbox {
+            events: Mutex::new(Vec::new()),
+            wake: Box::new(wake),
+            closed: AtomicBool::new(false),
+        });
+        let backend = match options.provider {
+            Provider::Claude => Backend::Claude(claude::Process::start(options, inbox.clone())),
+            Provider::Ollama => Backend::Ollama(ollama::Chat::start(options, inbox.clone())),
+        };
+        Self { backend, inbox }
+    }
+
+    /// What was said since this was last asked.
+    pub fn take_events(&self) -> Vec<Event> {
+        std::mem::take(&mut locked(&self.inbox.events))
+    }
+
+    /// Says `text` to the model, with `images`, which starts a turn.
+    /// Does not wait for the pictures to be written out: that is done on
+    /// the provider's own thread.
+    pub fn send(&self, text: &str, images: &[Image]) {
+        match &self.backend {
+            Backend::Claude(process) => process.send(text, images),
+            Backend::Ollama(chat) => chat.send(text, images),
+        }
+    }
+
+    /// Stops the turn under way. The conversation stays.
+    pub fn stop(&self) {
+        match &self.backend {
+            Backend::Claude(process) => process.interrupt(),
+            Backend::Ollama(chat) => chat.stop(),
+        }
+    }
+
+    /// Goes on with another of the provider's models.
+    pub fn set_model(&self, id: &str) {
+        match &self.backend {
+            Backend::Claude(process) => process.set_model(id),
+            Backend::Ollama(chat) => chat.set_model(id),
+        }
+    }
+
+    /// Tells a provider that does not work in a folder (and so is not
+    /// started again when it changes) that the user works in `folder` now.
+    pub fn set_folder(&self, folder: Option<&Path>) {
+        match &self.backend {
+            Backend::Claude(_) => {}
+            Backend::Ollama(chat) => chat.set_folder(folder),
+        }
+    }
+
+    /// Lets the tool of the request run, or refuses it.
+    pub fn answer(&self, request: &str, allow: bool) {
+        match &self.backend {
+            Backend::Claude(process) => process.answer(request, allow),
+            Backend::Ollama(chat) => chat.answer(request, allow),
+        }
+    }
+}
+
+impl Drop for Session {
+    fn drop(&mut self) {
+        self.inbox.closed.store(true, Ordering::SeqCst);
+    }
+}
+
+/// The longest answer of a tool that is kept to show, in bytes: the rest
+/// is the model's alone to read.
+const LONGEST_ANSWER: usize = 8_000;
+
+/// `text`, cut to what is shown of a tool's answer.
+pub(crate) fn shown_answer(text: &str) -> String {
+    if text.len() <= LONGEST_ANSWER {
+        return text.to_string();
+    }
+    let mut end = LONGEST_ANSWER;
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    format!("{}\n…", &text[..end])
+}
+
+/// A use of the tool `name` with `input`, as it is shown.
+pub(crate) fn tool(id: &str, name: &str, input: &Value) -> Tool {
+    let text = |field: &str| input.get(field).and_then(Value::as_str);
+    // What it works on: the first of these that it was given.
+    let (field, summary) = [
+        "file_path",
+        "command",
+        "pattern",
+        "path",
+        "url",
+        "query",
+        "description",
+        "prompt",
+    ]
+    .into_iter()
+    .find_map(|field| Some((field, text(field)?)))
+    .unwrap_or(("", ""));
+    let is_path = matches!(field, "file_path" | "path");
+    let summary = match summary.split_once(['\r', '\n']) {
+        Some((first, _)) => format!("{first}…"),
+        None => summary.to_string(),
+    };
+    // A use is allowed by what is shown of it, so only an input whose
+    // every field is shown gets a form of its own; any other is shown
+    // whole.
+    let only = |fields: &[&str]| {
+        input
+            .as_object()
+            .is_some_and(|given| given.keys().all(|key| fields.contains(&key.as_str())))
+    };
+    let marked = |mark: char, text: &str| -> String {
+        text.lines()
+            .map(|line| format!("{mark} {line}\n"))
+            .collect()
+    };
+    let (detail, is_diff) = match name {
+        "Bash" if only(&["command", "description"]) && text("command").is_some() => {
+            (text("command").unwrap_or("").to_string(), false)
+        }
+        "Write" if only(&["file_path", "content"]) && text("content").is_some() => {
+            (text("content").unwrap_or("").to_string(), false)
+        }
+        "Edit" if only(&["file_path", "old_string", "new_string"]) => {
+            let old = marked('-', text("old_string").unwrap_or(""));
+            let new = marked('+', text("new_string").unwrap_or(""));
+            (format!("{old}{new}").trim_end().to_string(), true)
+        }
+        _ => (
+            serde_json::to_string_pretty(input).unwrap_or_default(),
+            false,
+        ),
+    };
+    Tool {
+        id: id.to_string(),
+        name: name.to_string(),
+        summary,
+        is_path,
+        detail,
+        is_diff,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn a_tool_is_shown_by_what_it_works_on() {
+        let bash = tool(
+            "1",
+            "Bash",
+            &json!({"command": "cargo test\ncargo fmt", "description": "Run the tests"}),
+        );
+        assert_eq!(bash.summary, "cargo test…");
+        assert!(!bash.is_path);
+        assert_eq!(bash.detail, "cargo test\ncargo fmt");
+        assert!(!bash.is_diff);
+
+        let edit = tool(
+            "2",
+            "Edit",
+            &json!({"file_path": "/a/b.rs", "old_string": "one\ntwo", "new_string": "three"}),
+        );
+        assert_eq!(edit.summary, "/a/b.rs");
+        assert!(edit.is_path);
+        assert_eq!(edit.detail, "- one\n- two\n+ three");
+        assert!(edit.is_diff);
+
+        let write = tool(
+            "3",
+            "Write",
+            &json!({"file_path": "x.txt", "content": "hello\n"}),
+        );
+        assert_eq!(
+            (write.summary.as_str(), write.detail.as_str()),
+            ("x.txt", "hello\n")
+        );
+    }
+
+    #[test]
+    fn a_tool_with_more_than_is_shown_is_shown_whole() {
+        // What is run in the background is something to know before
+        // allowing it.
+        let bash = tool(
+            "1",
+            "Bash",
+            &json!({"command": "rm -rf x", "run_in_background": true}),
+        );
+        assert!(bash.detail.contains("run_in_background"), "{}", bash.detail);
+        let other = tool("2", "Mystery", &json!({"depth": 3}));
+        assert_eq!(other.summary, "");
+        assert!(other.detail.contains("\"depth\": 3"));
+    }
+
+    #[test]
+    fn a_long_answer_is_cut_between_characters() {
+        assert_eq!(shown_answer("short"), "short");
+        let long = "é".repeat(LONGEST_ANSWER);
+        let shown = shown_answer(&long);
+        assert!(shown.ends_with("\n…"));
+        assert!(shown.len() <= LONGEST_ANSWER + 5);
+    }
+
+    #[test]
+    fn a_picture_is_given_as_base64() {
+        let image = Image {
+            media_type: "image/png".to_string(),
+            bytes: Arc::from(&b"\x89PNG\r\n\x1a\n\xff"[..]),
+        };
+        assert_eq!(image.base64(), "iVBORw0KGgr/");
+        assert_eq!(format!("{image:?}"), "Image(image/png, 9 bytes)");
+    }
+
+    #[test]
+    fn a_session_that_is_dropped_says_nothing_more() {
+        let inbox = Inbox {
+            events: Mutex::new(Vec::new()),
+            wake: Box::new(|| {}),
+            closed: AtomicBool::new(false),
+        };
+        inbox.push(Event::TurnEnded { failure: None });
+        inbox.closed.store(true, Ordering::SeqCst);
+        inbox.push(Event::TurnEnded { failure: None });
+        assert_eq!(locked(&inbox.events).len(), 1);
+    }
+}

@@ -115,7 +115,7 @@ pub fn a_shell() {
     // Not the shell of whoever runs this, with whatever it is set up to do.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
 
-    // Terminal → New Terminal.
+    // New Terminal (the panel's + button and its key).
     ui.action(NewTerminal);
     assert_eq!(ui.terminals(|terminals, _, _| terminals.count()), 1);
     ui.type_text("echo in_$(basename \"$PWD\")_$((6*7))");

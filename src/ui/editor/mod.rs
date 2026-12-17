@@ -51,6 +51,7 @@ use self::changes::Changes;
 use self::diff_view::DiffView;
 pub use self::diff_view::{DIFF_HEADER_HEIGHT, DIFF_OPEN_RIGHT, DIFF_OPEN_WIDTH, DiffSource};
 use self::panes::PaneResize;
+pub(crate) use self::saving::writes_settled;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
 use self::{
     display::{
@@ -269,6 +270,10 @@ pub struct Editor {
     diffs_wanted: Vec<FileId>,
     /// Git is being asked right now. One question at a time.
     asking_git: bool,
+    /// Files and folders that something other than the editor is about to
+    /// write or move (a discard, a rename): no write of a file under them
+    /// starts until they are let go (`release_writes`). One entry per hold.
+    held: Vec<PathBuf>,
 }
 
 /// The tab being shown in the pane at `pane`, and the file it shows. Takes
@@ -315,6 +320,7 @@ impl Editor {
             resizing: None,
             bases_wanted: Vec::new(),
             diffs_wanted: Vec::new(),
+            held: Vec::new(),
             asking_git: false,
         };
         let pane = editor.new_pane(cx);

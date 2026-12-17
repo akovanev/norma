@@ -16,7 +16,7 @@ use gpui::{
 
 use super::{
     alert,
-    editor::DiffSource,
+    editor::{DiffSource, writes_settled},
     layout::{ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT},
     sidebar::Sidebar,
     theme::theme,
@@ -647,12 +647,18 @@ impl Sidebar {
             .filter(|(_, change)| *change == Change::Untracked)
             .map(|(path, _)| path)
             .collect();
-        // Before git writes the files: nothing typed is to be saved over
-        // what it puts there.
+        // Before git writes the files: no write of the editor's is to land
+        // on what it puts there, neither one that starts now nor one that
+        // is going on.
         self.editor
-            .update(cx, |editor, cx| editor.drop_changes(&restored, cx));
+            .update(cx, |editor, _| editor.hold_writes(&restored));
+        let editor = self.editor.clone();
         let trash = self.trash;
         cx.spawn_in(window, async move |this, cx| {
+            writes_settled(&editor, &restored, cx).await;
+            // Nothing typed is to be saved over what git puts there.
+            editor.update(cx, |editor, cx| editor.drop_changes(&restored, cx));
+            let held = restored.clone();
             let (result, restored, trashed) = cx
                 .background_spawn(async move {
                     let mut result = git::discard(&root, &restored);
@@ -674,8 +680,10 @@ impl Sidebar {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.editor
-                    .update(cx, |editor, cx| editor.read_again(&restored, cx));
+                this.editor.update(cx, |editor, cx| {
+                    editor.read_again(&restored, cx);
+                    editor.release_writes(&held, window, cx);
+                });
                 for path in &trashed {
                     this.deleted(path, cx);
                 }

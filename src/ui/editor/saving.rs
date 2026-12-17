@@ -5,9 +5,13 @@
 //! something else has changed on disk meanwhile: that is never replaced
 //! without asking.
 
-use std::{io, path::PathBuf, time::Duration};
+use std::{
+    io,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
-use gpui::{AppContext, Context, PromptLevel, Window};
+use gpui::{AppContext, AsyncWindowContext, Context, Entity, PromptLevel, Window};
 
 use super::{Editor, FileId, PaneId};
 use crate::{
@@ -53,6 +57,20 @@ pub(super) struct Write {
     /// Replace the file even if something else has changed it.
     overwrite: bool,
     why: Why,
+}
+
+/// Waits until no file under `paths` is being written by `editor`. Hold
+/// them first ([`Editor::hold_writes`]), or another write may start.
+pub(crate) async fn writes_settled(
+    editor: &Entity<Editor>,
+    paths: &[PathBuf],
+    cx: &mut AsyncWindowContext,
+) {
+    while editor.read_with(cx, |editor, _| editor.writing_under(paths)) {
+        cx.background_executor()
+            .timer(Duration::from_millis(10))
+            .await;
+    }
 }
 
 impl Editor {
@@ -136,14 +154,17 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let held = self
+            .file_by_id(id)
+            .is_some_and(|file| self.is_held(&file.path));
         let Some(file) = self.file_by_id_mut(id) else {
             return;
         };
-        if file.writing {
+        if file.writing || held {
             // One at a time: two writes of a file could finish in the wrong
             // order and leave the older text on disk. This one starts when
-            // the other is done, unless something the user asked for is
-            // waiting already.
+            // the other is done, or the file is let go, unless something
+            // the user asked for is waiting already.
             if write.why != Why::Auto || file.next_write.is_none() {
                 file.next_write = Some(write);
             }
@@ -241,6 +262,63 @@ impl Editor {
         }
     }
 
+    // ---- Holding writes back ----
+
+    /// Whether the file at `path` is under something that is held.
+    fn is_held(&self, path: &Path) -> bool {
+        self.held.iter().any(|held| path.starts_with(held))
+    }
+
+    /// Starts no write of a file under `paths` until they are let go with
+    /// [`Editor::release_writes`]: something else is about to write or
+    /// move them. A write already going on goes on; wait for it with
+    /// [`Editor::writing_under`] before touching the files.
+    pub fn hold_writes(&mut self, paths: &[PathBuf]) {
+        self.held.extend_from_slice(paths);
+    }
+
+    /// Whether a file under `paths` is being written right now.
+    pub fn writing_under(&self, paths: &[PathBuf]) -> bool {
+        self.files
+            .iter()
+            .any(|file| file.writing && paths.iter().any(|path| file.path.starts_with(path)))
+    }
+
+    /// Lets go of what [`Editor::hold_writes`] held, and starts the writes
+    /// that waited for it.
+    pub fn release_writes(
+        &mut self,
+        paths: &[PathBuf],
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        for path in paths {
+            if let Some(index) = self.held.iter().position(|held| held == path) {
+                self.held.remove(index);
+            }
+        }
+        let waiting: Vec<FileId> = self
+            .files
+            .iter()
+            .filter(|file| file.next_write.is_some() && !file.writing && !self.is_held(&file.path))
+            .map(|file| file.id)
+            .collect();
+        for id in waiting {
+            let Some(write) = self
+                .file_by_id_mut(id)
+                .and_then(|file| file.next_write.take())
+            else {
+                continue;
+            };
+            if write.why == Why::Auto {
+                self.auto_save(id, window, cx);
+            } else {
+                self.start_write(id, write, window, cx);
+            }
+        }
+    }
+
+    // ---- Taking changes back ----
     // ---- Taking changes back ----
 
     /// Gives up what is not saved in the open files at `paths`, which are

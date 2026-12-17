@@ -66,14 +66,87 @@ pub fn rename(path: &Path, name: &str) -> io::Result<PathBuf> {
         .file_name()
         .is_some_and(|old| old.to_string_lossy().to_lowercase() == name.to_lowercase())
         && same_item(path, &target);
-    if target.symlink_metadata().is_ok() && !only_case_changes {
-        return Err(io::Error::new(
+    let exists = || {
+        io::Error::new(
             io::ErrorKind::AlreadyExists,
             format!("“{name}” already exists"),
-        ));
+        )
+    };
+    if only_case_changes {
+        fs::rename(path, &target)?;
+        return Ok(target);
     }
-    fs::rename(path, &target)?;
-    Ok(target)
+    if target.symlink_metadata().is_ok() {
+        return Err(exists());
+    }
+    // Something may take the name between that look and the move; the
+    // system is asked to refuse then, where it can be.
+    match rename_without_replacing(path, &target) {
+        Ok(()) => Ok(target),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(exists()),
+        Err(error) => Err(error),
+    }
+}
+
+/// Moves `from` to `to`, failing with `AlreadyExists` if something is at
+/// `to`. Where the system or the file system can't promise that, `to` was
+/// looked at just before and the move is a plain one.
+fn rename_without_replacing(from: &Path, to: &Path) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    {
+        use std::{ffi::CString, os::unix::ffi::OsStrExt};
+        let c = |path: &Path| CString::new(path.as_os_str().as_bytes()).map_err(io::Error::other);
+        let (from_c, to_c) = (c(from)?, c(to)?);
+        // SAFETY: both are NUL-terminated paths that outlive the call.
+        #[cfg(target_os = "macos")]
+        let done = unsafe { libc::renamex_np(from_c.as_ptr(), to_c.as_ptr(), libc::RENAME_EXCL) };
+        // SAFETY: as above; AT_FDCWD makes the paths relative to nothing
+        // but the current folder, and they are absolute.
+        #[cfg(target_os = "linux")]
+        let done = unsafe {
+            libc::renameat2(
+                libc::AT_FDCWD,
+                from_c.as_ptr(),
+                libc::AT_FDCWD,
+                to_c.as_ptr(),
+                libc::RENAME_NOREPLACE,
+            )
+        };
+        if done == 0 {
+            return Ok(());
+        }
+        let error = io::Error::last_os_error();
+        // A file system that does not know the request (some network ones).
+        let unsupported = matches!(
+            error.raw_os_error(),
+            Some(libc::ENOTSUP | libc::EINVAL | libc::ENOSYS)
+        );
+        if !unsupported {
+            return Err(error);
+        }
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        use windows_sys::Win32::Storage::FileSystem::MoveFileExW;
+        let wide = |path: &Path| {
+            let mut wide: Vec<u16> = path.as_os_str().encode_wide().collect();
+            wide.push(0);
+            wide
+        };
+        let (from_w, to_w) = (wide(from), wide(to));
+        // Without MOVEFILE_REPLACE_EXISTING, which `fs::rename` passes, it
+        // fails if something is there.
+        // SAFETY: both are NUL-terminated wide paths that outlive the call.
+        let done = unsafe { MoveFileExW(from_w.as_ptr(), to_w.as_ptr(), 0) };
+        return if done != 0 {
+            Ok(())
+        } else {
+            Err(io::Error::last_os_error())
+        };
+    }
+    #[allow(unreachable_code)]
+    fs::rename(from, to)
 }
 
 /// What a file looked like on disk at some moment, to tell later whether
@@ -82,14 +155,29 @@ pub fn rename(path: &Path, name: &str) -> io::Result<PathBuf> {
 pub struct Stamp {
     len: u64,
     modified: Option<SystemTime>,
+    /// Which file it is (device and inode), where the system says. Some
+    /// file systems keep times only to the second or two, and a program
+    /// that saves by putting a new file in place makes another file of the
+    /// same size within that time; this tells them apart.
+    identity: Option<(u64, u64)>,
 }
 
 /// The current [`Stamp`] of the file at `path`.
 pub fn stamp(path: &Path) -> io::Result<Stamp> {
     let metadata = fs::metadata(path)?;
+    #[cfg(unix)]
+    let identity = {
+        use std::os::unix::fs::MetadataExt;
+        Some((metadata.dev(), metadata.ino()))
+    };
+    // The file index of Windows is not offered by the standard library
+    // yet.
+    #[cfg(not(unix))]
+    let identity = None;
     Ok(Stamp {
         len: metadata.len(),
         modified: metadata.modified().ok(),
+        identity,
     })
 }
 
@@ -145,7 +233,7 @@ pub fn write_file(path: &Path, contents: &[u8]) -> io::Result<Stamp> {
         // A folder that can't take a new file may still hold a file that
         // can be written; then it is written in place.
         if error.kind() == io::ErrorKind::PermissionDenied && existing.is_some() {
-            fs::write(&target, contents)?;
+            write_in_place(&target, contents)?;
         } else {
             return Err(error);
         }
@@ -153,11 +241,33 @@ pub fn write_file(path: &Path, contents: &[u8]) -> io::Result<Stamp> {
     stamp(&target)
 }
 
+/// Writes `contents` into the file at `path` itself, for when no file can
+/// be put in its place. Not emptied first: if writing fails part-way (a
+/// full disk), what it held before is written back. A crash part-way
+/// still leaves it damaged, which is why this is the last resort.
+fn write_in_place(path: &Path, contents: &[u8]) -> io::Result<()> {
+    let before = fs::read(path)?;
+    let write = |bytes: &[u8]| -> io::Result<()> {
+        let mut file = OpenOptions::new().write(true).open(path)?;
+        file.write_all(bytes)?;
+        file.set_len(bytes.len() as u64)?;
+        file.sync_all()
+    };
+    write(contents).inspect_err(|_| {
+        write(&before).ok();
+    })
+}
+
 /// Like [`write_file`], but only if the file is still as `known` says it
 /// was: what was last read from it or written to it. Gives `None`, and
 /// writes nothing, if something else has changed, removed or created it
 /// since. For saving that nobody asked for, which must not replace another
 /// program's work.
+///
+/// What is compared is the size, the time and which file it is, not what
+/// is in it: a program that writes into the same file, the same number of
+/// bytes, within the time a file system keeps (a second or two on some)
+/// goes unnoticed. So does one that writes between the look and the write.
 pub fn write_file_if_unchanged(
     path: &Path,
     contents: &[u8],
@@ -322,6 +432,53 @@ mod tests {
         assert_eq!(kept, "changed by another program");
         assert_eq!(removed, None);
         assert!(!brought_back);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_in_a_folder_that_takes_no_new_files_is_written_in_place() {
+        use std::os::unix::fs::PermissionsExt;
+        let dir = temp_dir("write-in-place");
+        let file = dir.join("a.txt");
+        fs::write(&file, "a longer text than what replaces it").unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o555)).unwrap();
+        let written = write_file(&file, b"shorter");
+        let leftovers = fs::read_dir(&dir).unwrap().count();
+        let kept = fs::read_to_string(&file).unwrap();
+        fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        written.unwrap();
+        assert_eq!(kept, "shorter");
+        assert_eq!(leftovers, 1);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_file_put_in_place_with_the_same_size_and_time_is_noticed() {
+        let dir = temp_dir("write-if-replaced");
+        let file = dir.join("a.txt");
+        fs::write(&file, "as it was read").unwrap();
+        let read = stamp(&file).unwrap();
+        let time = fs::metadata(&file).unwrap().modified().unwrap();
+
+        // Another program saves the way editors do: a new file, of the
+        // same size, put in place within the same tick of the clock.
+        let other = dir.join("a.txt.tmp");
+        fs::write(&other, "as it was REAd").unwrap();
+        fs::File::options()
+            .write(true)
+            .open(&other)
+            .unwrap()
+            .set_modified(time)
+            .unwrap();
+        fs::rename(&other, &file).unwrap();
+        let written = write_file_if_unchanged(&file, b"mine", Some(read)).unwrap();
+        let kept = fs::read_to_string(&file).unwrap();
+        fs::remove_dir_all(&dir).unwrap();
+
+        assert_eq!(written, None);
+        assert_eq!(kept, "as it was REAd");
     }
 
     #[test]

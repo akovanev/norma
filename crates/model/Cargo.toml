@@ -15,6 +15,11 @@ trash = "5.4.2"
 # on macOS and Windows. Without `serde`, which only its config files need.
 alacritty_terminal = { version = "0.26", default-features = false }
 
-# To hang up on a shell and everything it started.
+# To hang up on a shell and everything it started, and to rename
+# without replacing what is there.
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+
+# To rename without replacing what is there.
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }

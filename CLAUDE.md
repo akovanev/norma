@@ -136,7 +136,12 @@ both (`default-members`).
   (`saving.rs`). Auto-save never replaces a file that something else changed
   or removed on disk since it was read: it stays unsaved, marked `!`, until
   the user chooses Save → Overwrite. Only one background write per file
-  runs at a time, and Cmd+Q and the close button wait for it.
+  runs at a time, and Cmd+Q and the close button wait for it. Anything
+  else that writes or moves an open file (discard, rename) first holds its
+  writes (`Editor::hold_writes`), waits for the one going on
+  (`writes_settled`), and lets them go after (`release_writes`). "Changed
+  on disk" is told by size, time and which file it is (`file_ops::Stamp`),
+  not by what is in it.
 - **Open files are identified by `FileId`, not by tab position or path.**
   Tabs shift when one is closed and paths change on rename, while reads,
   writes and auto-save timers finish later.

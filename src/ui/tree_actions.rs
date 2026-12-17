@@ -14,6 +14,7 @@ use gpui::{
 
 use super::{
     alert,
+    editor::writes_settled,
     git_view::GitTarget,
     sidebar::{Sidebar, SidebarEvent},
     theme::theme,
@@ -373,8 +374,18 @@ impl Sidebar {
         let purpose = input.purpose.clone();
         let dir = input.dir.clone();
         let root = input.root;
+        // A file being renamed is not written meanwhile: a write would go
+        // to the old name. One going on is waited for.
+        let held: Vec<PathBuf> = match &purpose {
+            NameFor::Rename(path) => vec![path.clone()],
+            _ => Vec::new(),
+        };
+        self.editor
+            .update(cx, |editor, _| editor.hold_writes(&held));
+        let editor = self.editor.clone();
 
         cx.spawn_in(window, async move |this, cx| {
+            writes_settled(&editor, &held, cx).await;
             let result = cx
                 .background_spawn({
                     let (purpose, dir, name) = (purpose.clone(), dir.clone(), name.clone());
@@ -387,14 +398,20 @@ impl Sidebar {
                     }
                 })
                 .await;
-            this.update(cx, |this, cx| match result {
-                Ok(path) => this.named(purpose, root, &dir, path, cx),
-                Err(error) => {
-                    if let Some(input) = &mut this.name_input {
-                        input.error = Some(explain_error(&error, &name));
-                        cx.notify();
+            this.update_in(cx, |this, window, cx| {
+                match result {
+                    Ok(path) => this.named(purpose, root, &dir, path, cx),
+                    Err(error) => {
+                        if let Some(input) = &mut this.name_input {
+                            input.error = Some(explain_error(&error, &name));
+                            cx.notify();
+                        }
                     }
                 }
+                // The files have their new names now: what waited is
+                // written there.
+                this.editor
+                    .update(cx, |editor, cx| editor.release_writes(&held, window, cx));
             })
             .ok();
         })

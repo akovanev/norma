@@ -413,9 +413,12 @@ pub fn discard(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
 }
 
 /// Commits what is staged in the work tree at `root`, with `message`. With
-/// `all`, every change is staged first, new files included. Blocking.
+/// `all`, every change is staged first, new files included, but only if
+/// nothing is staged now: what the caller knew of the index may be out of
+/// date, and something staged meanwhile means that only it is to go in.
+/// Blocking.
 pub fn commit(root: &Path, message: &str, all: bool) -> io::Result<()> {
-    if all {
+    if all && !has_staged(root)? {
         done(git(root).args(["add", "--all"]))?;
     }
     done(git(root).args(["commit", "--quiet", "--message", message]))
@@ -626,6 +629,19 @@ fn done(command: &mut Command) -> io::Result<()> {
         Ok(())
     } else {
         Err(failure(&output))
+    }
+}
+
+/// Whether anything is staged in the work tree at `root`. Before the first
+/// commit, against nothing.
+fn has_staged(root: &Path) -> io::Result<bool> {
+    let output = run(git(root).args(["diff", "--cached", "--quiet", "--no-ext-diff"]))?
+        .ok_or_else(no_git)?;
+    // 1 says that something differs; anything else is a failure.
+    match output.status.code() {
+        Some(0) => Ok(false),
+        Some(1) => Ok(true),
+        _ => Err(failure(&output)),
     }
 }
 
@@ -1961,8 +1977,16 @@ mod tests {
         ];
         assert_eq!(listed(&status(&dir).unwrap().unwrap(), &dir), expected);
 
-        commit(&dir, "the rest", true).unwrap();
+        // Staged since the caller last looked: only that goes in, even
+        // when asked for everything.
+        stage(&dir, &[dir.join("b.txt")]).unwrap();
+        commit(&dir, "only b", true).unwrap();
         assert_eq!(messages(&dir, "HEAD").len(), 3);
+        let expected = [("new.txt", None, Some(Untracked))];
+        assert_eq!(listed(&status(&dir).unwrap().unwrap(), &dir), expected);
+
+        commit(&dir, "the rest", true).unwrap();
+        assert_eq!(messages(&dir, "HEAD").len(), 4);
         assert!(status(&dir).unwrap().unwrap().entries.is_empty());
         // A message is needed.
         write(&dir.join("a.txt"), "three\n");

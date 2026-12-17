@@ -13,6 +13,7 @@
 
 use std::{
     collections::HashSet,
+    ffi::OsString,
     fs, io,
     path::{Path, PathBuf},
     sync::Arc,
@@ -26,7 +27,11 @@ const HIDDEN: &[&str] = &[".git", ".DS_Store", "Thumbs.db"];
 /// One entry of a directory, as returned by [`read_dir`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DirEntry {
+    /// The name as it is shown. A name that is not valid UTF-8 has "�"
+    /// for what is not.
     pub name: Arc<str>,
+    /// The name as it is on disk, which paths are made of.
+    pub file_name: OsString,
     pub is_dir: bool,
 }
 
@@ -37,7 +42,8 @@ pub fn read_dir(path: &Path) -> io::Result<Vec<DirEntry>> {
     for entry in fs::read_dir(path)? {
         // An entry that vanished mid-listing is not worth failing the folder.
         let Ok(entry) = entry else { continue };
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let file_name = entry.file_name();
+        let name = file_name.to_string_lossy().into_owned();
         if HIDDEN.contains(&name.as_str()) {
             continue;
         }
@@ -51,6 +57,7 @@ pub fn read_dir(path: &Path) -> io::Result<Vec<DirEntry>> {
         };
         entries.push(DirEntry {
             name: name.into(),
+            file_name,
             is_dir,
         });
     }
@@ -327,7 +334,7 @@ impl FileTree {
         let children: Vec<Row> = entries
             .into_iter()
             .map(|entry| {
-                let path = dir.join(&*entry.name);
+                let path = dir.join(&entry.file_name);
                 let expanded = entry.is_dir && self.expanded.contains(&(*root, path.clone()));
                 if expanded {
                     to_read.push(ToRead {
@@ -369,6 +376,7 @@ mod tests {
     fn dir(name: &str) -> DirEntry {
         DirEntry {
             name: name.into(),
+            file_name: name.into(),
             is_dir: true,
         }
     }
@@ -376,8 +384,29 @@ mod tests {
     fn file(name: &str) -> DirEntry {
         DirEntry {
             name: name.into(),
+            file_name: name.into(),
             is_dir: false,
         }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_name_that_is_not_utf8_leads_to_its_own_file() {
+        use std::os::unix::ffi::OsStrExt;
+        // "café" in Latin-1, as some file systems may hold it.
+        let on_disk = std::ffi::OsStr::from_bytes(b"caf\xe9.txt");
+        let entry = DirEntry {
+            name: on_disk.to_string_lossy().into(),
+            file_name: on_disk.into(),
+            is_dir: false,
+        };
+        let mut tree = FileTree::new();
+        let read = tree.add_root(PathBuf::from("/root")).unwrap();
+        tree.set_children(&read, Ok(vec![entry]));
+        let row = &tree.rows()[1];
+
+        assert_eq!(&*row.name, "caf\u{FFFD}.txt");
+        assert_eq!(row.path, Path::new("/root").join(on_disk));
     }
 
     /// Renders the tree as indented names, with `/` after folders.

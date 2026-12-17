@@ -223,6 +223,25 @@ pub fn saving() {
         "héllo wörld\r\nnewer\r\nsecond ✓ line\r\n"
     );
     assert!(!ui.is_dirty(&unicode));
+
+    // While something else is about to write or move a file (a discard, a
+    // rename), saving it waits until that is done, and then goes ahead.
+    let held = vec![root.clone()];
+    ui.editor(|editor, _, _| editor.hold_writes(&held));
+    ui.type_text("!");
+    ui.key(shortcut('s'));
+    assert!(ui.is_dirty(&unicode));
+    assert_eq!(
+        fs::read_to_string(&unicode).unwrap(),
+        "héllo wörld\r\nnewer\r\nsecond ✓ line\r\n"
+    );
+    assert!(!ui.editor(|editor, _, _| editor.writing_under(&held)));
+    ui.editor(|editor, window, cx| editor.release_writes(&held, window, cx));
+    ui.wait_until("the held save to be written", |ui| !ui.is_dirty(&unicode));
+    assert_eq!(
+        fs::read_to_string(&unicode).unwrap(),
+        "héllo wörld\r\nnewer!\r\nsecond ✓ line\r\n"
+    );
 }
 
 pub fn unsaved_changes() {

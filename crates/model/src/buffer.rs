@@ -807,13 +807,13 @@ impl Buffer {
 
 /// Words are runs of letters, digits and underscores; punctuation is apart.
 #[derive(PartialEq, Eq, Clone, Copy)]
-enum CharKind {
+pub(crate) enum CharKind {
     Word,
     Space,
     Other,
 }
 
-fn char_kind(character: char) -> CharKind {
+pub(crate) fn char_kind(character: char) -> CharKind {
     if character.is_alphanumeric() || character == '_' {
         CharKind::Word
     } else if character.is_whitespace() {

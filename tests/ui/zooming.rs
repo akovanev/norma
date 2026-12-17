@@ -3,6 +3,7 @@
 //! previews and the assistant's conversation zoomed with it; and the
 //! assistant shown as the app starts.
 
+use crate::harness::EDITOR_RIGHT;
 use std::fs;
 
 use gpui::{Modifiers, ScrollDelta, point, px};
@@ -17,7 +18,7 @@ use orion::{
     },
 };
 
-use crate::harness::{Ui, layout_sidebar_width, line_y};
+use crate::harness::{EDITOR_LEFT, Ui, line_y};
 
 /// The keys that zoom, where the main modifier is.
 fn keys(key: &str) -> &'static str {
@@ -117,7 +118,7 @@ pub fn zooming() {
     assert_eq!(zoom(&mut ui), 200);
     ui.cx.advance_clock(ZOOM_NOTE_TIME * 2);
     // Two digits of 16 in the gutter, and its padding.
-    let text_left = layout_sidebar_width() + 2. * 16. + 28.;
+    let text_left = EDITOR_LEFT + 2. * 16. + 28.;
     ui.click(text_left + 16. * 4. + 1., 28. + 30. + 40. * 3. + 20.);
     assert_eq!(ui.caret(), (3, 4));
     ui.screenshot("200");
@@ -125,7 +126,7 @@ pub fn zooming() {
     // Clicking the percentage in the corner sets the zoom back, and does
     // not move the caret.
     ui.click(
-        900. - ZOOM_LABEL_MARGIN - 12.,
+        EDITOR_RIGHT - ZOOM_LABEL_MARGIN - 12.,
         560. - ZOOM_LABEL_MARGIN - 8.,
     );
     assert_eq!(zoom(&mut ui), 100);
@@ -137,10 +138,10 @@ pub fn zooming() {
 
     // Cmd/Ctrl and the wheel zoom instead of scrolling, and the line at
     // the top stays there.
-    ui.scroll(600., 300., 0., -200.);
+    ui.scroll(340., 300., 0., -200.);
     assert_eq!(ui.editor(|editor, _, _| editor.scrolled()).0, 200.);
     let wheel =
-        |ui: &mut Ui, delta: ScrollDelta| ui.scroll_with(600., 300., delta, main_modifier());
+        |ui: &mut Ui, delta: ScrollDelta| ui.scroll_with(340., 300., delta, main_modifier());
     let pixels = |y: f32| ScrollDelta::Pixels(point(px(0.), px(y)));
     wheel(&mut ui, pixels(40.));
     assert_eq!(zoom(&mut ui), 110);
@@ -159,11 +160,11 @@ pub fn zooming() {
     wheel(&mut ui, ScrollDelta::Lines(point(0., -3.)));
     assert_eq!(zoom(&mut ui), 100);
     // Without the modifier the wheel scrolls as ever.
-    ui.scroll(600., 300., 0., -40.);
+    ui.scroll(340., 300., 0., -40.);
     assert_eq!(zoom(&mut ui), 100);
     assert_eq!(ui.editor(|editor, _, _| editor.scrolled()).0, 240.);
     // Sideways the same characters stay at the edge.
-    ui.scroll(600., 300., -32., 0.);
+    ui.scroll(340., 300., -32., 0.);
     ui.action(ZoomIn);
     ui.action(ZoomIn);
     assert_eq!(zoom(&mut ui), 120);
@@ -263,22 +264,22 @@ pub fn previews() {
     ui.screenshot("150");
     // The diagram, further down, is drawn larger too, no wider than the
     // pane; at 300% from the same pixels.
-    ui.scroll(900. - 120., 300., 0., -300.);
+    ui.scroll(EDITOR_RIGHT - 120., 300., 0., -300.);
     ui.screenshot("150-diagram");
     for _ in 0..15 {
         ui.action(ZoomIn);
     }
     assert_eq!(zoom(&mut ui), 300);
-    ui.scroll(900. - 120., 300., 0., 5000.);
+    ui.scroll(EDITOR_RIGHT - 120., 300., 0., 5000.);
     for _ in 0..60 {
         let diagram = ui.editor(|editor, _, _| editor.preview_item_bounds(4));
         if diagram.is_some_and(|bounds| f32::from(bounds.top()) < 200.) {
             break;
         }
-        ui.scroll(900. - 120., 300., 0., -100.);
+        ui.scroll(EDITOR_RIGHT - 120., 300., 0., -100.);
     }
     ui.screenshot("300-diagram");
-    ui.scroll(900. - 120., 300., 0., 5000.);
+    ui.scroll(EDITOR_RIGHT - 120., 300., 0., 5000.);
     ui.action(ResetZoom);
     ui.draw();
     assert_eq!(preview_item(&mut ui, 0).1, heading);
@@ -286,7 +287,7 @@ pub fn previews() {
 
     // Cmd/Ctrl and the wheel over the preview zoom it and do not scroll
     // it; without the modifier the wheel scrolls.
-    let over = (900. - 120., 300.);
+    let over = (EDITOR_RIGHT - 120., 300.);
     ui.scroll_with(
         over.0,
         over.1,
@@ -337,7 +338,7 @@ pub fn previews() {
     assert_eq!(zoom(&mut ui), 100);
     // Nothing reached the file.
     assert!(!ui.is_dirty(&root.join("README.md")));
-    ui.click(layout_sidebar_width() + 60., line_y(0));
+    ui.click(EDITOR_LEFT + 60., line_y(0));
     assert_eq!(ui.active_pane(), 0);
     assert_eq!(ui.lines(), lines);
 }
@@ -389,7 +390,7 @@ pub fn assistant() {
     let selected = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.selected_said());
     let lines = ui.lines();
     // The start of the conversation in view.
-    ui.scroll(900. - 200., 200., 0., 5000.);
+    ui.scroll(440. - 200., 200., 0., 5000.);
     let (_, _, first) = part(&mut ui, 0);
     let (_, _, second) = part(&mut ui, 1);
     ui.screenshot("100");
@@ -401,7 +402,7 @@ pub fn assistant() {
     }
     assert_eq!(zoom(&mut ui), 150);
     ui.cx.advance_clock(ZOOM_NOTE_TIME * 2);
-    ui.scroll(900. - 200., 200., 0., 5000.);
+    ui.scroll(440. - 200., 200., 0., 5000.);
     let (left, top, zoomed_first) = part(&mut ui, 0);
     let (_, _, zoomed_second) = part(&mut ui, 1);
     assert!(about(zoomed_first, first, 1.5), "{first} → {zoomed_first}");
@@ -414,7 +415,7 @@ pub fn assistant() {
     // A drag along the first answer, where it is drawn now, still selects
     // all of it, and that is what is copied.
     let line = top + 1.5 * (12. + 9.);
-    ui.drag((left + 1.5 * 8., line), (900. - 4., line));
+    ui.drag((left + 1.5 * 8., line), (440. - 8., line));
     assert_eq!(selected(&mut ui), "Saved by itself, a second after.");
     assert_eq!(
         ui.copy().as_deref(),
@@ -425,7 +426,7 @@ pub fn assistant() {
     ui.action(ResetZoom);
 
     // Cmd/Ctrl and the wheel over the conversation zoom.
-    let over = (900. - 200., 150.);
+    let over = (440. - 200., 150.);
     ui.scroll_with(
         over.0,
         over.1,
@@ -525,7 +526,7 @@ pub fn assistant() {
         [("r1".to_string(), true)]
     );
     // The tabs and their buttons are not zoomed: + is where it was.
-    ui.click(900. - 8. - 11., 28. + 15.);
+    ui.click(440. - 8. - 11., 28. + 15.);
     assert_eq!(ui.assistant(|assistant, _, _| assistant.count()), 2);
     ui.assistant(|assistant, window, cx| assistant.show(0, window, cx));
     ui.action(ResetZoom);
@@ -549,10 +550,10 @@ pub fn assistant() {
     ui.action(ResetZoom);
 
     // Scrolled to the middle, what is at the top stays there as it grows.
-    ui.scroll(900. - 200., 200., 0., 5000.);
+    ui.scroll(440. - 200., 200., 0., 5000.);
     let (_, list_top, _) = part(&mut ui, 0);
     let list_top = list_top + 1.;
-    ui.scroll(900. - 200., 200., 0., -500.);
+    ui.scroll(440. - 200., 200., 0., -500.);
     let at_top = |ui: &mut Ui| {
         let parts: Vec<_> = (0..parts)
             .map(|index| {
@@ -601,9 +602,9 @@ pub fn assistant_at_start() {
     ui.click_row("README.md");
     assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
     ui.screenshot("a-file");
-    // Its button, beside the panel, hides it.
+    // Its button, at the end of the row of tabs, hides it.
     ui.click(
-        layout::row_button_x(900. - 440., layout::RowButton::Assistant),
+        layout::row_button_x(EDITOR_RIGHT, layout::RowButton::Assistant),
         28. + 15.,
     );
     assert!(!ui.assistant(|assistant, _, _| assistant.is_open()));

@@ -39,9 +39,9 @@ pub fn scrolling() {
     ui.click_row("notes.txt");
     assert!(ui.file().unwrap().starts_with("notes.txt: note 1 lorem"));
     ui.screenshot("long-file");
-    ui.scroll(600., 300., 0., -2000.);
+    ui.scroll(340., 300., 0., -2000.);
     ui.screenshot("scrolled-down");
-    ui.scroll(600., 300., -300., 0.);
+    ui.scroll(340., 300., -300., 0.);
     ui.screenshot("scrolled-sideways");
 
     // Another file starts at the top left; coming back to this one finds it
@@ -52,6 +52,6 @@ pub fn scrolling() {
 
     // The sideways scroll reaches the end of the widest line.
     ui.click_row("tabs.go");
-    ui.scroll(600., 300., -5000., 0.);
+    ui.scroll(340., 300., -5000., 0.);
     ui.screenshot("tabbed-file-scrolled-right");
 }

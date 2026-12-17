@@ -1,6 +1,8 @@
 //! Several files open at once, each in a tab, and changes saved by
 //! themselves.
 
+use crate::harness::EDITOR_RIGHT;
+use crate::harness::{EDITOR_LEFT, WINDOW_WIDTH};
 use std::fs;
 
 use orion::ui::{
@@ -96,9 +98,12 @@ pub fn opening_and_closing() {
     assert_eq!(ui.tabs()[..2], ["README.md", "file0.txt"]);
     assert_eq!(shown(&mut ui).as_deref(), Some("file39.txt"));
     let (left, right, _) = ui.tab(40);
-    assert!(left >= 260. && right <= 900., "{left} to {right}");
+    assert!(
+        left >= EDITOR_LEFT && right <= EDITOR_RIGHT,
+        "{left} to {right}"
+    );
     // Scrolled out of view, a tab can be scrolled back to and clicked.
-    ui.scroll(600., 28. + 15., 5000., 0.);
+    ui.scroll(340., 28. + 15., 5000., 0.);
     ui.click_tab(0);
     assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
     ui.screenshot("many");
@@ -316,8 +321,8 @@ pub fn following_and_dragging() {
     let (x, y) = ui.tab_grip(1);
     ui.mouse_down(x, y, false);
     ui.mouse_move(x + 20., y);
-    ui.mouse_move(880., y);
-    ui.mouse_up(880., y);
+    ui.mouse_move(EDITOR_RIGHT - 20., y);
+    ui.mouse_up(EDITOR_RIGHT - 20., y);
     assert_eq!(
         ui.tabs(),
         ["notes.txt", "deep.rs", "README.md", "tabs.go", "guide.md"]
@@ -380,16 +385,17 @@ pub fn the_menu_of_a_tab() {
     ui.screenshot("row");
 
     // The last pane's row ends with the split button, a line, then the
-    // sidebar's, the terminal's and the assistant's.
+    // assistant's, the terminal's and the sidebar's.
     let y = 28. + 15.;
-    ui.click(row_button_x(900., RowButton::Split), y);
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Split), y);
     assert_eq!(ui.panes().len(), 3);
     ui.key(shortcut('w'));
     assert_eq!(ui.panes().len(), 2);
     let sidebar = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.sidebar_is_open());
-    ui.click(row_button_x(900., RowButton::Sidebar), y);
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sidebar), y);
     assert!(!sidebar(&mut ui));
-    ui.click(row_button_x(900., RowButton::Sidebar), y);
+    // The row ends at the window's edge while the sidebar is hidden.
+    ui.click(row_button_x(WINDOW_WIDTH, RowButton::Sidebar), y);
     assert!(sidebar(&mut ui));
 
     // Changes in notes.txt that are not saved yet.
@@ -406,7 +412,7 @@ pub fn the_menu_of_a_tab() {
     ui.right_click(at.0, at.1);
     assert!(menu_open(&mut ui));
     ui.screenshot("menu");
-    ui.click(700., 400.);
+    ui.click(EDITOR_RIGHT - 200., 400.);
     assert!(!menu_open(&mut ui));
     // Not also a click in the text of the second pane.
     assert_eq!(ui.active_pane(), 0);

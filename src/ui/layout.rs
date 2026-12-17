@@ -9,9 +9,9 @@ pub const SIDEBAR_SWITCH_HEIGHT: f32 = 30.;
 pub(crate) const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
 /// The buttons at the right end of the row above the tree (New File, New
 /// Folder): how wide and tall each is, and how far the last one is from
-/// the sidebar's right edge, the line along it included.
+/// the sidebar's right edge.
 pub(crate) const TREE_BUTTON_SIZE: f32 = 22.;
-pub(crate) const TREE_BUTTONS_RIGHT: f32 = 9.;
+pub(crate) const TREE_BUTTONS_RIGHT: f32 = 8.;
 /// What is always left for the text, however wide the sidebar and however
 /// tall the panel under the text are dragged.
 pub(crate) const EDITOR_MIN_WIDTH: f32 = 200.;
@@ -23,9 +23,9 @@ pub const PANEL_HEIGHT: f32 = 220.;
 pub(crate) const PANEL_MIN_HEIGHT: f32 = 80.;
 /// The row at the top of the panel, with its tabs and buttons.
 pub const PANEL_HEADER_HEIGHT: f32 = 30.;
-/// How wide the assistant, to the right of the text, is until it is
+/// How wide the assistant, to the left of the text, is until it is
 /// dragged.
-pub const ASSISTANT_WIDTH: f32 = 520.;
+pub const ASSISTANT_WIDTH: f32 = 640.;
 pub(crate) const ASSISTANT_MIN_WIDTH: f32 = 280.;
 pub(crate) const ROW_HEIGHT: f32 = 22.;
 pub(crate) const INDENT: f32 = 12.;
@@ -58,14 +58,15 @@ pub enum RowButton {
 
 /// The horizontal middle of `button` in the last pane's row of tabs,
 /// which ends at `row_right`: the preview button, the split button, a
-/// line, then the sidebar's, the terminal's and the assistant's. (The
+/// line, then the assistant's, the terminal's and the sidebar's, in the
+/// order of the parts they hide. (The
 /// other panes end with their preview and split buttons.) For tests that
 /// click on them.
 pub fn row_button_x(row_right: f32, button: RowButton) -> f32 {
     let from_right = match button {
-        RowButton::Assistant => 0.,
+        RowButton::Sidebar => 0.,
         RowButton::Terminal => 1.,
-        RowButton::Sidebar => 2.,
+        RowButton::Assistant => 2.,
         RowButton::Split => 3.,
         RowButton::Preview => 4.,
     };
@@ -127,13 +128,13 @@ pub fn row_center_y(index: usize, in_window_menu: bool) -> f32 {
 }
 
 /// The middle of the button at `index` of the row above the tree (0 is New
-/// File, 1 is New Folder), in a sidebar `sidebar_width` wide. For tests
-/// that click on them.
-pub fn tree_button_center(index: usize, sidebar_width: f32, in_window_menu: bool) -> (f32, f32) {
+/// File, 1 is New Folder), in a sidebar whose right edge is at
+/// `sidebar_right`. For tests that click on them.
+pub fn tree_button_center(index: usize, sidebar_right: f32, in_window_menu: bool) -> (f32, f32) {
     let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
     let from_right = TREE_BUTTONS_RIGHT + TREE_BUTTON_SIZE * (1.5 - index as f32);
     (
-        sidebar_width - from_right,
+        sidebar_right - from_right,
         menu_bar + SIDEBAR_SWITCH_HEIGHT + SIDEBAR_HEADER_HEIGHT / 2.,
     )
 }

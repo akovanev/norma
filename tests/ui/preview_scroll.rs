@@ -2,6 +2,7 @@
 //! text is scrolled, the part of the document for that line is brought to
 //! the top of the preview; scrolled by hand, it stays where it was put.
 
+use crate::harness::EDITOR_RIGHT;
 use std::fs;
 
 use gpui::ClipboardItem;
@@ -10,7 +11,7 @@ use orion::app::actions::OpenPreviewToSide;
 use crate::harness::{TEXT_LEFT, Ui};
 
 /// Where the wheel is turned over the preview, in the pane to the right.
-const PREVIEW_X: f32 = 780.;
+const PREVIEW_X: f32 = EDITOR_RIGHT - 120.;
 
 /// A document of 50 parts, each a heading and a paragraph; part 30 has a
 /// block of code 21 lines long too.

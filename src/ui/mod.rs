@@ -2,6 +2,7 @@
 
 pub mod assistant;
 pub mod editor;
+mod field;
 pub mod git_view;
 pub mod icons;
 pub mod layout;

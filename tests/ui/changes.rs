@@ -1,6 +1,7 @@
 //! What differs from what git has: the marks beside the lines of a file,
 //! and the tab that shows what changed in one.
 
+use crate::harness::{EDITOR_RIGHT, SIDEBAR_LEFT};
 use std::{fs, path::Path};
 
 use orion::{
@@ -8,7 +9,7 @@ use orion::{
     model::{git::Change, settings::ThemeChoice},
 };
 
-use crate::harness::{SHOW_GIT, TEXT_LEFT, Ui, has_git, layout_sidebar_width, line_y, shortcut};
+use crate::harness::{EDITOR_LEFT, SHOW_GIT, TEXT_LEFT, Ui, has_git, line_y, shortcut};
 
 /// Twenty-four lines, the last one empty.
 const CODE: &str = "\
@@ -39,7 +40,7 @@ fn main() {
 
 /// Where the gutter of a file of ten to ninety-nine lines ends and its
 /// text starts.
-const CODE_LEFT: f32 = layout_sidebar_width() + 44.;
+const CODE_LEFT: f32 = EDITOR_LEFT + 44.;
 /// The middle of the strip of marks that fold, at the end of the gutter.
 const MARK: f32 = CODE_LEFT - 8.;
 
@@ -224,7 +225,7 @@ pub fn gutter_marks() {
     ui.wait_until("git to be asked about it", |ui| {
         ui.editor(|editor, _, _| editor.changes_are_marked())
     });
-    ui.click(layout_sidebar_width() + 68. + 1., line_y(1));
+    ui.click(EDITOR_LEFT + 68. + 1., line_y(1));
     ui.type_text("x");
     ui.draw();
     assert!(!ui.editor(|editor, _, _| editor.changes_are_marked()));
@@ -279,7 +280,7 @@ pub fn conflicts() {
         ui.git_rows(),
         ["project on main", "changes: 1", "C src/main.rs"]
     );
-    ui.click(60., row_y(4));
+    ui.click(SIDEBAR_LEFT + 60., row_y(4));
     ui.wait_until("the changes to be shown", |ui| {
         ui.diff_rows().is_some_and(|rows| rows.len() > 1)
     });
@@ -349,7 +350,7 @@ pub fn comparing() {
 
     // A click on a changed file shows what changed in it, in a tab that
     // says so: the file against what is staged.
-    ui.click(60., row_y(changed_readme));
+    ui.click(SIDEBAR_LEFT + 60., row_y(changed_readme));
     assert_eq!(
         shown(&mut ui),
         [
@@ -365,7 +366,7 @@ pub fn comparing() {
     assert_eq!(ui.file(), None);
     ui.screenshot("modified");
     // Nothing typed there goes anywhere, and there is nothing to save.
-    ui.click(layout_sidebar_width() + 200., line_y(3));
+    ui.click(EDITOR_LEFT + 200., line_y(3));
     ui.type_text("typed");
     ui.key("backspace");
     ui.key(shortcut('s'));
@@ -382,12 +383,12 @@ pub fn comparing() {
     assert_eq!(ui.clipboard(), None);
     assert_eq!(ui.tab_titles(), ["README.md ↔ Changes"]);
     // The same row again is the same tab.
-    ui.click(60., row_y(changed_readme));
+    ui.click(SIDEBAR_LEFT + 60., row_y(changed_readme));
     assert_eq!(ui.tab_titles(), ["README.md ↔ Changes"]);
 
     // The button at the end of the strip above the rows shows the file
     // itself, beside the tab of its changes.
-    let open_file = (900. - 8. - 38., 28. + 30. + 13.);
+    let open_file = (EDITOR_RIGHT - 8. - 38., 28. + 30. + 13.);
     ui.click(open_file.0, open_file.1);
     ui.wait_until("README.md to be shown", |ui| {
         ui.file()
@@ -398,7 +399,7 @@ pub fn comparing() {
     ui.click(TEXT_LEFT + 1., line_y(0));
     ui.type_text("x");
     assert!(ui.is_dirty(&readme));
-    ui.click(60., row_y(changed_readme));
+    ui.click(SIDEBAR_LEFT + 60., row_y(changed_readme));
     assert_eq!(ui.tab_titles(), ["README.md ↔ Changes", "README.md"]);
     ui.wait_until("the unsaved change to be shown", |ui| {
         ui.diff_rows()
@@ -414,7 +415,7 @@ pub fn comparing() {
 
     // A row under Staged Changes shows what is staged against the last
     // commit, starting where the first change is.
-    ui.click(60., row_y(staged_notes));
+    ui.click(SIDEBAR_LEFT + 60., row_y(staged_notes));
     let rows = shown(&mut ui);
     assert_eq!(
         ui.tab_titles(),
@@ -430,15 +431,15 @@ pub fn comparing() {
     ui.screenshot("staged-light");
     ui.workspace(|workspace, _, cx| workspace.set_theme(ThemeChoice::Dark, cx));
     // What is staged of a renamed file is compared with the file it was.
-    ui.click(60., row_y(renamed));
+    ui.click(SIDEBAR_LEFT + 60., row_y(renamed));
     assert_eq!(shown(&mut ui), [" héllo wörld", " second ✓ line", " "]);
 
     // A new file is all put in, a deleted one all taken out, and one that
     // is not text says so.
-    ui.click(60., row_y(new_row));
+    ui.click(SIDEBAR_LEFT + 60., row_y(new_row));
     assert_eq!(shown(&mut ui), ["+// new", "+fn new() {}"]);
     ui.screenshot("new");
-    ui.click(60., row_y(gone));
+    ui.click(SIDEBAR_LEFT + 60., row_y(gone));
     let rows = shown(&mut ui);
     assert_eq!(rows.len(), 2);
     assert!(rows.iter().all(|row| row.starts_with('-')));
@@ -448,7 +449,7 @@ pub fn comparing() {
     ui.click(open_file.0, open_file.1);
     assert_eq!(ui.tab_titles().len(), 6);
     assert_eq!(ui.file(), None);
-    ui.click(60., row_y(logo));
+    ui.click(SIDEBAR_LEFT + 60., row_y(logo));
     assert_eq!(
         shown(&mut ui),
         ["!This file is binary, so its changes can't be shown."]
@@ -461,7 +462,7 @@ pub fn comparing() {
     assert_eq!(ui.tab_titles().len(), 6);
     ui.close_tab(4);
     assert_eq!(ui.tab_titles().len(), 5);
-    ui.click(60., row_y(changed_readme));
+    ui.click(SIDEBAR_LEFT + 60., row_y(changed_readme));
     ui.action(SplitEditor);
     assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 2);
     assert_eq!(ui.tab_titles(), ["README.md ↔ Changes"]);

@@ -379,8 +379,9 @@ impl Editor {
     /// stays however many tabs there are, the button that splits the
     /// pane. The last pane has more after it, past a thin line: the
     /// buttons that hide and show the parts of the window around the
-    /// text, always there, whichever they would do: the sidebar's, the
-    /// panel's under the text, the assistant's.
+    /// text, always there, whichever they would do, in the order of
+    /// those parts: the assistant's, the panel's under the text, the
+    /// sidebar's.
     pub(super) fn render_tab_row(&self, pane_index: usize, cx: &mut Context<Self>) -> Div {
         let id = self.panes[pane_index].id;
         let sides = self.sides;
@@ -412,13 +413,15 @@ impl Editor {
                     .mx(px(TAB_DIVIDER_MARGIN))
                     .bg(theme().border)
             }))
+            // In the order of the parts they hide: the assistant at the
+            // left, the panel under the text, the sidebar at the right.
             .children(last.then(|| {
                 side_button(
-                    "toggle-sidebar",
-                    icon_of(sides.sidebar, icons::PANEL_LEFT, icons::PANEL_LEFT_OFF),
-                    sidebar_hint(sides.sidebar),
+                    "toggle-assistant",
+                    icon_of(sides.assistant, icons::PANEL_LEFT, icons::PANEL_LEFT_OFF),
+                    assistant_hint(sides.assistant),
                 )
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleAssistant), cx))
             }))
             .children(last.then(|| {
                 side_button(
@@ -430,11 +433,11 @@ impl Editor {
             }))
             .children(last.then(|| {
                 side_button(
-                    "toggle-assistant",
-                    icon_of(sides.assistant, icons::PANEL_RIGHT, icons::PANEL_RIGHT_OFF),
-                    assistant_hint(sides.assistant),
+                    "toggle-sidebar",
+                    icon_of(sides.sidebar, icons::PANEL_RIGHT, icons::PANEL_RIGHT_OFF),
+                    sidebar_hint(sides.sidebar),
                 )
-                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleAssistant), cx))
+                .on_click(|_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx))
             }))
             .children(self.render_tab_menu(pane_index, cx))
     }

@@ -24,14 +24,11 @@ use super::{
     theme::{icon_color, theme},
     tree_actions::{ContextMenu, NameInput, TreeCommand},
 };
-use crate::{
-    app::actions::OpenFolder,
-    model::{
-        file_ops,
-        file_tree::{self, FileTree, RootId, Row, ToRead},
-        git::PathState,
-        watch::DiskChange,
-    },
+use crate::model::{
+    file_ops,
+    file_tree::{self, FileTree, RootId, Row, ToRead},
+    git::PathState,
+    watch::DiskChange,
 };
 
 /// What the sidebar tells whoever is listening.
@@ -426,33 +423,12 @@ impl Sidebar {
 
         if self.tree.roots().is_empty() {
             return sidebar.child(
+                // Only a word: a folder is opened from the list drawn
+                // where the text would be, the menu or the keys.
                 div()
                     .p_4()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_color(theme.text_muted)
-                            .child("No folder opened."),
-                    )
-                    .child(
-                        div()
-                            .id("open-folder")
-                            .px_3()
-                            .py_1()
-                            .rounded_sm()
-                            .bg(theme.accent)
-                            .text_color(theme.on_accent)
-                            .flex()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|style| style.opacity(0.9))
-                            .on_click(|_, window, cx| {
-                                window.dispatch_action(Box::new(OpenFolder), cx)
-                            })
-                            .child("Open Folder"),
-                    ),
+                    .text_color(theme.text_muted)
+                    .child("No folder opened."),
             );
         }
 
@@ -466,9 +442,7 @@ impl Sidebar {
                     .h(px(SIDEBAR_HEADER_HEIGHT))
                     .flex_none()
                     .pl_3()
-                    // The sidebar's own line at its right edge is the
-                    // other pixel of `TREE_BUTTONS_RIGHT`.
-                    .pr(px(TREE_BUTTONS_RIGHT - 1.))
+                    .pr(px(TREE_BUTTONS_RIGHT))
                     .flex()
                     .items_center()
                     .text_size(px(11.))
@@ -542,7 +516,7 @@ impl Render for Sidebar {
             .flex()
             .flex_col()
             .bg(theme.sidebar)
-            .border_r_1()
+            .border_l_1()
             .border_color(theme.border)
             .child(self.render_switch(cx))
             .child(match self.view {

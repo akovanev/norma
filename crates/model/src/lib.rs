@@ -3,6 +3,7 @@
 
 pub mod agent;
 pub mod buffer;
+pub mod chat_export;
 pub mod chats;
 pub mod code_link;
 pub mod diff;

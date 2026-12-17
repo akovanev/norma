@@ -14,6 +14,7 @@ mod assistant;
 mod changes;
 mod context_menu;
 mod editing;
+mod exporting;
 mod finding;
 mod folding;
 mod harness;
@@ -41,7 +42,7 @@ mod zooming;
 fn main() {
     let scenarios: Vec<(&str, fn())> = vec![
         (
-            "menus: open folder from the button, shortcut and menu",
+            "menus: open folder from the list, shortcut and menu",
             menus::open_folder,
         ),
         ("menus: each File item shows its picker", menus::file_menu),
@@ -96,6 +97,10 @@ fn main() {
         ),
         ("finding: the find bar", finding::in_a_file),
         ("finding: replacing", finding::replacing),
+        (
+            "finding: selecting in the fields of the bar",
+            finding::selecting_in_the_fields,
+        ),
         ("tabs: opening and closing files", tabs::opening_and_closing),
         ("tabs: changes are saved by themselves", tabs::auto_saving),
         (
@@ -156,6 +161,10 @@ fn main() {
         (
             "searching: find in files, in every open folder",
             searching::in_all_folders,
+        ),
+        (
+            "searching: selecting in the field",
+            searching::selecting_in_the_field,
         ),
         (
             "source control: colours in the tree, the list of changes",
@@ -274,6 +283,10 @@ fn main() {
         (
             "assistant: links to files, lines and names in the code",
             assistant::links,
+        ),
+        (
+            "assistant: a conversation exported as Markdown and as a PDF",
+            exporting::conversation,
         ),
         #[cfg(unix)]
         (

@@ -1,4 +1,4 @@
-//! The assistant, to the right of the text.
+//! The assistant, to the left of the text.
 //!
 //! Neither the user's own Claude Code nor their Ollama is ever started
 //! here: a shell script stands in for the one, and a server in this
@@ -15,32 +15,59 @@ use orion::app::actions::{
 };
 use orion::model::agent::{Asks, Event, Model, Provider, Tool};
 use orion::ui::assistant::{
-    ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow,
+    ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow, WELCOME_SHARE,
 };
 
 use orion::ui::layout::{ASSISTANT_WIDTH, RowButton, row_button_x};
 
-use crate::harness::{Ui, shortcut};
+use crate::harness::{EDITOR_RIGHT, SIDEBAR_LEFT, Ui, shortcut};
 
 /// The window, and the panel in it until it is dragged: as wide as it
 /// starts, but no wider than the text's 200 leave beside the sidebar's
 /// 260.
 const WINDOW: (f32, f32) = (900., 560.);
 const PANEL_WIDTH: f32 = 440.;
-const PANEL_LEFT: f32 = WINDOW.0 - PANEL_WIDTH;
+const PANEL_LEFT: f32 = 0.;
+const PANEL_RIGHT: f32 = PANEL_LEFT + PANEL_WIDTH;
 /// The row of tabs: under the menu bar.
 const TABS_Y: f32 = 28. + 15.;
 const FIRST_TAB: (f32, f32) = (PANEL_LEFT + 30., TABS_Y);
 /// The buttons at the right end of the row of tabs: the history, and a
 /// new chat.
-const NEW_CHAT: (f32, f32) = (WINDOW.0 - 8. - 11., TABS_Y);
+const NEW_CHAT: (f32, f32) = (PANEL_RIGHT - 8. - 11., TABS_Y);
 const HISTORY: (f32, f32) = (NEW_CHAT.0 - 22. - 4., TABS_Y);
 /// The button that sends and stops, and the one of the models, in the
 /// row under the message.
-const SEND: (f32, f32) = (WINDOW.0 - 12. - 1. - 6. - 14., WINDOW.1 - 12. - 1. - 16.);
+const SEND: (f32, f32) = (PANEL_RIGHT - 12. - 1. - 6. - 14., WINDOW.1 - 12. - 1. - 16.);
 const MODEL: (f32, f32) = (PANEL_LEFT + 12. + 1. + 6. + 30., SEND.1);
 /// Somewhere in the message.
 const MESSAGE: (f32, f32) = (PANEL_LEFT + 100., WINDOW.1 - 12. - 1. - 32. - 24.);
+
+/// The bottom edge of the box the message is in, of two rows: near the
+/// bottom of the window once something was said, and before that under
+/// the welcome, which starts under the tabs and takes its share of the
+/// panel's height (the whole of it, tabs and all), so the box grows
+/// downwards with its pictures.
+fn box_bottom(ui: &mut Ui) -> f32 {
+    if !transcript(ui).is_empty() {
+        return WINDOW.1 - 12.;
+    }
+    let pictures = ui.assistant(|assistant, _, _| assistant.attached().len());
+    let top = 28. + 30. + (WINDOW.1 - 28.) * WELCOME_SHARE + 4.;
+    let pictures = if pictures > 0 { 8. + ATTACHED_SIZE } else { 0. };
+    top + 1. + pictures + (8. + 2. * 20. + 4.) + 32. + 1.
+}
+
+/// Where `at`, a place measured for a message at the bottom of the
+/// window, is now.
+fn place(ui: &mut Ui, at: (f32, f32)) -> (f32, f32) {
+    (at.0, at.1 - (WINDOW.1 - 12. - box_bottom(ui)))
+}
+
+fn click_at(ui: &mut Ui, at: (f32, f32)) {
+    let at = place(ui, at);
+    ui.click(at.0, at.1);
+}
 
 /// An answer as a model writes one.
 const ANSWER: &str = "## How saving works\n\nA change is saved **by itself** a second after the last one, in `saving.rs`. \
@@ -545,7 +572,7 @@ pub fn drawing() {
     });
     open_menu(&mut ui);
     assert_eq!(menu(&mut ui).len(), 1 + 3 + 1 + 2);
-    let more = menu_row(4, 7);
+    let more = menu_row(&mut ui, 4, 7);
     ui.click(more.0, more.1);
     assert_eq!(menu(&mut ui).len(), 1 + 30 + 2);
     ui.screenshot("menu-long");
@@ -644,17 +671,17 @@ pub fn typing() {
     // dragging selects.
     ui.key(shortcut('a'));
     ui.type_text("alpha beta gamma");
-    let field_top = WINDOW.1 - 12. - 1. - 32. - 4. - 40.;
+    let field_top = place(&mut ui, (0., WINDOW.1 - 12. - 1. - 32. - 4. - 40.)).1;
     let text_left = PANEL_LEFT + 12. + 1. + 10.;
     ui.click(text_left + 2., field_top + 10.);
     assert_eq!(caret(&mut ui), 0);
-    ui.click(WINDOW.0 - 30., field_top + 10.);
+    ui.click(PANEL_RIGHT - 30., field_top + 10.);
     assert_eq!(caret(&mut ui), 16);
     ui.double_click(text_left + 50., field_top + 10.);
     assert_eq!(selected(&mut ui), "beta");
     ui.drag(
         (text_left + 2., field_top + 10.),
-        (WINDOW.0 - 30., field_top + 10.),
+        (PANEL_RIGHT - 30., field_top + 10.),
     );
     assert_eq!(selected(&mut ui), "alpha beta gamma");
 
@@ -690,7 +717,7 @@ pub fn typing() {
     ui.type_text("z");
     assert_eq!(message(&mut ui), "ét😀z");
     // A click in the text takes the keyboard back there.
-    ui.click(crate::harness::TEXT_LEFT + 30., crate::harness::line_y(3));
+    ui.click(PANEL_RIGHT + 36. + 30., crate::harness::line_y(3));
     ui.type_text("q");
     assert_eq!(message(&mut ui), "ét😀z");
     assert!(ui.lines()[3].contains('q'));
@@ -722,7 +749,7 @@ pub fn layout() {
     ui.click_row("README.md");
     // What was typed is still there, and the keyboard is the tree's now.
     assert_eq!(message(&mut ui), "hello");
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     // Nothing of the user's own is started by a test: as if Claude Code
     // were not installed.
     ui.key("enter");
@@ -734,19 +761,19 @@ pub fn layout() {
     // The panel starts wider than the window has room for: it is drawn
     // as wide as there is, and dragged from there.
     assert_eq!(width(&mut ui), ASSISTANT_WIDTH);
-    ui.drag((PANEL_LEFT + 1., 300.), (PANEL_LEFT + 41., 300.));
+    ui.drag((PANEL_RIGHT - 1., 300.), (PANEL_RIGHT - 41., 300.));
     assert_eq!(width(&mut ui), 400.);
     // The text keeps some room (200 beside the sidebar's 260).
-    ui.drag((WINDOW.0 - 400. - 1., 300.), (300., 300.));
+    ui.drag((400. + 1., 300.), (600., 300.));
     assert_eq!(width(&mut ui), 440.);
-    ui.drag((WINDOW.0 - 440. + 1., 300.), (WINDOW.0 - 50., 300.));
+    ui.drag((440. - 1., 300.), (50., 300.));
     assert_eq!(width(&mut ui), 280.);
     // And so does the panel, when the sidebar is dragged wider.
-    ui.drag((261., 300.), (700., 300.));
+    ui.drag((SIDEBAR_LEFT - 1., 300.), (200., 300.));
     assert_eq!(sidebar(&mut ui), 900. - 200. - 280.);
-    ui.drag((421., 300.), (261., 300.));
+    ui.drag((WINDOW.0 - 420. - 1., 300.), (SIDEBAR_LEFT - 1., 300.));
     assert_eq!(sidebar(&mut ui), 260.);
-    ui.drag((WINDOW.0 - 280. - 1., 300.), (PANEL_LEFT - 1., 300.));
+    ui.drag((280. + 1., 300.), (PANEL_RIGHT + 1., 300.));
     assert_eq!(width(&mut ui), PANEL_WIDTH);
 
     // The terminals are under the text, beside the panel.
@@ -756,7 +783,7 @@ pub fn layout() {
 
     // A conversation is about the folder it began in: another folder
     // leaves a new one, with what was being typed.
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     ui.type_text("next");
     let docs = ui.docs();
     ui.open_folders(&[&docs]);
@@ -796,7 +823,7 @@ pub fn talking() {
 
     // The button sends too. A tool that asks waits for the answer.
     ui.type_text("use a tool");
-    ui.click(SEND.0, SEND.1);
+    click_at(&mut ui, SEND);
     ui.wait_until("the tool to ask", |ui| {
         transcript(ui)
             .last()
@@ -826,7 +853,7 @@ pub fn talking() {
     ui.key("enter");
     assert_eq!(message(&mut ui), "and then");
     ui.screenshot("working");
-    ui.click(SEND.0, SEND.1);
+    click_at(&mut ui, SEND);
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     assert_eq!(transcript(&mut ui).last().unwrap(), "note: Stopped.");
     assert_eq!(transcript(&mut ui).len(), 8);
@@ -900,16 +927,17 @@ fn menu(ui: &mut Ui) -> Vec<String> {
 
 /// Where to click the row at `index` of the menu of models with `rows`
 /// rows of the usual height, opened from the button.
-fn menu_row(index: usize, rows: usize) -> (f32, f32) {
+fn menu_row(ui: &mut Ui, index: usize, rows: usize) -> (f32, f32) {
     let from_bottom = (rows - index) as f32 - 0.5;
+    let model = place(ui, MODEL);
     (
-        MODEL.0 + 40.,
-        MODEL.1 - 1. - 4. - MENU_ROW_HEIGHT * from_bottom,
+        model.0 + 40.,
+        model.1 - 1. - 4. - MENU_ROW_HEIGHT * from_bottom,
     )
 }
 
 fn open_menu(ui: &mut Ui) {
-    ui.click(MODEL.0, MODEL.1);
+    click_at(ui, MODEL);
     ui.wait_until("the models", |ui| {
         ui.assistant(|assistant, _, _| assistant.models_are_settled())
     });
@@ -959,7 +987,7 @@ pub fn models() {
 
     // The older models are listed when asked for.
     open_menu(&mut ui);
-    let more = menu_row(4, 8);
+    let more = menu_row(&mut ui, 4, 8);
     ui.click(more.0, more.1);
     assert_eq!(menu(&mut ui)[4], "Opus 4.6");
     ui.screenshot("menu-more");
@@ -972,7 +1000,7 @@ pub fn models() {
     // A model chosen before anything is said is what Claude Code is
     // started with.
     open_menu(&mut ui);
-    let haiku = menu_row(3, 8);
+    let haiku = menu_row(&mut ui, 3, 8);
     ui.click(haiku.0, haiku.1);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
     assert_eq!(label(&mut ui), "Haiku 5.5");
@@ -985,7 +1013,7 @@ pub fn models() {
     );
     // One chosen later is what the same conversation goes on with.
     open_menu(&mut ui);
-    let opus = menu_row(2, 8);
+    let opus = menu_row(&mut ui, 2, 8);
     ui.click(opus.0, opus.1);
     assert_eq!(label(&mut ui), "Opus 5.5");
     ui.type_text("say hello");
@@ -1000,7 +1028,7 @@ pub fn models() {
     // A model of another provider can't go on with what Claude Code was
     // told: it gets a conversation of its own.
     open_menu(&mut ui);
-    let qwen = menu_row(7, 8);
+    let qwen = menu_row(&mut ui, 7, 8);
     ui.click(qwen.0, qwen.1);
     assert_eq!(titles(&mut ui), ["say hello", "New chat"]);
     assert_eq!(ui.assistant(|assistant, _, _| assistant.active()), 1);
@@ -1038,7 +1066,7 @@ pub fn models() {
     assert_eq!(titles(&mut ui).len(), 3);
     assert_eq!(label(&mut ui), "llama3.2:3b");
     open_menu(&mut ui);
-    let default = menu_row(1, 8);
+    let default = menu_row(&mut ui, 1, 8);
     ui.click(default.0, default.1);
     assert_eq!(titles(&mut ui).len(), 3);
     assert_eq!(label(&mut ui), "Default (recommended)");
@@ -1065,11 +1093,12 @@ pub fn no_providers() {
     assert_eq!(rows[2], "[Ollama]");
     assert!(rows[3].contains("ollama serve"), "{rows:#?}");
     ui.screenshot("menu");
-    ui.click(100., 300.);
+    // A click beside it puts it away.
+    ui.click(100., 500.);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
 
     // A message to a program that is not there says how to get it.
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     ui.type_text("hello");
     ui.key("enter");
     ui.wait_until("the refusal", |ui| {
@@ -1116,7 +1145,7 @@ pub fn reading() {
             .is_some_and(|last| last.ends_with("[Waiting]"))
     };
     let deny_of = |ui: &mut Ui, index: usize| card_button(ui, index, 53. + 8. + 28.);
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     ui.type_text("read the readme");
     ui.key("enter");
     ui.wait_until("the question", asking);
@@ -1195,7 +1224,7 @@ pub fn reading() {
     ui.type_text("read the env once more");
     ui.key("enter");
     ui.wait_until("the question", asking);
-    ui.click(SEND.0, SEND.1);
+    click_at(&mut ui, SEND);
     ui.wait_until("the stop", |ui| !is_busy(ui));
     assert_eq!(
         transcript(&mut ui)[16..],
@@ -1212,7 +1241,7 @@ pub fn reading() {
     // Opened again, the folder is asked about again.
     ui.open_folders(&[&root]);
     choose(&mut ui);
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     ui.type_text("read the readme");
     ui.key("enter");
     ui.wait_until("the question", asking);
@@ -1244,12 +1273,12 @@ fn attached(ui: &mut Ui) -> Vec<String> {
 /// The mark that takes away the picture at `index` of those over a
 /// message of two rows or fewer: in its top right corner.
 #[cfg(unix)]
-fn remove_picture(index: usize) -> (f32, f32) {
+fn remove_picture(ui: &mut Ui, index: usize) -> (f32, f32) {
     // Up from the bottom: the box's edge, the row of buttons, the field.
     let top = WINDOW.1 - 12. - 1. - 32. - (8. + 2. * 20. + 4.) - ATTACHED_SIZE;
     let left = PANEL_LEFT + 12. + 1. + 10. + index as f32 * (ATTACHED_SIZE + 8.);
     let inset = 1. + 2. + ATTACHED_REMOVE_SIZE / 2.;
-    (left + ATTACHED_SIZE - inset, top + inset)
+    place(ui, (left + ATTACHED_SIZE - inset, top + inset))
 }
 
 #[cfg(unix)]
@@ -1307,7 +1336,7 @@ pub fn pictures() {
     assert_eq!(attached(&mut ui).len(), 2);
 
     // The mark in its corner takes one away.
-    let second = remove_picture(1);
+    let second = remove_picture(&mut ui, 1);
     ui.click(second.0, second.1);
     assert_eq!(attached(&mut ui), ["PNG · 600 × 300"]);
 
@@ -1343,7 +1372,7 @@ pub fn pictures() {
     ui.wait_until("the picture to be read", |ui| {
         attached(ui) == ["JPEG · 90 × 200"]
     });
-    ui.click(SEND.0, SEND.1);
+    click_at(&mut ui, SEND);
     ui.wait_until("the answer", |ui| transcript(ui).len() == 4 && !is_busy(ui));
     assert_eq!(
         transcript(&mut ui)[2..],
@@ -1382,7 +1411,7 @@ pub fn pictures() {
     // When Claude Code no longer has the conversation and what was said
     // last is said again to a new one, its picture is said again too.
     std::fs::write(root.join(".forget"), "").unwrap();
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     ui.key(shortcut('v'));
     ui.wait_until("the picture to be read", |ui| attached(ui).len() == 1);
     ui.type_text("again");
@@ -1399,7 +1428,7 @@ pub fn pictures() {
     // A model of Ollama's that sees is sent it as well.
     ui.action(NewChat);
     open_menu(&mut ui);
-    let llama = menu_row(6, 8);
+    let llama = menu_row(&mut ui, 6, 8);
     ui.click(llama.0, llama.1);
     assert_eq!(label(&mut ui), "llama3.2:3b");
     ui.copy_picture(
@@ -1423,7 +1452,7 @@ pub fn pictures() {
     // conversation goes on without the picture.
     ui.action(NewChat);
     open_menu(&mut ui);
-    let qwen = menu_row(7, 8);
+    let qwen = menu_row(&mut ui, 7, 8);
     ui.click(qwen.0, qwen.1);
     assert_eq!(label(&mut ui), "qwen");
     ui.key(shortcut('v'));
@@ -1495,7 +1524,7 @@ pub fn history_kept() {
     ui.wait_until("the answer", |ui| transcript(ui).len() == 2 && !is_busy(ui));
     // A chat with Ollama, in a tab of its own.
     open_menu(&mut ui);
-    let qwen = menu_row(7, 8);
+    let qwen = menu_row(&mut ui, 7, 8);
     ui.click(qwen.0, qwen.1);
     ui.type_text("hello");
     ui.key("enter");
@@ -1543,7 +1572,7 @@ pub fn history_kept() {
     ui.screenshot("opened");
     // What is said next goes on with the same conversation of Claude
     // Code's.
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     ui.type_text("say hello");
     ui.key("enter");
     ui.wait_until("the answer", |ui| transcript(ui).len() == 4 && !is_busy(ui));
@@ -1567,7 +1596,7 @@ pub fn history_kept() {
         .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
         .collect::<String>();
     assert!(written.contains("One, two"), "{written}");
-    ui.click(SEND.0, SEND.1);
+    click_at(&mut ui, SEND);
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     // It was said last: it is first now.
     ui.click(HISTORY.0, HISTORY.1);
@@ -1588,7 +1617,7 @@ pub fn history_kept() {
     ui.click(first.0, first.1);
     ui.wait_until("the chat to be opened", |ui| !transcript(ui).is_empty());
     let before = transcript(&mut ui).len();
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     ui.type_text("say hello");
     ui.key("enter");
     ui.wait_until("the answer", |ui| {
@@ -1617,7 +1646,7 @@ pub fn history_kept() {
         ui.assistant(|assistant, _, _| assistant.model_label()),
         "qwen"
     );
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     ui.type_text("more");
     ui.key("enter");
     ui.wait_until("the answer", |ui| transcript(ui).len() == 4 && !is_busy(ui));
@@ -1653,17 +1682,19 @@ pub fn hiding_sides() {
     let assistant = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.is_open());
     assert!(sidebar(&mut ui) && !assistant(&mut ui));
 
-    // The first button after the line, at the right end of the row of
-    // tabs, hides it.
-    let sidebar_button = (row_button_x(WINDOW.0, RowButton::Sidebar), 28. + 15.);
-    ui.click(sidebar_button.0, sidebar_button.1);
+    // The last button of the row of tabs hides it.
+    // The row ends where the sidebar begins, and at the window's edge
+    // while the sidebar is hidden.
+    let shown_button = (row_button_x(EDITOR_RIGHT, RowButton::Sidebar), 28. + 15.);
+    let hidden_button = (row_button_x(WINDOW.0, RowButton::Sidebar), 28. + 15.);
+    ui.click(shown_button.0, shown_button.1);
     assert!(!sidebar(&mut ui));
     // The text has the room, and the keyboard.
     ui.type_text("x");
     assert_eq!(ui.lines()[0], "x# Orion");
     ui.screenshot("no-sidebar");
-    // The same button, where it was, shows it again.
-    ui.click(sidebar_button.0, sidebar_button.1);
+    // The same button, at the end of the longer row, shows it again.
+    ui.click(hidden_button.0, hidden_button.1);
     assert!(sidebar(&mut ui));
     // So do the keys, the menu, and showing the Explorer or Git.
     let toggle = if cfg!(target_os = "macos") {
@@ -1681,27 +1712,27 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.action(orion::app::actions::ShowExplorer);
 
-    // The last button of the row shows the assistant, and,
-    // beside the panel now, hides it.
-    ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
+    // The first button after the line shows the assistant, at the
+    // other side of the text, and, where it was, hides it.
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Assistant), 28. + 15.);
     assert!(assistant(&mut ui));
     ui.screenshot("assistant");
-    ui.click(row_button_x(PANEL_LEFT, RowButton::Assistant), 28. + 15.);
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Assistant), 28. + 15.);
     assert!(!assistant(&mut ui));
     // The keys go back to the text.
     ui.type_text("y");
     assert_eq!(ui.lines()[0], "xy# Orion");
 
-    // The button before that one shows and hides the panel under the
+    // The button between the two shows and hides the panel under the
     // text, with a first terminal in it.
     let terminal = |ui: &mut Ui| ui.terminals(|terminals, _, _| terminals.is_open());
     // A plain shell, never the one of whoever runs the test.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
     assert!(!terminal(&mut ui));
-    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
     assert!(terminal(&mut ui));
     ui.screenshot("terminal");
-    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
     assert!(!terminal(&mut ui));
 
     // Both hidden: the text has the whole window.
@@ -1712,17 +1743,14 @@ pub fn hiding_sides() {
     ui.close_tab(0);
     assert!(ui.tabs().is_empty());
     ui.screenshot("nothing-open");
-    ui.click(sidebar_button.0, sidebar_button.1);
+    ui.click(hidden_button.0, hidden_button.1);
     assert!(sidebar(&mut ui));
-    ui.click(sidebar_button.0, sidebar_button.1);
+    ui.click(shown_button.0, shown_button.1);
     assert!(!sidebar(&mut ui));
     ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
     assert!(assistant(&mut ui));
-    // With no sidebar, as wide as it starts.
-    ui.click(
-        row_button_x(WINDOW.0 - ASSISTANT_WIDTH, RowButton::Assistant),
-        28. + 15.,
-    );
+    // The row still ends at the window's edge.
+    ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
     assert!(!assistant(&mut ui));
     ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(terminal(&mut ui));
@@ -1770,12 +1798,12 @@ pub fn selecting() {
     // The end is what is in view: back to the start.
     ui.scroll(PANEL_LEFT + 100., 200., 0., 5000.);
 
-    // A drag along the first answer, from before its text (clear of the
-    // strip that resizes the panel) to past it:
+    // A drag along the first answer, from before its text to past it (clear of the
+    // strip that resizes the panel, at its right edge):
     // all of it, without the marks of Markdown.
     let (left, top, _) = part(&mut ui, 0);
     let line = top + 12. + 9.;
-    ui.drag((left + 8., line), (WINDOW.0 - 4., line));
+    ui.drag((left + 8., line), (PANEL_RIGHT - 8., line));
     assert_eq!(selected(&mut ui), "Saved by itself, a second after.");
     assert_eq!(
         ui.copy().as_deref(),
@@ -1788,14 +1816,14 @@ pub fn selecting() {
     // where the selection began.
     ui.double_click(left + 14. + 20., line);
     assert_eq!(selected(&mut ui), "Saved");
-    ui.shift_click(WINDOW.0 - 4., line);
+    ui.shift_click(PANEL_RIGHT - 8., line);
     assert_eq!(selected(&mut ui), "Saved by itself, a second after.");
 
     // From the first answer down into the second: both, a line left
     // empty between them and between the blocks, the items of a list
     // with their marks.
     let (_, _, first_bottom) = part(&mut ui, 0);
-    ui.drag((left + 8., line), (WINDOW.0 - 4., first_bottom + 250.));
+    ui.drag((left + 8., line), (PANEL_RIGHT - 8., first_bottom + 250.));
     let both = selected(&mut ui);
     assert!(
         both.starts_with(
@@ -1815,10 +1843,10 @@ pub fn selecting() {
     let bottom = MESSAGE.1 - 60.;
     ui.mouse_down(left + 8., line, false);
     for _ in 0..60 {
-        ui.mouse_move(WINDOW.0 - 4., bottom + 80.);
+        ui.mouse_move(PANEL_RIGHT - 8., bottom + 80.);
     }
-    ui.mouse_move(WINDOW.0 - 4., bottom);
-    ui.mouse_up(WINDOW.0 - 4., bottom);
+    ui.mouse_move(PANEL_RIGHT - 8., bottom);
+    ui.mouse_up(PANEL_RIGHT - 8., bottom);
     let all = selected(&mut ui);
     ui.screenshot("selected-to-the-end");
     assert!(all.starts_with(&both[..40]), "{all}");
@@ -1833,7 +1861,7 @@ pub fn selecting() {
 
     // One selection at a time: a click in the message ends this one, and
     // what is typed there is the message's to copy.
-    ui.click(MESSAGE.0, MESSAGE.1);
+    click_at(&mut ui, MESSAGE);
     assert_eq!(selected(&mut ui), "");
     ui.type_text("mine");
     ui.key(shortcut('a'));

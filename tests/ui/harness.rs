@@ -254,7 +254,7 @@ impl Ui {
     /// Right-clicks the tree row called `name` and returns where, which is
     /// where its context menu opens.
     pub fn right_click_row(&mut self, name: &str) -> (f32, f32) {
-        let at = (60., self.row_y(name));
+        let at = (SIDEBAR_LEFT + 60., self.row_y(name));
         self.right_click(at.0, at.1);
         at
     }
@@ -281,7 +281,7 @@ impl Ui {
     /// Vertical centre of the tree row called `name`.
     pub fn click_row(&mut self, name: &str) {
         let y = self.row_y(name);
-        self.click(60., y);
+        self.click(SIDEBAR_LEFT + 60., y);
     }
 
     pub fn row_y(&mut self, name: &str) -> f32 {
@@ -460,6 +460,12 @@ impl Ui {
         self.clear_clipboard();
         self.key(shortcut('c'));
         self.clipboard()
+    }
+
+    /// Puts `text` on the clipboard, as copying it elsewhere would.
+    pub fn copy_text(&mut self, text: &str) {
+        self.cx
+            .update(|cx| cx.write_to_clipboard(ClipboardItem::new_string(text.to_string())));
     }
 
     pub fn clear_clipboard(&mut self) {
@@ -678,7 +684,7 @@ impl Ui {
     /// end, or near its right end when the row is scrolled past its left.
     pub fn tab_grip(&mut self, index: usize) -> (f32, f32) {
         let (left, right, y) = self.tab(index);
-        let x = if left + 10. < layout::SIDEBAR_WIDTH + 10. {
+        let x = if left + 10. < EDITOR_LEFT + 10. {
             right - 20.
         } else {
             left + 10.
@@ -965,14 +971,19 @@ pub fn shortcut(key: char) -> &'static str {
     }
 }
 
-/// How wide the sidebar is, for working out where things are beside it.
-pub const fn layout_sidebar_width() -> f32 {
-    layout::SIDEBAR_WIDTH
-}
+/// How wide the test's window is.
+pub const WINDOW_WIDTH: f32 = 900.;
+/// Left edge of the sidebar, which is at the right of the window, as wide
+/// as it starts.
+pub const SIDEBAR_LEFT: f32 = WINDOW_WIDTH - layout::SIDEBAR_WIDTH;
+/// Left and right edges of the editor with the assistant hidden, as
+/// `Ui::new` leaves it, and the sidebar as wide as it starts.
+pub const EDITOR_LEFT: f32 = 0.;
+pub const EDITOR_RIGHT: f32 = SIDEBAR_LEFT;
 
 /// Left edge of the text in the file view, for a file with fewer than ten
-/// lines: sidebar, then the line-number gutter.
-pub const TEXT_LEFT: f32 = layout::SIDEBAR_WIDTH + 36.;
+/// lines: the line-number gutter, at the left of the window.
+pub const TEXT_LEFT: f32 = EDITOR_LEFT + 36.;
 /// Width of one character of the code font.
 pub const CHAR: f32 = 7.83;
 
@@ -988,8 +999,8 @@ pub fn has_git() -> bool {
 
 /// Where to click in the row at the top of the sidebar to show the
 /// folders, and to show what git says.
-pub const SHOW_EXPLORER: (f32, f32) = (40., 28. + 15.);
-pub const SHOW_GIT: (f32, f32) = (110., 28. + 15.);
+pub const SHOW_EXPLORER: (f32, f32) = (SIDEBAR_LEFT + 40., 28. + 15.);
+pub const SHOW_GIT: (f32, f32) = (SIDEBAR_LEFT + 110., 28. + 15.);
 
 pub fn line_y(index: usize) -> f32 {
     28. + 30. + 20. * index as f32 + 10.

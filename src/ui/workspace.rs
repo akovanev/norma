@@ -74,7 +74,7 @@ enum Dragged {
 pub struct Workspace {
     /// The workspace file the folders were opened from or last saved to.
     pub(crate) workspace_file: Option<PathBuf>,
-    /// The tree of open folders, on the left.
+    /// The tree of open folders, on the right.
     pub(crate) sidebar: Entity<Sidebar>,
     /// Shows the open file, to the right of the tree.
     pub(crate) editor: Entity<Editor>,
@@ -92,7 +92,7 @@ pub struct Workspace {
     watching: Arc<AtomicU64>,
     /// The terminals, in a panel under the text when there are any.
     pub(crate) terminals: Entity<TerminalPanel>,
-    /// The conversations with a model, to the right of the text when
+    /// The conversations with a model, to the left of the text when
     /// shown.
     pub(crate) assistant: Entity<AssistantPanel>,
     /// How wide the assistant is, when it is there.
@@ -391,7 +391,7 @@ impl Workspace {
 
     // ---- The assistant ----
 
-    /// The conversations with a model, to the right of the text.
+    /// The conversations with a model, to the left of the text.
     pub fn assistant(&self) -> &Entity<AssistantPanel> {
         &self.assistant
     }
@@ -672,15 +672,18 @@ impl Workspace {
                 // How far from the line it was taken hold of, so that the
                 // line does not jump to the pointer.
                 let offset = match dragged {
-                    Dragged::Sidebar => f32::from(event.position.x) - this.sidebar_width,
+                    Dragged::Sidebar => {
+                        // From where the line is drawn, which a narrow
+                        // window may have kept short of the width.
+                        f32::from(window.viewport_size().width - event.position.x)
+                            - this.shown_sidebar(window, cx)
+                    }
                     Dragged::Panel => {
                         f32::from(window.viewport_size().height - event.position.y)
                             - this.panel_height
                     }
                     Dragged::Assistant => {
-                        // From where the line is drawn, which a narrow
-                        // window may have kept short of the width.
-                        f32::from(window.viewport_size().width - event.position.x)
+                        f32::from(event.position.x)
                             - this.assistant_width.min(this.most_assistant(window, cx))
                     }
                 };
@@ -694,8 +697,9 @@ impl Workspace {
     fn drag_to(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         match self.dragged {
             Some((Dragged::Sidebar, offset)) => {
-                self.sidebar_width = (f32::from(position.x) - offset)
-                    .clamp(SIDEBAR_MIN_WIDTH, self.most_sidebar(window, cx));
+                let from_right = f32::from(window.viewport_size().width - position.x);
+                self.sidebar_width =
+                    (from_right - offset).clamp(SIDEBAR_MIN_WIDTH, self.most_sidebar(window, cx));
             }
             Some((Dragged::Panel, offset)) => {
                 let from_bottom = f32::from(window.viewport_size().height - position.y);
@@ -703,8 +707,7 @@ impl Workspace {
                     (from_bottom - offset).clamp(PANEL_MIN_HEIGHT, self.most_panel(window));
             }
             Some((Dragged::Assistant, offset)) => {
-                let from_right = f32::from(window.viewport_size().width - position.x);
-                self.assistant_width = (from_right - offset)
+                self.assistant_width = (f32::from(position.x) - offset)
                     .clamp(ASSISTANT_MIN_WIDTH, self.most_assistant(window, cx));
             }
             None => return,
@@ -1448,22 +1451,22 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    .when(self.sidebar_open, |row| {
-                        row.child(
-                            div()
-                                .relative()
-                                .w(px(sidebar_width))
-                                .flex_none()
-                                .h_full()
-                                .child(self.sidebar.clone())
-                                .child(self.render_grip(
-                                    "sidebar-grip",
-                                    Edge::Right,
-                                    Dragged::Sidebar,
-                                    cx,
-                                )),
-                        )
-                    })
+                    // The assistant is at the left, the whole height of
+                    // the window; the sidebar at the right.
+                    .children(assistant_width.map(|width| {
+                        div()
+                            .relative()
+                            .w(px(width))
+                            .flex_none()
+                            .h_full()
+                            .child(self.assistant.clone())
+                            .child(self.render_grip(
+                                "assistant-grip",
+                                Edge::Right,
+                                Dragged::Assistant,
+                                cx,
+                            ))
+                    }))
                     .child(
                         div()
                             .relative()
@@ -1508,15 +1511,15 @@ impl Render for Workspace {
                             .when(self.sidebar_open, |editor| {
                                 editor.child(self.render_grip(
                                     "editor-grip",
-                                    Edge::Left,
+                                    Edge::Right,
                                     Dragged::Sidebar,
                                     cx,
                                 ))
                             })
                             .children(assistant_width.map(|_| {
                                 self.render_grip(
-                                    "editor-grip-right",
-                                    Edge::Right,
+                                    "editor-grip-left",
+                                    Edge::Left,
                                     Dragged::Assistant,
                                     cx,
                                 )
@@ -1540,20 +1543,22 @@ impl Render for Workspace {
                                 )
                             }),
                     )
-                    .children(assistant_width.map(|width| {
-                        div()
-                            .relative()
-                            .w(px(width))
-                            .flex_none()
-                            .h_full()
-                            .child(self.assistant.clone())
-                            .child(self.render_grip(
-                                "assistant-grip",
-                                Edge::Left,
-                                Dragged::Assistant,
-                                cx,
-                            ))
-                    })),
+                    .when(self.sidebar_open, |row| {
+                        row.child(
+                            div()
+                                .relative()
+                                .w(px(sidebar_width))
+                                .flex_none()
+                                .h_full()
+                                .child(self.sidebar.clone())
+                                .child(self.render_grip(
+                                    "sidebar-grip",
+                                    Edge::Left,
+                                    Dragged::Sidebar,
+                                    cx,
+                                )),
+                        )
+                    }),
             )
             // Hears the mouse all over the window while a line is dragged.
             .children(

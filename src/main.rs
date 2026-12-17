@@ -31,9 +31,12 @@ fn main() {
         orion::init(cx);
         orion::app::show_in_dock();
 
+        // The window opens over all of the screen that is free (zoomed
+        // on macOS, maximized on Windows); these are the bounds it goes
+        // back to when that is undone.
         let bounds = Bounds::centered(None, size(px(1100.), px(720.)), cx);
         let options = WindowOptions {
-            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_bounds: Some(WindowBounds::Maximized(bounds)),
             window_min_size: Some(size(px(480.), px(320.))),
             titlebar: Some(TitlebarOptions {
                 title: Some("Orion".into()),

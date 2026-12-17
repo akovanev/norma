@@ -1,6 +1,7 @@
 //! Files shown as what they stand for: a picture in its tab, and Markdown
 //! or an API's spec as a document beside its text.
 
+use crate::harness::EDITOR_RIGHT;
 use std::{fs, io::Cursor};
 
 use orion::app::actions::OpenPreviewToSide;
@@ -318,13 +319,13 @@ pub fn button() {
 
     // A JSON file that is not a spec: the click does nothing.
     ui.click_row("package.json");
-    ui.click(row_button_x(900., RowButton::Preview), y);
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Preview), y);
     assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 1);
     ui.screenshot("disabled");
 
     // Markdown: the click opens the preview to the right.
     ui.click_row("README.md");
-    ui.click(row_button_x(900., RowButton::Preview), y);
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Preview), y);
     assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 2);
     assert_eq!(pane_titles(&mut ui, 1), ["Preview README.md"]);
     wait_for_preview(&mut ui, "The end.");

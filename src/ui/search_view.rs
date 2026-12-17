@@ -19,10 +19,12 @@ use std::{
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, HighlightStyle, KeyDownEvent, MouseButton,
-    SharedString, StyledText, UniformListScrollHandle, Window, div, prelude::*, px, uniform_list,
+    MouseDownEvent, Pixels, SharedString, StyledText, UniformListScrollHandle, Window, div,
+    prelude::*, px, uniform_list,
 };
 
 use super::{
+    field::{self, CARET_WIDTH, Spot},
     layout::ROW_HEIGHT,
     sidebar::{Sidebar, SidebarView},
     theme::theme,
@@ -62,6 +64,10 @@ enum SearchRow {
 /// What the search view holds.
 pub(crate) struct Search {
     field: TextField,
+    /// Where the field's text was painted, for the mouse.
+    spot: Spot,
+    /// The mouse is held since a press in the field, selecting.
+    dragging: bool,
     pub(crate) focus: FocusHandle,
     options: Options,
     /// What the last search answered; `None` before any, or with nothing
@@ -86,6 +92,8 @@ impl Search {
     pub(crate) fn new(focus: FocusHandle) -> Self {
         Self {
             field: TextField::default(),
+            spot: Spot::default(),
+            dragging: false,
             focus,
             options: Options::default(),
             results: None,
@@ -159,6 +167,8 @@ impl Sidebar {
             && text != self.search.field.text()
         {
             self.search.field = TextField::new(&text);
+            // All of it is selected, so that typing takes its place.
+            self.search.field.select_all();
             self.search_soon(false, cx);
         }
         cx.notify();
@@ -172,6 +182,22 @@ impl Sidebar {
     /// What is typed in the search field.
     pub fn search_query(&self) -> &str {
         self.search.field.text()
+    }
+
+    /// Whether the folders are being searched, or are about to be.
+    pub fn search_is_under_way(&self) -> bool {
+        self.search.searching
+    }
+
+    /// What is selected in the search field; empty when nothing is.
+    pub fn search_selected(&self) -> &str {
+        self.search.field.selected_text()
+    }
+
+    /// Where in the window the byte `index` of the search field's text is
+    /// drawn, once it has been. For tests, which click there.
+    pub fn search_text_x(&self, index: usize) -> Option<f32> {
+        self.search.spot.x_of(index)
     }
 
     /// What the line over the results says.
@@ -353,10 +379,8 @@ impl Sidebar {
             }
             // At once, without waiting.
             "enter" => self.search_soon(false, cx),
-            "left" => field.move_left(),
-            "right" => field.move_right(),
-            "home" => field.move_to_start(),
-            "end" => field.move_to_end(),
+            // Moving the caret or the selection asks nothing again.
+            key if field::move_key(field, key, modifiers.shift) => {}
             "backspace" => {
                 field.backspace();
                 self.search_soon(true, cx);
@@ -378,8 +402,34 @@ impl Sidebar {
         cx.notify();
     }
 
+    /// A press in the field: the keyboard goes to it and the caret where
+    /// the press was; twice selects a word, three times everything.
+    fn search_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.search.focus, cx);
+        let search = &mut self.search;
+        search.dragging = field::press(&mut search.field, &search.spot, event);
+        cx.notify();
+    }
+
+    /// The mouse moved with the button held since a press in the field.
+    fn search_drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let search = &mut self.search;
+        field::drag_to(&mut search.field, &search.spot, x);
+        cx.notify();
+    }
+
+    fn search_stop_dragging(&mut self, cx: &mut Context<Self>) {
+        self.search.dragging = false;
+        cx.notify();
+    }
+
     /// Types what is on the clipboard into the field, up to its first line
-    /// break.
+    /// break, in place of what is selected.
     fn paste_into_search(&mut self, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
@@ -459,14 +509,8 @@ impl Sidebar {
     ) -> impl IntoElement {
         let theme = theme();
         let focused = self.search.focus.is_focused(window);
-        let (before, after) = self.search.field.around_caret();
+        let (before, after) = field::parts(&self.search.field, focused);
         let empty = self.search.field.text().is_empty();
-        let text = |text: &str| {
-            div()
-                .flex_none()
-                .whitespace_nowrap()
-                .child(SharedString::from(text.to_string()))
-        };
         let border = match (focused, nothing_found) {
             (_, true) => theme.warning,
             (true, false) => theme.accent,
@@ -481,9 +525,19 @@ impl Sidebar {
             // What would act on the file beside it does nothing here.
             .on_action(|_: &Undo, _, _| {})
             .on_action(|_: &Redo, _, _| {})
-            .on_action(|_: &Cut, _, _| {})
-            .on_action(|_: &Copy, _, _| {})
-            .on_action(|_: &SelectAll, _, _| {})
+            // What is selected is the field's own to cut and copy.
+            .on_action(cx.listener(|this, _: &Cut, _, cx| {
+                if field::cut(&mut this.search.field, cx) {
+                    this.search_soon(true, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Copy, _, cx| {
+                field::copy(&this.search.field, cx);
+            }))
+            .on_action(cx.listener(|this, _: &SelectAll, _, cx| {
+                this.search.field.select_all();
+                cx.notify();
+            }))
             .on_action(|_: &Find, _, _| {})
             .on_action(|_: &Replace, _, _| {})
             .on_action(|_: &FindNext, _, _| {})
@@ -492,13 +546,7 @@ impl Sidebar {
             .on_action(|_: &GoToImplementations, _, _| {})
             .on_action(|_: &GoToReferences, _, _| {})
             .on_action(|_: &CloseFile, _, _| {})
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    window.focus(&this.search.focus, cx);
-                    cx.notify();
-                }),
-            )
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::search_mouse_down))
             .flex_1()
             .min_w_0()
             .h(px(SEARCH_FIELD_HEIGHT))
@@ -511,15 +559,35 @@ impl Sidebar {
             .border_color(border)
             .rounded_sm()
             .cursor_text()
-            .child(text(before))
-            .children(focused.then(|| div().flex_none().w(px(1.)).h(px(14.)).bg(theme.text)))
-            .child(text(after))
+            // Leaves where the text starts, for the mouse.
+            .child(field::measure(
+                &self.search.spot,
+                &self.search.field,
+                if focused { CARET_WIDTH } else { 0. },
+            ))
+            .child(before)
+            .children(focused.then(|| {
+                div()
+                    .flex_none()
+                    .w(px(CARET_WIDTH))
+                    .h(px(14.))
+                    .bg(theme.text)
+            }))
+            .child(after)
             .children(empty.then(|| {
                 div()
                     .flex_none()
                     .whitespace_nowrap()
                     .text_color(theme.text_muted)
                     .child("Search")
+            }))
+            // Hears the mouse all over the window while it selects.
+            .children(self.search.dragging.then(|| {
+                field::follow_drag(
+                    cx.entity(),
+                    Self::search_drag_to,
+                    Self::search_stop_dragging,
+                )
             }))
     }
 

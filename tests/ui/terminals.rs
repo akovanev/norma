@@ -1,5 +1,6 @@
 //! The panel of terminals under the text.
 
+use crate::harness::{EDITOR_LEFT, EDITOR_RIGHT};
 use orion::app::actions::{NewTerminal, Paste, SelectAll, ToggleTerminal, Undo};
 
 use crate::harness::Ui;
@@ -7,8 +8,8 @@ use crate::harness::Ui;
 /// Top of the panel in the 560-high window, until it is dragged.
 const PANEL_TOP: f32 = 560. - 220.;
 /// The buttons at the right end of its row of tabs.
-const NEW: (f32, f32) = (900. - 8. - 22. - 4. - 11., PANEL_TOP + 15.);
-const CLOSE: (f32, f32) = (900. - 8. - 11., PANEL_TOP + 15.);
+const NEW: (f32, f32) = (EDITOR_RIGHT - 8. - 22. - 4. - 11., PANEL_TOP + 15.);
+const CLOSE: (f32, f32) = (EDITOR_RIGHT - 8. - 11., PANEL_TOP + 15.);
 
 /// What programs write is drawn, colours and all. No shell is needed for
 /// this, so it is tried on every system.
@@ -33,22 +34,26 @@ pub fn drawing() {
     let height = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.panel_height());
     assert_eq!(height(&mut ui), 220.);
     assert_eq!(rows(&mut ui), 9);
-    ui.drag((500., PANEL_TOP + 2.), (500., PANEL_TOP - 98.));
+    ui.drag((240., PANEL_TOP + 2.), (240., PANEL_TOP - 98.));
     assert_eq!(height(&mut ui), 320.);
     assert_eq!(rows(&mut ui), 14);
     ui.screenshot("taller");
     // The text keeps some room (100 under the menu bar's 28).
-    ui.drag((500., PANEL_TOP - 102.), (500., 5.));
+    ui.drag((240., PANEL_TOP - 102.), (240., 5.));
     assert_eq!(height(&mut ui), 560. - 28. - 100.);
-    ui.drag((500., 130.), (500., 555.));
+    ui.drag((240., 130.), (240., 555.));
     assert_eq!(height(&mut ui), 80.);
-    ui.drag((500., 560. - 78.), (500., PANEL_TOP + 2.));
+    ui.drag((240., 560. - 78.), (240., PANEL_TOP + 2.));
     assert_eq!(height(&mut ui), 220.);
 
     // Dragging over the screen selects, to copy.
     ui.clear_clipboard();
-    let place =
-        |row: f32, column: f32| (260. + 8. + 7.83 * column, PANEL_TOP + 30. + 20. * row + 10.);
+    let place = |row: f32, column: f32| {
+        (
+            EDITOR_LEFT + 8. + 7.83 * column,
+            PANEL_TOP + 30. + 20. * row + 10.,
+        )
+    };
     ui.drag(place(1., 5.), place(1., 14.));
     assert_eq!(
         ui.terminals(|terminals, _, _| terminals.selected_text())
@@ -93,7 +98,7 @@ pub fn drawing() {
     assert_eq!(names(&mut ui), ["1: output", "2: output"]);
     assert_eq!(ui.screen()[0], "second");
     // A click on the first tab shows the first again.
-    ui.click(260. + 30., PANEL_TOP + 15.);
+    ui.click(EDITOR_LEFT + 30., PANEL_TOP + 15.);
     assert_eq!(ui.terminals(|terminals, _, _| terminals.active()), 0);
     ui.click(CLOSE.0, CLOSE.1);
     assert_eq!(names(&mut ui), ["2: output"]);
@@ -172,7 +177,7 @@ pub fn a_shell() {
 }
 
 /// Where the first tab is clicked, and right-clicked for its menu.
-const FIRST_TAB: (f32, f32) = (260. + 30., PANEL_TOP + 15.);
+const FIRST_TAB: (f32, f32) = (EDITOR_LEFT + 30., PANEL_TOP + 15.);
 
 /// A terminal is given a name by typing it on its tab. No shell is needed
 /// for this, so it is tried on every system.
@@ -253,7 +258,7 @@ pub fn renaming() {
     // A click anywhere else keeps what was typed.
     ui.double_click(FIRST_TAB.0, FIRST_TAB.1);
     ui.type_text("!");
-    ui.click(600., 100.);
+    ui.click(340., 100.);
     assert_eq!(typed(&mut ui), None);
     assert_eq!(names(&mut ui), ["Build 2!", "2: output"]);
     assert_eq!(written(&mut ui), b"");
@@ -334,7 +339,7 @@ pub fn remembering() {
     // Asks the shell being shown where it is.
     let folder = |ui: &mut Ui, mark: &str| -> String {
         // The keys are the shell's once its screen is clicked.
-        ui.click(500., PANEL_TOP + 100.);
+        ui.click(240., PANEL_TOP + 100.);
         let ask = format!("echo {mark}_$(basename \"$PWD\")_$((6*7))");
         ui.type_text(&ask);
         ui.key("enter");
@@ -381,7 +386,7 @@ pub fn remembering() {
     ui.action(NewTerminal);
     assert_eq!(names(&mut ui), ["1: sh", "server", "3: sh"]);
     // The panel is dragged taller, and the first terminal is shown.
-    ui.drag((500., PANEL_TOP + 2.), (500., PANEL_TOP - 58.));
+    ui.drag((240., PANEL_TOP + 2.), (240., PANEL_TOP - 58.));
     ui.click(FIRST_TAB.0, FIRST_TAB.1 - 60.);
     assert_eq!(ui.terminals(|terminals, _, _| terminals.active()), 0);
     ui.screenshot("before");

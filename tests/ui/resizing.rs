@@ -1,6 +1,6 @@
 //! Dragging the lines between the parts of the window.
 
-use crate::harness::{Ui, shortcut};
+use crate::harness::{EDITOR_RIGHT, SIDEBAR_LEFT, Ui, WINDOW_WIDTH, shortcut};
 
 pub fn dragging_the_lines() {
     let mut ui = Ui::new("resizing");
@@ -9,21 +9,25 @@ pub fn dragging_the_lines() {
     ui.click_row("README.md");
     let width = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.sidebar_width());
     assert_eq!(width(&mut ui), 260.);
+    // Where the line between the text and a sidebar `width` wide is.
+    let line = |width: f32| WINDOW_WIDTH - width;
+    assert_eq!(line(260.), SIDEBAR_LEFT);
 
-    // The line between the sidebar and the text is taken hold of from
-    // either side and goes where the mouse goes.
-    ui.drag((258., 300.), (358., 300.));
+    // The line between the text and the sidebar, at the right of the
+    // window, is taken hold of from either side and goes where the mouse
+    // goes.
+    ui.drag((line(260.) + 2., 300.), (line(360.) + 2., 300.));
     assert_eq!(width(&mut ui), 360.);
     ui.screenshot("wide-sidebar");
-    ui.drag((362., 300.), (262., 310.));
+    ui.drag((line(360.) - 2., 300.), (line(260.) - 2., 310.));
     assert_eq!(width(&mut ui), 260.);
 
     // Neither side is dragged away altogether (the window is 900 wide).
-    ui.drag((258., 300.), (5., 300.));
+    ui.drag((line(260.) + 2., 300.), (WINDOW_WIDTH - 5., 300.));
     assert_eq!(width(&mut ui), 140.);
-    ui.drag((138., 300.), (890., 300.));
+    ui.drag((line(140.) + 2., 300.), (10., 300.));
     assert_eq!(width(&mut ui), 700.);
-    ui.drag((698., 300.), (258., 300.));
+    ui.drag((line(700.) + 2., 300.), (line(260.) + 2., 300.));
     assert_eq!(width(&mut ui), 260.);
 
     // The text was not clicked on or selected through all that.
@@ -34,12 +38,12 @@ pub fn dragging_the_lines() {
     ui.key(shortcut('\\'));
     let shares = |ui: &mut Ui| ui.editor(|editor, _, _| editor.pane_shares());
     assert_eq!(shares(&mut ui), [0.5, 0.5]);
-    ui.drag((578., 300.), (678., 300.));
+    ui.drag((318., 300.), (418., 300.));
     let dragged = shares(&mut ui);
     assert!((dragged[0] - 420. / 640.).abs() < 0.001, "{dragged:?}");
     ui.screenshot("wide-pane");
     // A pane keeps at least 120 of the 640 there are.
-    ui.drag((682., 300.), (895., 300.));
+    ui.drag((422., 300.), (EDITOR_RIGHT - 5., 300.));
     let dragged = shares(&mut ui);
     assert!((dragged[1] - 120. / 640.).abs() < 0.001, "{dragged:?}");
 
@@ -48,7 +52,7 @@ pub fn dragging_the_lines() {
     ui.key(shortcut('\\'));
     let before = shares(&mut ui);
     assert_eq!(before.len(), 3);
-    let line = 260. + 640. * (before[0] + before[1]);
+    let line = 640. * (before[0] + before[1]);
     ui.drag((line + 2., 300.), (line + 42., 300.));
     let after = shares(&mut ui);
     assert!((after[0] - before[0]).abs() < 0.001, "{after:?}");

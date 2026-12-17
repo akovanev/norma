@@ -1,0 +1,50 @@
+# Checks a pull request into main: formatting, clippy and every test
+# (both crates and the UI test in a headless window).
+#
+# It runs on pull requests only, not on every push to a branch. A draft
+# pull request is skipped; marking it "Ready for review" starts the run.
+# A newer push to the same pull request cancels the run still going.
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+  workflow_dispatch:
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: 0
+
+jobs:
+  test:
+    name: test
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
+    # GPUI's headless window draws with Metal; the app is only run on macOS.
+    runs-on: macos-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      # rustup is on the runner; this installs the
+      # version pinned in rust-toolchain.toml, with rustfmt and clippy.
+      - name: Install the pinned toolchain
+        run: rustup toolchain install
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --all-targets -- -D warnings
+
+      - name: Test
+        run: cargo test

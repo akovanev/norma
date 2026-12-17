@@ -14,7 +14,7 @@
 
 use std::path::Path;
 
-use gpui::{Context, Window, px};
+use gpui::{Context, Window};
 
 use super::{Content, Editor, FileId, OpenFile, Tab, image_view, preview::Kind};
 use crate::model::{
@@ -94,14 +94,7 @@ impl Editor {
         let file = self.file_by_id(tab.file)?;
         // The top line as it was last drawn: rows of the height they were
         // drawn at, the line on the top one.
-        let top = tab.top.unwrap_or_else(|| {
-            let Some(height) = tab.rows.drawn_height() else {
-                return 0;
-            };
-            let scrolled = -tab.scroll.0.borrow().base_handle.offset().y;
-            let row = (scrolled / px(height)).max(0.) as usize;
-            tab.rows.line_at(row).0
-        });
+        let top = tab.top_line();
         let folded = match &tab.refold {
             Some(lines) => lines.clone(),
             None => tab.rows.folded().to_vec(),

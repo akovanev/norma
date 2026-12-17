@@ -138,7 +138,9 @@ both (`default-members`).
     line and column are (`position_in`) and where a name is declared
     (`find_name`, through `symbols::declarations`).
   - `markdown.rs` — Markdown as an answer is written in it, read into
-    blocks, each with its text and where in it the text is styled.
+    blocks, each with its text and where in it the text is styled; for
+    a preview, each block of the top with the line it starts at
+    (`parse_with_lines`).
   - `mermaid.rs` — a Mermaid diagram (a block of code in the language
     `mermaid`) drawn as SVG in the dark or the light colours, with its
     size, by the `mermaid-rs-renderer` crate (its lenient reading, not
@@ -149,7 +151,14 @@ both (`default-members`).
     its title and servers, its operations by tag with their parameters,
     body and responses, and its schemas. Keys stay in the order written;
     a `$ref` is followed for a parameter, body or response, and a schema
-    is named, never expanded. Whatever the text, an answer, not a panic.
+    is named, never expanded. `Lines` is where its keys are written (the
+    line of `paths`/`/pets`/`get`, at most three keys deep), read again
+    from the text loosely (JSON by brackets and quotes, YAML by indent,
+    passing over block scalars). Whatever the text, an answer, not a
+    panic.
+  - `follow.rs` — which part of a document made from a text shows a line
+    of it, and how far into it (`part_at`), from the line each part
+    starts at, in any order: for a preview that follows its text.
   - `text_area.rs` — the text of an input of several lines, the caret,
     the selection, undo: the message typed to the assistant.
   - `text_field.rs`, `paths.rs` — small helpers.
@@ -238,7 +247,8 @@ both (`default-members`).
     queue git is asked through), `diff_view.rs` (the tab that shows what
     changed in a file), `views.rs` (what a tab that shows no file is: a comparison or a
     preview, and what closes and draws them), `preview.rs` (Markdown or
-    a spec drawn beside its text, following it as it is typed),
+    a spec drawn beside its text, following it as it is typed, scrolled
+    and its caret moved),
     `image_view.rs` (a picture file read and drawn), `navigation.rs` (going to a line or a place,
     Back and Forward), `restore.rs` (the panes and tabs as they are
     remembered, `layout` and `layout_mark`, and bringing them back,
@@ -429,7 +439,7 @@ both (`default-members`).
   the last child of a `relative` element, and is `occlude`d so that the
   press does not also select text under it.
 - The buttons of the terminal panel, the sidebar's switch, the git rows,
-  the buttons at the right end of a row of tabs (the split button, then
+  the buttons at the right end of a row of tabs (the preview button, the split button, then
   in the last pane a line and the sidebar's, the terminal's and the
   assistant's, each `TAB_BUTTON_WIDTH` wide; `layout::row_button_x`),
   the items of the menu of a tab (as the terminal's, `click_context_item`)
@@ -502,9 +512,27 @@ both (`default-members`).
   changed), never `reset`, which would scroll back to the top at every
   key; except for the first text, where a splice at the top would push
   the list to its end.
-- The preview button is after the tabs, before the buttons at the right
-  end, and only where the shown file can be previewed (`can_preview`):
-  the buttons clicked by position stay where they were.
+- **A preview follows its text's tab, not its own scroll**
+  (`follow_previews`, called at the top of `Editor::render`). The tab
+  of the file looked at (the active pane's, or the first that shows it)
+  keeps the caret's line and the top line its previews last followed
+  (`Tab::followed`); when the caret's line changes, the previews go to
+  it, and when only the top line changes (a scroll), to that. A caret
+  followed leaves the top line to be taken as it is in the next frame,
+  or the text scrolling to show the caret would be followed instead.
+  Each tab of the preview gets a `Follow` and scrolls its list as it is
+  drawn (`scroll_to_followed`): the item the line is in (each item
+  knows the line it starts at, `Preview::starts`, made with the items
+  off the UI thread, never part of their hashes) to the top, then, once
+  measured, a frame later (it draws itself again), as far into it as
+  the line is into the item's lines. Nothing happens while neither line
+  changes, so the preview can be scrolled by hand in between. Opening
+  a preview follows the top line at once.
+- **The Open Preview button is always there**, after the tabs, left of
+  the split button, in every pane (`RowButton::Preview`); where the shown
+  file can't be previewed (`can_preview`), or nothing is shown, it is
+  greyed out, with no hover, and a click does nothing. The row of tabs is
+  one button narrower for it in every pane.
 - **The marks beside the lines are against what is staged, and against the
   buffer, not the file on disk.** They are worked out on a background
   thread when a shown file's `revision` is not the one they are for
@@ -1102,9 +1130,16 @@ follows the link. The model chosen, the panel's width,
   HTML, no pictures, no footnotes, a table's columns all as wide), and
   drawn by a copy of the assistant's drawing (`markdown_view`), not the
   same one. Nothing in a preview can be selected or copied but a block
-  of code. A link to `#a-heading` is not followed. A preview does not
-  scroll with its text, and its kind is the one its file had when it
-  was opened. Operations can't be folded; an external `$ref` (another
+  of code. A link to `#a-heading` is not followed. A preview follows
+  its text one way only (scrolling the preview does not scroll the
+  text), puts the part of the line at its top (never in the middle),
+  and goes by the parts of the top of a document: a line inside a long
+  list or quote is placed in proportion to its lines, not by its
+  items; a tag's heading in a spec has no line, nor do a spec's
+  servers, which go with the head; a spec in YAML written in flow
+  style (braces) over several lines, or with keys in a multi-line
+  quoted text, may be placed wrongly. Its kind is the one its file had
+  when it was opened. Operations can't be folded; an external `$ref` (another
   file) is shown by name. Ctrl+K V in a terminal on Windows opens a
   preview instead of reaching the shell. Only seen in the headless
   window; the button's tooltip and a link clicked with the mouse were

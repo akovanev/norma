@@ -291,9 +291,10 @@ pub fn following_and_dragging() {
         ui.tabs(),
         ["README.md", "guide.md", "deep.rs", "notes.txt", "tabs.go"]
     );
-    let (left, _, y) = ui.tab(0);
-    let (to_left, _, _) = ui.tab(2);
-    let (x, to_x) = (left + 10., to_left + 10.);
+    // The row is scrolled to the tab shown, so the first tab's left end
+    // may be out of view.
+    let (x, y) = ui.tab_grip(0);
+    let (to_x, _) = ui.tab_grip(2);
     ui.mouse_down(x, y, false);
     ui.mouse_move(x + 20., y);
     ui.mouse_move(to_x, y);
@@ -312,8 +313,7 @@ pub fn following_and_dragging() {
         ui.tabs(),
         ["notes.txt", "guide.md", "deep.rs", "README.md", "tabs.go"]
     );
-    let (left, _, y) = ui.tab(1);
-    let x = left + 10.;
+    let (x, y) = ui.tab_grip(1);
     ui.mouse_down(x, y, false);
     ui.mouse_move(x + 20., y);
     ui.mouse_move(880., y);

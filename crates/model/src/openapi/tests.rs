@@ -419,3 +419,114 @@ fn every_start_of_a_spec_is_read() {
         let _ = parse(&json[..end], Format::Json);
     }
 }
+
+#[test]
+fn the_lines_of_the_parts_of_a_yaml_spec() {
+    let lines = Lines::of(PETS, Format::Yaml);
+    assert_eq!(lines.at(&["openapi"]), Some(0));
+    assert_eq!(lines.at(&["info"]), Some(1));
+    assert_eq!(lines.at(&["info", "description"]), Some(4));
+    // In a sequence.
+    assert_eq!(lines.at(&["tags", "-", "description"]), Some(11));
+    assert_eq!(lines.at(&["paths"]), Some(13));
+    assert_eq!(lines.at(&["paths", "/pets/{petId}"]), Some(14));
+    assert_eq!(lines.at(&["paths", "/pets/{petId}", "get"]), Some(23));
+    assert_eq!(lines.at(&["paths", "/pets/{petId}", "delete"]), Some(42));
+    assert_eq!(lines.at(&["paths", "/pets", "post"]), Some(48));
+    assert_eq!(lines.at(&["components", "schemas"]), Some(73));
+    assert_eq!(lines.at(&["components", "schemas", "Pet"]), Some(74));
+    assert_eq!(lines.at(&["components", "schemas", "Error"]), Some(92));
+    // Deeper than kept.
+    assert_eq!(lines.at(&["components", "schemas", "Pet", "type"]), None);
+    assert_eq!(lines.at(&["paths", "/nothing", "get"]), None);
+}
+
+#[test]
+fn yaml_keys_in_quotes_sequences_and_block_scalars() {
+    let text = [
+        "# A spec",
+        "openapi: 3.0.0",
+        "info:",
+        "  description: |",
+        "    get: not a key",
+        "",
+        "    paths: nor this",
+        "  title: T # a comment: here",
+        "'paths':",
+        "  \"/a\\u0062\":",
+        "    'get': {responses: {}}",
+        "  /c:",
+        "    put:",
+        "      description: >-",
+        "        folded: text",
+        "    post: {}",
+        "seq:",
+        "- x: 1",
+        "  z: 3",
+        "- y: 2",
+        "---",
+        "definitions:",
+        "  'It''s':",
+        "    type: string",
+    ]
+    .join("\r\n");
+    let lines = Lines::of(&text, Format::Yaml);
+    assert_eq!(lines.at(&["openapi"]), Some(1));
+    assert_eq!(lines.at(&["info", "get"]), None);
+    assert_eq!(lines.at(&["info", "paths"]), None);
+    assert_eq!(lines.at(&["info", "title"]), Some(7));
+    assert_eq!(lines.at(&["paths"]), Some(8));
+    assert_eq!(lines.at(&["paths", "/ab", "get"]), Some(10));
+    assert_eq!(lines.at(&["paths", "/c", "put"]), Some(12));
+    assert_eq!(lines.at(&["paths", "/c", "put", "folded"]), None);
+    assert_eq!(lines.at(&["paths", "/c", "post"]), Some(15));
+    assert_eq!(lines.at(&["seq", "-", "x"]), Some(17));
+    assert_eq!(lines.at(&["seq", "-", "z"]), Some(18));
+    assert_eq!(lines.at(&["seq", "-", "y"]), Some(19));
+    // A document of its own.
+    assert_eq!(lines.at(&["definitions", "It's"]), Some(22));
+}
+
+#[test]
+fn the_lines_of_the_parts_of_a_json_spec() {
+    let text = "{\n  \"openapi\": \"3.1.0\",\n  \"info\": {\"title\": \"a \\\"{\\\" b\", \"version\": \"2\"},\n  \"paths\": {\n    \"\\/z\": {\n      \"get\": {\"responses\": {\"200\": {\"description\": \"ok\"}}},\n      \"post\": {}\n    },\n    \"/a\": {\"get\": {\"tags\": [\"x\", {\"y\": 1}]}}\n  },\n  \"components\": {\"schemas\": {\n    \"Zebra\": {\"type\": [\"string\", \"null\"]}\n  }}\n}";
+    let lines = Lines::of(text, Format::Json);
+    assert_eq!(lines.at(&["openapi"]), Some(1));
+    assert_eq!(lines.at(&["info"]), Some(2));
+    assert_eq!(lines.at(&["info", "version"]), Some(2));
+    assert_eq!(lines.at(&["paths"]), Some(3));
+    assert_eq!(lines.at(&["paths", "/z"]), Some(4));
+    assert_eq!(lines.at(&["paths", "/z", "get"]), Some(5));
+    assert_eq!(lines.at(&["paths", "/z", "post"]), Some(6));
+    assert_eq!(lines.at(&["paths", "/a", "get"]), Some(8));
+    // A value is no key.
+    assert_eq!(lines.at(&["paths", "/a", "x"]), None);
+    assert_eq!(lines.at(&["components", "schemas"]), Some(10));
+    assert_eq!(lines.at(&["components", "schemas", "Zebra"]), Some(11));
+}
+
+#[test]
+fn the_lines_of_every_start_of_a_spec_are_read() {
+    for end in PETS
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([PETS.len()])
+    {
+        let _ = Lines::of(&PETS[..end], Format::Yaml);
+        let _ = Lines::of(&PETS[..end], Format::Json);
+    }
+    let json =
+        r#"{"openapi":"3.0.0","info":{"title":"Ж 😀\"","version":"1"},"paths":{"/я":{"get":{}}}}"#;
+    for end in json
+        .char_indices()
+        .map(|(index, _)| index)
+        .chain([json.len()])
+    {
+        let _ = Lines::of(&json[..end], Format::Json);
+        let _ = Lines::of(&json[..end], Format::Yaml);
+    }
+    assert_eq!(
+        Lines::of(json, Format::Json).at(&["paths", "/я", "get"]),
+        Some(0)
+    );
+}

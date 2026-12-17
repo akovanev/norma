@@ -20,6 +20,7 @@ mod harness;
 mod highlighting;
 mod menus;
 mod navigating;
+mod preview_scroll;
 mod previewing;
 mod recent;
 mod reopening;
@@ -253,6 +254,7 @@ fn main() {
         ),
         ("previewing: a picture in its tab", previewing::pictures),
         ("previewing: Markdown beside its text", previewing::markdown),
+        ("previewing: the Open Preview button", previewing::button),
         (
             "previewing: Mermaid diagrams in Markdown",
             previewing::diagrams,
@@ -260,6 +262,14 @@ fn main() {
         (
             "previewing: OpenAPI specs beside their text",
             previewing::specs,
+        ),
+        (
+            "preview scrolling: Markdown follows its text",
+            preview_scroll::markdown,
+        ),
+        (
+            "preview scrolling: a spec follows its text",
+            preview_scroll::spec_follows,
         ),
         (
             "assistant: links to files, lines and names in the code",

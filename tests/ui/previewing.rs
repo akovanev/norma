@@ -307,6 +307,30 @@ pub fn markdown() {
     );
 }
 
+/// The button left of the split button: always there, greyed out and
+/// doing nothing where the file can't be previewed.
+pub fn button() {
+    use orion::ui::layout::{RowButton, row_button_x};
+    let mut ui = Ui::new("preview-button");
+    let root = folder(&ui);
+    ui.open_folders(&[&root]);
+    let y = 28. + 15.;
+
+    // A JSON file that is not a spec: the click does nothing.
+    ui.click_row("package.json");
+    ui.click(row_button_x(900., RowButton::Preview), y);
+    assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 1);
+    ui.screenshot("disabled");
+
+    // Markdown: the click opens the preview to the right.
+    ui.click_row("README.md");
+    ui.click(row_button_x(900., RowButton::Preview), y);
+    assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 2);
+    assert_eq!(pane_titles(&mut ui, 1), ["Preview README.md"]);
+    wait_for_preview(&mut ui, "The end.");
+    ui.screenshot("enabled");
+}
+
 pub fn diagrams() {
     let mut ui = Ui::new("diagrams");
     let root = folder(&ui);

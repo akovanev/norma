@@ -12,6 +12,7 @@ pub mod file_ops;
 pub mod file_tree;
 pub mod find;
 pub mod fold;
+pub mod follow;
 pub mod fuzzy;
 pub mod git;
 pub mod history;

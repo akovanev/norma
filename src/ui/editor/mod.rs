@@ -215,6 +215,15 @@ struct Tab {
     /// The lines to fold once the file has been read: they were folded
     /// when the tab was last open (`restore`).
     refold: Option<Vec<usize>>,
+    /// Of a tab of a file: its caret's line and the line at the top of
+    /// its view when its preview last followed it (`follow_previews`); no
+    /// line at the top yet when the caret was followed in the frame
+    /// before.
+    followed: Option<(usize, Option<usize>)>,
+    /// Of a tab of a preview: the line of its file to scroll to when next
+    /// drawn, and how many frames it has waited for the item of that line
+    /// to be measured (`preview::Follow`).
+    follow: Option<preview::Follow>,
 }
 
 impl Tab {
@@ -229,7 +238,23 @@ impl Tab {
             list: None,
             top: None,
             refold: None,
+            followed: None,
+            follow: None,
         }
+    }
+
+    /// The line at the top of the view as it was last drawn: rows of the
+    /// height they were drawn at, the line on the top one; or the one to
+    /// be put there.
+    fn top_line(&self) -> usize {
+        self.top.unwrap_or_else(|| {
+            let Some(height) = self.rows.drawn_height() else {
+                return 0;
+            };
+            let scrolled = -self.scroll.0.borrow().base_handle.offset().y;
+            let row = (scrolled / px(height)).max(0.) as usize;
+            self.rows.line_at(row).0
+        })
     }
 }
 
@@ -1405,6 +1430,7 @@ impl Render for Editor {
             // Nothing is marked in the text while the bar is hidden.
             self.forget_matches();
         }
+        self.follow_previews();
         let count = self.panes.len();
         let panes: Vec<Stateful<Div>> = (0..count)
             .map(|index| {

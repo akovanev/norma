@@ -399,12 +399,9 @@ impl Editor {
                 this.drop_tab(*dragged, id, usize::MAX, cx)
             }))
             .child(self.render_tabs(pane_index, cx))
-            // Before the buttons at the right end, which stay where they
-            // are whether it is there or not.
-            .children(
-                self.can_preview(pane_index)
-                    .then(|| self.render_preview_button(pane_index, cx)),
-            )
+            // Always there, left of the split button, and greyed out where
+            // the file shown can't be previewed.
+            .child(self.render_preview_button(pane_index, cx))
             .child(self.render_split_button(pane_index, cx))
             .children(last.then(|| {
                 div()
@@ -443,9 +440,12 @@ impl Editor {
     }
 
     /// The button that shows a preview of the file of the pane at
-    /// `pane_index` in the pane to its right.
+    /// `pane_index` in the pane to its right. It is always there, so the
+    /// buttons beside it stay put; greyed out, and doing nothing, where
+    /// the file shown can't be previewed.
     fn render_preview_button(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme();
+        let enabled = self.can_preview(pane_index);
         let pane = self.panes[pane_index].id;
         let group = SharedString::from(format!("open-preview-{}", pane.0));
         div()
@@ -456,6 +456,7 @@ impl Editor {
             .flex()
             .items_center()
             .justify_center()
+            .when(!enabled, |button| button.opacity(0.4))
             .group(group.clone())
             .child(
                 div()
@@ -465,22 +466,26 @@ impl Editor {
                     .items_center()
                     .justify_center()
                     .rounded_sm()
-                    .group_hover(group, |style| style.bg(theme.hover))
+                    .when(enabled, |mark| {
+                        mark.group_hover(group, |style| style.bg(theme.hover))
+                    })
                     .child(icon(icons::PREVIEW, theme.text_muted)),
             )
             .tooltip(|_, cx| {
                 let hint = if cfg!(target_os = "macos") {
-                    "Open Preview to the Side (⌘K V)"
+                    "Open Preview (⌘K V)"
                 } else {
-                    "Open Preview to the Side (Ctrl+K V)"
+                    "Open Preview (Ctrl+K V)"
                 };
                 cx.new(|_| Hint(hint)).into()
             })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                // The pane the button is in, whichever had the keyboard.
-                this.focus_pane(pane, window, cx);
-                this.open_preview(cx);
-            }))
+            .when(enabled, |button| {
+                button.on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    // The pane the button is in, whichever had the keyboard.
+                    this.focus_pane(pane, window, cx);
+                    this.open_preview(cx);
+                }))
+            })
     }
 
     /// The button that shows the file of the pane at `pane_index` again in

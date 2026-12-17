@@ -49,6 +49,7 @@ pub(crate) const TAB_DIVIDER_MARGIN: f32 = 4.;
 /// A button at the right end of the last pane's row of tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowButton {
+    Preview,
     Split,
     Sidebar,
     Terminal,
@@ -56,18 +57,19 @@ pub enum RowButton {
 }
 
 /// The horizontal middle of `button` in the last pane's row of tabs,
-/// which ends at `row_right`: the split button, a line, then the
-/// sidebar's, the terminal's and the assistant's. (The other panes have
-/// only their split button, at their right end.) For tests that click on
-/// them.
+/// which ends at `row_right`: the preview button, the split button, a
+/// line, then the sidebar's, the terminal's and the assistant's. (The
+/// other panes end with their preview and split buttons.) For tests that
+/// click on them.
 pub fn row_button_x(row_right: f32, button: RowButton) -> f32 {
     let from_right = match button {
         RowButton::Assistant => 0.,
         RowButton::Terminal => 1.,
         RowButton::Sidebar => 2.,
         RowButton::Split => 3.,
+        RowButton::Preview => 4.,
     };
-    let divider = if button == RowButton::Split {
+    let divider = if matches!(button, RowButton::Split | RowButton::Preview) {
         1. + 2. * TAB_DIVIDER_MARGIN
     } else {
         0.

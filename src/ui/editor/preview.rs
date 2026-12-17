@@ -13,6 +13,14 @@
 //! a schema), so only what is in view is built. Each tab has its own list,
 //! for its own scroll (`Tab::list`), told which items changed so that the
 //! document stays where it was scrolled to as the text is typed.
+//!
+//! It follows its file as the file is scrolled and its caret moves: each
+//! item knows the line of the text it starts at, and when the caret of
+//! the file's tab goes to another line, or else the line at the top of its
+//! view changes, the item of that line is brought to the top of each tab
+//! of the preview, as far down it as the line is into the item's lines
+//! (`follow_previews`). Only a change in the file's tab does this, so the
+//! preview can be scrolled by hand in between.
 
 use std::{
     collections::HashMap,
@@ -22,13 +30,16 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, ListAlignment, ListState, Pixels,
-    SharedString, Window, div, list, prelude::*, px, relative,
+    AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, ListAlignment, ListOffset, ListState,
+    Pixels, SharedString, Window, div, list, prelude::*, px, relative,
 };
 
 use super::{Editor, FileId, display::CODE_FONT};
 use crate::{
-    model::openapi::{self, Format, Method, Operation, Schema, Spec},
+    model::{
+        follow,
+        openapi::{self, Format, Lines, Method, Operation, Schema, Spec},
+    },
     ui::{
         markdown_view::{self, Diagram, Diagrams, OnLink, Shown, TEXT_SIZE},
         theme::{is_dark, theme},
@@ -63,6 +74,8 @@ pub(super) struct Preview {
     items: Vec<Item>,
     /// What stands for each item, to tell one that changed.
     hashes: Vec<u64>,
+    /// The line of the text each item starts at, if it has one.
+    starts: Vec<Option<usize>>,
     /// Which text of the file the items were made of: its generation and
     /// revision.
     made_of: Option<(u64, u64)>,
@@ -113,10 +126,32 @@ struct SchemaItem {
     description: Vec<Shown>,
 }
 
+/// Where a tab of a preview is to be scrolled to, to follow its file.
+pub(super) struct Follow {
+    /// The line of the file to show.
+    line: usize,
+    /// How many frames it has waited for the item to be measured.
+    waited: u8,
+}
+
+impl Follow {
+    pub(super) fn line(line: usize) -> Self {
+        Self { line, waited: 0 }
+    }
+}
+
+/// How many frames a tab waits for the item it follows to be measured
+/// before it leaves it at the item's top.
+const FOLLOW_FRAMES: u8 = 3;
+
+/// An item of a preview, what stands for it, and the line of the text it
+/// starts at.
+type MadeItem = (Item, u64, Option<usize>);
+
 /// What making a preview of a text came to.
 struct Made {
     /// `None` when the text could not be read: the items there are stay.
-    items: Option<Vec<(Item, u64)>>,
+    items: Option<Vec<MadeItem>>,
     problem: Option<String>,
     /// The diagrams drawn, when the items are of Markdown.
     diagrams: Option<Diagrams>,
@@ -126,15 +161,15 @@ struct Made {
 fn make(kind: Kind, text: &str, mut diagrams: Diagrams) -> Made {
     match kind {
         Kind::Markdown => {
-            let mut items: Vec<(Item, u64)> = markdown_view::prepare(text)
+            let mut items: Vec<MadeItem> = markdown_view::prepare(text)
                 .into_iter()
-                .map(|(mut block, hash)| {
+                .map(|(mut block, hash, line)| {
                     diagrams.draw(std::slice::from_mut(&mut block));
-                    (Item::Block(block), hash)
+                    (Item::Block(block), hash, Some(line))
                 })
                 .collect();
             if items.is_empty() {
-                items.push((Item::Note("Nothing to preview yet.".to_string()), 0));
+                items.push((Item::Note("Nothing to preview yet.".to_string()), 0, None));
             }
             Made {
                 items: Some(items),
@@ -144,7 +179,7 @@ fn make(kind: Kind, text: &str, mut diagrams: Diagrams) -> Made {
         }
         Kind::Spec(format) => match openapi::parse(text, format) {
             Ok(Some(spec)) => Made {
-                items: Some(spec_items(spec)),
+                items: Some(spec_items(spec, &Lines::of(text, format))),
                 problem: None,
                 diagrams: None,
             },
@@ -156,6 +191,7 @@ fn make(kind: Kind, text: &str, mut diagrams: Diagrams) -> Made {
                             .to_string(),
                     ),
                     1,
+                    None,
                 )]),
                 problem: None,
                 diagrams: None,
@@ -185,7 +221,12 @@ fn hash_of(value: &impl Hash) -> u64 {
     hasher.finish()
 }
 
-fn spec_items(spec: Spec) -> Vec<(Item, u64)> {
+/// The items of `spec`, and the lines they start at in its text, `lines`:
+/// the head at the top; an operation at its method, or its path when that
+/// is a reference; the schemas at their names. A tag's heading has no
+/// line: its operations may be anywhere.
+fn spec_items(spec: Spec, lines: &Lines) -> Vec<MadeItem> {
+    let swagger = spec.dialect.starts_with("Swagger");
     let mut items = Vec::new();
     let head_hash = hash_of(&(
         &spec.title,
@@ -212,6 +253,7 @@ fn spec_items(spec: Spec) -> Vec<(Item, u64)> {
                 .collect(),
         })),
         head_hash,
+        Some(0),
     ));
     for group in spec.groups {
         items.push((
@@ -220,28 +262,41 @@ fn spec_items(spec: Spec) -> Vec<(Item, u64)> {
                 name: group.name.clone().into(),
             },
             hash_of(&("group", &group.name, &group.description)),
+            None,
         ));
         for operation in group.operations {
             let hash = hash_of(&operation);
+            let path = operation.path.as_str();
+            let line = lines
+                .at(&["paths", path, operation.method.key()])
+                .or_else(|| lines.at(&["paths", path]));
             items.push((
                 Item::Operation(Box::new(OperationItem {
                     description: blocks(&operation.description),
                     operation,
                 })),
                 hash,
+                line,
             ));
         }
     }
     if !spec.schemas.is_empty() {
-        items.push((Item::SchemasHeading, 2));
+        let schemas: &[&str] = if swagger {
+            &["definitions"]
+        } else {
+            &["components", "schemas"]
+        };
+        items.push((Item::SchemasHeading, 2, lines.at(schemas)));
         for schema in spec.schemas {
             let hash = hash_of(&schema);
+            let line = lines.at(&[schemas, &[schema.name.as_str()]].concat());
             items.push((
                 Item::Schema(Box::new(SchemaItem {
                     description: blocks(&schema.description),
                     schema,
                 })),
                 hash,
+                line,
             ));
         }
     }
@@ -307,7 +362,14 @@ impl Editor {
         let Some(kind) = Kind::of(&file.path) else {
             return;
         };
-        let id = self.preview_of(file.id, kind);
+        let source = file.id;
+        let id = self.preview_of(source, kind);
+        // It starts where the file is scrolled to.
+        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+            if tab.file == source {
+                tab.followed = None;
+            }
+        }
         let shown = self
             .panes
             .iter()
@@ -346,6 +408,7 @@ impl Editor {
             kind,
             items: Vec::new(),
             hashes: Vec::new(),
+            starts: Vec::new(),
             made_of: None,
             made_dark: false,
             diagrams: HashMap::new(),
@@ -427,14 +490,28 @@ impl Editor {
             // Nothing shown yet: what went wrong is.
             None if preview.items.is_empty() => {
                 let note = preview.problem.take().unwrap_or_default();
-                vec![(Item::Note(format!("This file can't be read: {note}")), 3)]
+                vec![(
+                    Item::Note(format!("This file can't be read: {note}")),
+                    3,
+                    None,
+                )]
             }
             None => {
                 cx.notify();
                 return;
             }
         };
-        let (items, hashes): (Vec<Item>, Vec<u64>) = items.into_iter().unzip();
+        let mut hashes = Vec::with_capacity(items.len());
+        let mut starts = Vec::with_capacity(items.len());
+        let items: Vec<Item> = items
+            .into_iter()
+            .map(|(item, hash, start)| {
+                hashes.push(hash);
+                starts.push(start);
+                item
+            })
+            .collect();
+        preview.starts = starts;
         let old = std::mem::replace(&mut preview.hashes, hashes);
         preview.items = items;
         let new = &preview.hashes;
@@ -470,6 +547,99 @@ impl Editor {
         // A text typed while this one was made is made next.
         self.refresh_preview(id, cx);
         cx.notify();
+    }
+
+    /// Has each preview follow its file: when the caret of the tab of the
+    /// file that is looked at (in the active pane, or else the first that
+    /// shows it) is on another line than when the preview last followed
+    /// it, the preview goes to the caret's line; when only the line at the
+    /// top of its view changed (it was scrolled), to that line. Each tab
+    /// of the preview is scrolled to it as it is next drawn
+    /// (`render_preview`). Called as the editor is drawn.
+    pub(super) fn follow_previews(&mut self) {
+        for at in 0..self.previews.len() {
+            let (id, source) = (self.previews[at].id, self.previews[at].file);
+            let shows = |pane: &super::Pane| pane.tab().is_some_and(|tab| tab.file == source);
+            let Some(pane) = Some(self.active_pane)
+                .filter(|active| self.panes.get(*active).is_some_and(shows))
+                .or_else(|| self.panes.iter().position(shows))
+            else {
+                continue;
+            };
+            let pane = &mut self.panes[pane];
+            let active = pane.active;
+            let Some(tab) = pane.tabs.get_mut(active) else {
+                continue;
+            };
+            let caret = tab.pending.unwrap_or(tab.selection.head).line;
+            let top = tab.top_line();
+            let line = match tab.followed {
+                Some((before, _)) if before != caret => {
+                    // The text may scroll to show the caret as it is drawn:
+                    // the line at its top then is taken as it is, next time.
+                    tab.followed = Some((caret, None));
+                    caret
+                }
+                Some((_, None)) => {
+                    tab.followed = Some((caret, Some(top)));
+                    continue;
+                }
+                Some((_, Some(before))) if before == top => continue,
+                _ => {
+                    tab.followed = Some((caret, Some(top)));
+                    top
+                }
+            };
+            for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
+                if tab.file == id {
+                    tab.follow = Some(Follow::line(line));
+                }
+            }
+        }
+    }
+
+    /// Scrolls the list of the tab of a preview to the line of its file it
+    /// is to follow, if there is one: the item that shows the line to the
+    /// top, and as far up as the line is into it. How tall the item is is
+    /// known only once it has been measured, so the first frame brings its
+    /// top to the top, and a later one goes on into it.
+    fn scroll_to_followed(
+        tab: &mut super::Tab,
+        state: &ListState,
+        starts: &[Option<usize>],
+        line_count: usize,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(follow) = tab.follow.as_mut() else {
+            return;
+        };
+        let Some((item, fraction)) = follow::part_at(starts, follow.line, line_count) else {
+            tab.follow = None;
+            return;
+        };
+        state.scroll_to(ListOffset {
+            item_ix: item,
+            offset_in_item: px(0.),
+        });
+        if fraction <= 0. {
+            tab.follow = None;
+            return;
+        }
+        if let Some(bounds) = state.bounds_for_item(item) {
+            state.scroll_to(ListOffset {
+                item_ix: item,
+                offset_in_item: bounds.size.height * fraction,
+            });
+            tab.follow = None;
+        } else if follow.waited >= FOLLOW_FRAMES {
+            tab.follow = None;
+        } else {
+            follow.waited += 1;
+            // Drawing again once this frame is done, when the item has been
+            // measured.
+            cx.spawn(async move |this, cx| this.update(cx, |_, cx| cx.notify()).ok())
+                .detach();
+        }
     }
 
     /// Closes the previews of the file `file`, which is closed.
@@ -523,6 +693,24 @@ impl Editor {
         let preview = self.preview_by_id(id)?;
         let count = preview.items.len();
         let problem = preview.problem.clone();
+        // Where the lines are in what is shown, if a line is to be
+        // followed to and what is shown was made of the text as it is: a
+        // line of a text not made yet waits for it (`preview_made`
+        // draws again).
+        let following = self.panes[index]
+            .tab()
+            .is_some_and(|tab| tab.follow.is_some());
+        let (line_count, text_of) = self
+            .file_by_id(preview.file)
+            .and_then(|file| Some((file, file.buffer()?)))
+            .map_or((0, None), |(file, buffer)| {
+                (
+                    buffer.line_count(),
+                    Some((file.changes.generation(), buffer.revision())),
+                )
+            });
+        let starts = (following && text_of.is_some() && preview.made_of == text_of)
+            .then(|| preview.starts.clone());
         let pane = &mut self.panes[index];
         let active = pane.active;
         let tab = pane.tabs.get_mut(active)?;
@@ -534,6 +722,9 @@ impl Editor {
             .at_zoom();
         if state.item_count() != count {
             state.reset(count);
+        }
+        if let Some(starts) = starts {
+            Self::scroll_to_followed(tab, &state, &starts, line_count, cx);
         }
         let editor = cx.entity();
         let document = list(state, move |item, window, cx: &mut App| {

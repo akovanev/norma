@@ -234,14 +234,16 @@ impl Shown {
 
 /// Reads `text` as Markdown, ready to be drawn: each block of the top,
 /// with what stands for it, to tell a block that changed from one that
-/// did not. Blocking, for a background thread.
-pub fn prepare(text: &str) -> Vec<(Shown, u64)> {
-    markdown::parse(text)
+/// did not, and the line of the text it starts at (which is not part of
+/// what stands for it: a line put in above changes no block). Blocking,
+/// for a background thread.
+pub fn prepare(text: &str) -> Vec<(Shown, u64, usize)> {
+    markdown::parse_with_lines(text)
         .into_iter()
-        .map(|block| {
+        .map(|(block, line)| {
             let mut hasher = DefaultHasher::new();
             format!("{block:?}").hash(&mut hasher);
-            (shown(block), hasher.finish())
+            (shown(block), hasher.finish(), line)
         })
         .collect()
 }
@@ -658,7 +660,7 @@ mod tests {
             .chain([text.len()]);
         for end in ends {
             let prepared = prepare(&text[..end]);
-            let blocks: Vec<Shown> = prepared.into_iter().map(|(block, _)| block).collect();
+            let blocks: Vec<Shown> = prepared.into_iter().map(|(block, _, _)| block).collect();
             check(&blocks);
         }
     }

@@ -362,9 +362,8 @@ impl Ui {
 
     /// Drags the tab at index `from` onto the one at index `to`.
     pub fn drag_tab(&mut self, from: usize, to: usize) {
-        let (left, _, y) = self.tab(from);
-        let (to_left, _, _) = self.tab(to);
-        let (x, to_x) = (left + 10., to_left + 10.);
+        let (x, y) = self.tab_grip(from);
+        let (to_x, _) = self.tab_grip(to);
         self.mouse_down(x, y, false);
         self.mouse_move(x + 20., y);
         self.mouse_move(to_x, y);
@@ -675,6 +674,18 @@ impl Ui {
     }
 
     /// Left, right and vertical centre of the tab at `index`, in the window.
+    /// A place inside the tab at `index` that is in view: near its left
+    /// end, or near its right end when the row is scrolled past its left.
+    pub fn tab_grip(&mut self, index: usize) -> (f32, f32) {
+        let (left, right, y) = self.tab(index);
+        let x = if left + 10. < layout::SIDEBAR_WIDTH + 10. {
+            right - 20.
+        } else {
+            left + 10.
+        };
+        (x, y)
+    }
+
     pub fn tab(&mut self, index: usize) -> (f32, f32, f32) {
         self.editor(|editor, _, _| {
             let bounds = editor.tab_bounds(index).expect("no such tab");

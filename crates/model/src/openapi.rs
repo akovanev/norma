@@ -13,7 +13,7 @@
 //! text is (half typed, not a spec at all) it ends in an answer, not a
 //! panic.
 
-use std::path::Path;
+use std::{collections::HashMap, path::Path};
 
 use serde_yaml_ng::Value;
 
@@ -91,7 +91,7 @@ impl Method {
     ];
 
     /// As the spec writes it.
-    fn key(self) -> &'static str {
+    pub fn key(self) -> &'static str {
         match self {
             Method::Get => "get",
             Method::Put => "put",
@@ -634,6 +634,237 @@ fn entries(value: Option<&Value>) -> Vec<(String, &Value)> {
             .collect(),
         _ => Vec::new(),
     }
+}
+
+/// Where in the text of a spec its parts are written: the line each key
+/// starts at, by the keys that lead to it (`paths`, `/pets`, `get`), for
+/// keys at most [`KEY_DEPTH`] deep. For a preview that follows its text.
+///
+/// The trees `parse` reads keep no places, so the text is read again
+/// here, loosely: JSON by its brackets and quotes, YAML by how its lines
+/// are indented (block style; what is inside a block scalar is passed
+/// over, a mapping written in braces is not looked into). Whatever the
+/// text, an answer: a key not found has no line.
+#[derive(Debug, Default)]
+pub struct Lines {
+    keys: HashMap<Vec<String>, usize>,
+}
+
+/// How deep the keys whose lines are kept are: as deep as
+/// `components`/`schemas`/`Pet` and `paths`/`/pets`/`get`.
+pub const KEY_DEPTH: usize = 3;
+
+/// What stands for an item of a sequence among the keys that lead to a
+/// line.
+const ITEM: &str = "-";
+
+impl Lines {
+    pub fn of(text: &str, format: Format) -> Self {
+        let mut lines = Lines::default();
+        let mut keep = |path: &[String], line: usize| {
+            if path.len() <= KEY_DEPTH {
+                lines.keys.entry(path.to_vec()).or_insert(line);
+            }
+        };
+        match format {
+            Format::Json => json_keys(text, &mut keep),
+            Format::Yaml => yaml_keys(text, &mut keep),
+        }
+        lines
+    }
+
+    /// The line the key that `keys` lead to is written on, the first if
+    /// it is written several times.
+    pub fn at(&self, keys: &[&str]) -> Option<usize> {
+        let keys: Vec<String> = keys.iter().map(|key| key.to_string()).collect();
+        self.keys.get(&keys).copied()
+    }
+}
+
+/// Calls `keep` with each key of the JSON `text`, the keys that lead to it
+/// (an item of an array as [`ITEM`]), and its line.
+fn json_keys(text: &str, keep: &mut impl FnMut(&[String], usize)) {
+    /// An object (with the key read last in it, and whether a key comes
+    /// next) or an array.
+    struct Open {
+        object: bool,
+        key: String,
+        key_next: bool,
+    }
+    let bytes = text.as_bytes();
+    let mut open: Vec<Open> = Vec::new();
+    let mut line = 0;
+    let mut at = 0;
+    while at < bytes.len() {
+        match bytes[at] {
+            b'\n' => line += 1,
+            b'{' | b'[' => open.push(Open {
+                object: bytes[at] == b'{',
+                key: String::new(),
+                key_next: true,
+            }),
+            b'}' | b']' => {
+                open.pop();
+            }
+            b',' => {
+                if let Some(last) = open.last_mut() {
+                    last.key_next = last.object;
+                }
+            }
+            b':' => {
+                if let Some(last) = open.last_mut() {
+                    last.key_next = false;
+                }
+            }
+            b'"' => {
+                let start = at;
+                at += 1;
+                while at < bytes.len() && bytes[at] != b'"' {
+                    if bytes[at] == b'\\' {
+                        at += 1;
+                    } else if bytes[at] == b'\n' {
+                        line += 1;
+                    }
+                    at += 1;
+                }
+                let end = at.min(bytes.len());
+                if let Some(last) = open.last_mut()
+                    && last.object
+                    && last.key_next
+                {
+                    // Quotes are ASCII: these are places between characters.
+                    let quoted = text.get(start..(end + 1).min(text.len())).unwrap_or("");
+                    last.key = serde_json::from_str::<String>(quoted)
+                        .unwrap_or_else(|_| text.get(start + 1..end).unwrap_or("").to_string());
+                    last.key_next = false;
+                    let path: Vec<String> = open
+                        .iter()
+                        .map(|open| match open.object {
+                            true => open.key.clone(),
+                            false => ITEM.to_string(),
+                        })
+                        .collect();
+                    keep(&path, line);
+                }
+            }
+            _ => {}
+        }
+        at += 1;
+    }
+}
+
+/// Calls `keep` with each key of the YAML `text` written in block style,
+/// the keys that lead to it (an item of a sequence as [`ITEM`]), and its
+/// line.
+fn yaml_keys(text: &str, keep: &mut impl FnMut(&[String], usize)) {
+    // How far in each key (or item) that leads to the line is, and what
+    // it is.
+    let mut open: Vec<(usize, String)> = Vec::new();
+    // Inside a block scalar (`|`, `>`) of a key this far in: lines further
+    // in are its text.
+    let mut scalar_of: Option<usize> = None;
+    for (line, written) in text.lines().enumerate() {
+        let mut rest = written.trim_start_matches(' ');
+        let mut indent = written.len() - rest.len();
+        if rest.trim().is_empty() {
+            continue;
+        }
+        if let Some(of) = scalar_of {
+            if indent > of {
+                continue;
+            }
+            scalar_of = None;
+        }
+        if rest.starts_with('#') {
+            continue;
+        }
+        if indent == 0 && (rest.starts_with("---") || rest.starts_with("...")) {
+            open.clear();
+            continue;
+        }
+        // Items of a sequence, perhaps one in another: `- - a: 1`.
+        while rest == "-" || rest.starts_with("- ") {
+            while open
+                .last()
+                .is_some_and(|(at, key)| *at > indent || (*at == indent && key == ITEM))
+            {
+                open.pop();
+            }
+            open.push((indent, ITEM.to_string()));
+            let after = &rest[1..];
+            let inner = after.trim_start_matches(' ');
+            indent += 1 + after.len() - inner.len();
+            rest = inner;
+        }
+        if rest.starts_with('|') || rest.starts_with('>') {
+            scalar_of = Some(indent.saturating_sub(1));
+            continue;
+        }
+        let Some((key, value)) = yaml_key(rest) else {
+            continue;
+        };
+        while open.last().is_some_and(|(at, _)| *at >= indent) {
+            open.pop();
+        }
+        open.push((indent, key));
+        let path: Vec<String> = open.iter().map(|(_, key)| key.clone()).collect();
+        keep(&path, line);
+        if value.starts_with('|') || value.starts_with('>') {
+            scalar_of = Some(indent);
+        }
+    }
+}
+
+/// The key a line of YAML starts with, and what follows its colon; `None`
+/// when it starts with none.
+fn yaml_key(rest: &str) -> Option<(String, &str)> {
+    let (key, after) = match rest.chars().next()? {
+        quote @ ('"' | '\'') => {
+            let mut end = None;
+            let mut escaped = false;
+            for (at, c) in rest.char_indices().skip(1) {
+                if quote == '"' && c == '\\' && !escaped {
+                    escaped = true;
+                    continue;
+                }
+                if c == quote && !escaped {
+                    // '' is a quote inside single quotes.
+                    if quote == '\'' && rest[at + 1..].starts_with('\'') {
+                        escaped = true;
+                        continue;
+                    }
+                    end = Some(at);
+                    break;
+                }
+                escaped = false;
+            }
+            let end = end?;
+            let inner = &rest[1..end];
+            let key = match quote {
+                '"' => serde_json::from_str::<String>(&rest[..=end])
+                    .unwrap_or_else(|_| inner.to_string()),
+                _ => inner.replace("''", "'"),
+            };
+            let after = rest[end + 1..].trim_start_matches(' ');
+            (key, after.strip_prefix(':')?)
+        }
+        '{' | '[' | '#' | '|' | '>' | '%' | '@' | '`' | '?' => return None,
+        _ => {
+            let colon = rest
+                .match_indices(':')
+                .map(|(at, _)| at)
+                .find(|at| rest[at + 1..].is_empty() || rest[at + 1..].starts_with([' ', '\t']))?;
+            // A comment before it: `a # b: c` is no key.
+            if rest[..colon].contains(" #") {
+                return None;
+            }
+            (rest[..colon].trim_end().to_string(), &rest[colon + 1..])
+        }
+    };
+    if !(after.is_empty() || after.starts_with([' ', '\t'])) || key.is_empty() {
+        return None;
+    }
+    Some((key, after.trim_start()))
 }
 
 #[cfg(test)]

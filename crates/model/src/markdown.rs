@@ -94,8 +94,18 @@ impl Inline {
 
 /// The blocks of `text`.
 pub fn parse(text: &str) -> Vec<Block> {
+    parse_with_lines(text)
+        .into_iter()
+        .map(|(block, _)| block)
+        .collect()
+}
+
+/// The blocks of `text`, each with the line it starts at (counted from
+/// 0, as `Buffer` counts them): where a preview finds the part of the
+/// document a line of the text is in.
+pub fn parse_with_lines(text: &str) -> Vec<(Block, usize)> {
     let lines: Vec<&str> = text.lines().collect();
-    blocks(&lines, 0)
+    blocks_with_lines(&lines, 0)
 }
 
 /// How deep quotes and lists are followed into each other; what is deeper
@@ -103,6 +113,15 @@ pub fn parse(text: &str) -> Vec<Block> {
 const DEEPEST: usize = 12;
 
 fn blocks(lines: &[&str], depth: usize) -> Vec<Block> {
+    blocks_with_lines(lines, depth)
+        .into_iter()
+        .map(|(block, _)| block)
+        .collect()
+}
+
+/// The blocks of `lines`, each with the index in `lines` of its first.
+fn blocks_with_lines(lines: &[&str], depth: usize) -> Vec<(Block, usize)> {
+    let mut starts = Vec::new();
     let mut out = Vec::new();
     let mut at = 0;
     while at < lines.len() {
@@ -111,6 +130,7 @@ fn blocks(lines: &[&str], depth: usize) -> Vec<Block> {
             at += 1;
             continue;
         }
+        let start = at;
         if let Some(fence) = fence_start(line) {
             at = code(lines, at, &fence, &mut out);
         } else if let Some((level, text)) = heading(line) {
@@ -136,15 +156,16 @@ fn blocks(lines: &[&str], depth: usize) -> Vec<Block> {
         } else if is_table_start(lines, at) {
             at = table(lines, at, &mut out);
         } else {
-            let start = at;
             at += 1;
             while at < lines.len() && !ends_paragraph(lines, at) {
                 at += 1;
             }
             out.push(Block::Paragraph(inline(&paragraph(&lines[start..at]))));
         }
+        // Whatever was read here starts at this line.
+        starts.resize(out.len(), start);
     }
-    out
+    out.into_iter().zip(starts).collect()
 }
 
 /// The lines of a paragraph as one text, each on a line of its own: a
@@ -1312,5 +1333,27 @@ mod tests {
         }
         let deep = "> ".repeat(40) + "deep";
         assert!(!parse(&deep).is_empty());
+    }
+
+    #[test]
+    fn each_block_says_the_line_it_starts_at() {
+        let text = "# Title\r\n\r\nA paragraph\non two lines.\n\n\n- one\n- two\n  more\n\n\
+```rust\nfn main() {}\n```\n> quoted\n> on\n| a | b |\n|---|---|\n| 1 | 2 |\n---\nЖ end 😀";
+        let starts: Vec<usize> = parse_with_lines(text)
+            .into_iter()
+            .map(|(_, line)| line)
+            .collect();
+        assert_eq!(starts, [0, 2, 6, 10, 13, 15, 18, 19]);
+        // The blocks are those `parse` reads.
+        let blocks: Vec<Block> = parse_with_lines(text)
+            .into_iter()
+            .map(|(block, _)| block)
+            .collect();
+        assert_eq!(blocks, parse(text));
+        assert!(parse_with_lines("").is_empty());
+        assert_eq!(
+            parse_with_lines("\n\n  \nx").last().map(|(_, line)| *line),
+            Some(3)
+        );
     }
 }

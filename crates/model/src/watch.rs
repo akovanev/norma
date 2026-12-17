@@ -62,7 +62,13 @@ impl DiskWatcher {
     /// on a thread of the watcher's, so it must not take long.
     pub fn new(on_change: impl Fn(DiskChange) + Send + 'static) -> io::Result<Self> {
         let watcher = notify::recommended_watcher(move |event: notify::Result<notify::Event>| {
+            // After an error (events that were dropped, say) nothing is
+            // known of what changed, so everything is looked at again.
             let Ok(event) = event else {
+                on_change(DiskChange {
+                    anything: true,
+                    paths: Vec::new(),
+                });
                 return;
             };
             // A file being read is not a file being changed.

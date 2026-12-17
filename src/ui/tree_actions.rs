@@ -432,25 +432,38 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let name = display_name(&path);
-        let mut detail = if path.is_dir() {
-            format!("The folder and everything in it will be moved to the {TRASH}.")
-        } else {
-            format!("The file will be moved to the {TRASH}.")
-        };
-        // What goes to the Trash is the file as it is on disk.
-        let unsaved = self.editor.read(cx).unsaved_paths();
-        if unsaved.iter().any(|unsaved| unsaved.starts_with(&path)) {
-            detail.push_str(" Changes you have not saved will be lost.");
-        }
-        let answer = window.prompt(
-            PromptLevel::Warning,
-            &format!("Delete “{name}”?"),
-            Some(&detail),
-            &[MOVE_TO_TRASH, "Cancel"],
-            cx,
-        );
         cx.spawn_in(window, async move |this, cx| {
+            // The disk is asked what is there, but not on this thread: the
+            // row may be of the git list, which does not know.
+            let is_dir = cx
+                .background_spawn({
+                    let path = path.clone();
+                    async move { path.is_dir() }
+                })
+                .await;
+            let answer = this.update_in(cx, |this, window, cx| {
+                let name = display_name(&path);
+                let mut detail = if is_dir {
+                    format!("The folder and everything in it will be moved to the {TRASH}.")
+                } else {
+                    format!("The file will be moved to the {TRASH}.")
+                };
+                // What goes to the Trash is the file as it is on disk.
+                let unsaved = this.editor.read(cx).unsaved_paths();
+                if unsaved.iter().any(|unsaved| unsaved.starts_with(&path)) {
+                    detail.push_str(" Changes you have not saved will be lost.");
+                }
+                window.prompt(
+                    PromptLevel::Warning,
+                    &format!("Delete “{name}”?"),
+                    Some(&detail),
+                    &[MOVE_TO_TRASH, "Cancel"],
+                    cx,
+                )
+            });
+            let Ok(answer) = answer else {
+                return;
+            };
             if answer.await == Ok(0) {
                 this.update_in(cx, |this, window, cx| this.delete(path, window, cx))
                     .ok();

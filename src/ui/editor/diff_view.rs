@@ -291,6 +291,55 @@ impl Editor {
         }
     }
 
+    /// Follows a file or folder that was renamed from `old` to `new`:
+    /// the comparisons of what was under it are of the files where they
+    /// are now. What git says of them there comes with its next answer
+    /// (`refresh_diffs`).
+    pub(super) fn diffs_renamed(&mut self, old: &Path, new: &Path, cx: &mut Context<Self>) {
+        let mut moved = Vec::new();
+        let mut gone = Vec::new();
+        for diff in &mut self.diffs {
+            let Ok(rest) = diff.source.path.strip_prefix(old) else {
+                continue;
+            };
+            let path = if rest.as_os_str().is_empty() {
+                new.to_path_buf()
+            } else {
+                new.join(rest)
+            };
+            match path.strip_prefix(&diff.source.root) {
+                Ok(inside) => {
+                    diff.source.inside = inside.to_path_buf();
+                    diff.source.path = path;
+                    moved.push(diff.id);
+                }
+                // Out of the repository: nothing to compare with there.
+                Err(_) => gone.push(diff.id),
+            }
+        }
+        for id in gone {
+            self.remove_diff(id, cx);
+        }
+        for id in moved {
+            self.read_diff(id, cx);
+        }
+    }
+
+    /// Closes the comparisons of a file that was deleted, or of every
+    /// file in a folder that was, with the file as it was on disk. What
+    /// is staged of it is still there to be compared.
+    pub(super) fn diffs_deleted(&mut self, path: &Path, cx: &mut Context<Self>) {
+        let gone: Vec<FileId> = self
+            .diffs
+            .iter()
+            .filter(|diff| !diff.source.staged && diff.source.path.starts_with(path))
+            .map(|diff| diff.id)
+            .collect();
+        for id in gone {
+            self.remove_diff(id, cx);
+        }
+    }
+
     /// Closes the comparison `id` in every pane.
     pub(super) fn remove_diff(&mut self, id: FileId, cx: &mut Context<Self>) {
         self.diffs.retain(|diff| diff.id != id);

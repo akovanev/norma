@@ -700,10 +700,22 @@ impl Workspace {
         if let Some(file) = workspace {
             self.open_workspace_or_explain(file.clone(), window, cx);
         } else {
-            let folders: Vec<PathBuf> = paths.into_iter().filter(|path| path.is_dir()).collect();
-            if !folders.is_empty() {
-                self.open_folders(folders, window, cx);
-            }
+            // Which of them are folders is asked of the disk, so not on
+            // this thread.
+            cx.spawn_in(window, async move |this, cx| {
+                let folders: Vec<PathBuf> = cx
+                    .background_spawn(async move {
+                        paths.into_iter().filter(|path| path.is_dir()).collect()
+                    })
+                    .await;
+                if !folders.is_empty() {
+                    this.update_in(cx, |this, window, cx| {
+                        this.open_folders(folders, window, cx)
+                    })
+                    .ok();
+                }
+            })
+            .detach();
         }
     }
 
@@ -756,6 +768,32 @@ impl Workspace {
         let chosen = cx.prompt_for_new_path(&directory, Some(&suggested));
         cx.spawn_in(window, async move |this, cx| {
             if let Ok(Ok(Some(file))) = chosen.await {
+                // The panel asked about the name as typed. With the
+                // extension added it may be a file that is there, which
+                // nobody was asked about.
+                let replaced = cx
+                    .background_spawn({
+                        let file = file.clone();
+                        async move { workspace_file::replaced_unasked(&file) }
+                    })
+                    .await;
+                if let Some(replaced) = replaced {
+                    let answer = this.update_in(cx, |_, window, cx| {
+                        window.prompt(
+                            PromptLevel::Warning,
+                            &format!("Replace “{}”?", display_name(&replaced)),
+                            Some("A workspace with this name is already there."),
+                            &["Replace", "Cancel"],
+                            cx,
+                        )
+                    });
+                    let Ok(answer) = answer else {
+                        return;
+                    };
+                    if answer.await != Ok(0) {
+                        return;
+                    }
+                }
                 this.update_in(cx, |this, window, cx| {
                     if let Err(error) = this.save_workspace(file, window, cx) {
                         this.explain(

@@ -489,6 +489,36 @@ pub fn comparing() {
         !ui.tab_titles().contains(&"new.rs ↔ Changes".to_string())
     });
 
+    // A comparison follows its file when that is renamed, and "Open File"
+    // would open it where it is now.
+    let (readme, guide) = (root.join("README.md"), root.join("GUIDE.md"));
+    assert!(ui.tab_titles().contains(&"README.md ↔ Changes".to_string()));
+    fs::rename(&readme, &guide).unwrap();
+    ui.editor(|editor, _, cx| editor.renamed(&readme, &guide, cx));
+    ui.draw();
+    assert!(ui.tab_titles().contains(&"GUIDE.md ↔ Changes".to_string()));
+    assert!(!ui.tab_titles().contains(&"README.md ↔ Changes".to_string()));
+    // With the file deleted, the comparison with it goes; the ones of
+    // what is staged stay.
+    let staged = |ui: &mut Ui| {
+        let titles = ui.tab_titles();
+        titles
+            .iter()
+            .filter(|title| title.ends_with("↔ Staged"))
+            .count()
+    };
+    let before = staged(&mut ui);
+    assert!(before > 0);
+    fs::remove_file(&guide).unwrap();
+    ui.editor(|editor, _, cx| editor.deleted(&guide, cx));
+    ui.draw();
+    assert!(
+        !ui.tab_titles()
+            .iter()
+            .any(|title| title.contains("GUIDE.md"))
+    );
+    assert_eq!(staged(&mut ui), before);
+
     // Quitting has nothing to ask about: nothing here is unsaved.
     assert!(ui.workspace(|workspace, window, cx| workspace.may_close(window, cx)));
     // Other folders: the tabs of changes go with the files.

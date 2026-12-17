@@ -51,6 +51,19 @@ pub fn with_extension(path: PathBuf) -> PathBuf {
     name.into()
 }
 
+/// The file that saving as `chosen` would replace without the save panel
+/// having asked: the panel looked at the name as it was typed, and the
+/// extension is added after. Reads the disk; call it from a background
+/// thread.
+pub fn replaced_unasked(chosen: &Path) -> Option<PathBuf> {
+    if is_workspace_file(chosen) {
+        return None;
+    }
+    let file = with_extension(chosen.to_path_buf());
+    // A link that leads nowhere is still something there.
+    file.symlink_metadata().is_ok().then_some(file)
+}
+
 /// Writes the workspace file `file` listing `folders`, which must be
 /// absolute, as must `file`.
 pub fn save(file: &Path, folders: &[PathBuf]) -> io::Result<()> {
@@ -130,6 +143,22 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("orion-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn knows_what_the_save_panel_did_not_ask_about() {
+        let dir = temp_dir("replaced-unasked");
+        let team = dir.join("team.orion-workspace");
+        fs::write(&team, "{}").unwrap();
+
+        // The panel saw "team", which is not there; the file is.
+        assert_eq!(replaced_unasked(&dir.join("team")), Some(team.clone()));
+        // The panel asked about this one itself.
+        assert_eq!(replaced_unasked(&team), None);
+        // Nothing to replace.
+        assert_eq!(replaced_unasked(&dir.join("other")), None);
+
+        fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

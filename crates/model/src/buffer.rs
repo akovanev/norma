@@ -55,7 +55,13 @@ pub fn load(path: &Path) -> io::Result<Loaded> {
     if bytes.contains(&0) {
         return Ok(Loaded::Binary);
     }
-    file.read_to_end(&mut bytes)?;
+    // The file may have grown since its size was asked for (a log being
+    // written, say); no more than the limit is ever read.
+    file.take(MAX_FILE_SIZE + 1 - bytes.len() as u64)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_FILE_SIZE {
+        return Ok(Loaded::TooLarge(bytes.len() as u64));
+    }
     if bytes.contains(&0) {
         return Ok(Loaded::Binary);
     }

@@ -689,6 +689,7 @@ impl Editor {
         for id in moved {
             self.want_base(id, cx);
         }
+        self.diffs_renamed(old, new, cx);
         cx.notify();
     }
 
@@ -704,6 +705,7 @@ impl Editor {
         for id in gone {
             self.remove(id, cx);
         }
+        self.diffs_deleted(path, cx);
     }
 
     // ---- Drawing ----

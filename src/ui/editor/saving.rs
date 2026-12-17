@@ -196,6 +196,7 @@ impl Editor {
         };
         file.writing = false;
         let next = file.next_write.take();
+        let read_again = std::mem::take(&mut file.read_again);
         match result {
             Ok(Some(stamp)) => {
                 file.stamp = Some(stamp);
@@ -234,6 +235,49 @@ impl Editor {
             }
             Some(write) => self.start_write(id, write, window, cx),
             None => {}
+        }
+        if read_again {
+            self.load(id, cx);
+        }
+    }
+
+    // ---- Taking changes back ----
+
+    /// Gives up what is not saved in the open files at `paths`, which are
+    /// about to be put back as git has them: nothing more of what was
+    /// typed is written, by itself or after the write going on. Follow it
+    /// with [`Editor::read_again`] once the files are as they should be.
+    pub fn drop_changes(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        for file in &mut self.files {
+            if !paths.contains(&file.path) {
+                continue;
+            }
+            file.auto_save = None;
+            file.next_write = None;
+            file.problem = None;
+            if let Some(buffer) = file.buffer_mut() {
+                let point = buffer.save_point();
+                buffer.mark_saved(point);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Reads the open files at `paths` again from disk, where something
+    /// has just put other text. One that is being written is read when
+    /// that is done.
+    pub fn read_again(&mut self, paths: &[PathBuf], cx: &mut Context<Self>) {
+        let ids: Vec<FileId> = self
+            .files
+            .iter_mut()
+            .filter(|file| paths.contains(&file.path))
+            .map(|file| {
+                file.read_again = file.writing;
+                file.id
+            })
+            .collect();
+        for id in ids {
+            self.load(id, cx);
         }
     }
 

@@ -3,14 +3,12 @@
 use gpui::{KeyBinding, Menu, MenuItem, NoAction, OsAction};
 
 use super::actions::*;
-use crate::model::settings::ThemeChoice;
 
 /// What the menus show with a tick.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
 pub struct MenuState {
     pub word_wrap: bool,
     pub wrap_tabs: bool,
-    pub theme: ThemeChoice,
 }
 
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -46,11 +44,16 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(main("cmd-g", "f3"), FindNext, None),
         KeyBinding::new(main("cmd-shift-g", "shift-f3"), FindPrevious, None),
         KeyBinding::new("alt-z", ToggleWordWrap, None),
+        KeyBinding::new(main("cmd-alt-[", "ctrl-shift-["), Fold, None),
+        KeyBinding::new(main("cmd-alt-]", "ctrl-shift-]"), Unfold, None),
+        KeyBinding::new(main("cmd-k cmd-0", "ctrl-k ctrl-0"), FoldAll, None),
+        KeyBinding::new(main("cmd-k cmd-j", "ctrl-k ctrl-j"), UnfoldAll, None),
         KeyBinding::new(main("cmd-\\", "ctrl-\\"), SplitEditor, None),
         KeyBinding::new("ctrl-`", ToggleTerminal, None),
         KeyBinding::new("ctrl-shift-`", NewTerminal, None),
         KeyBinding::new(main("cmd-shift-e", "ctrl-shift-e"), ShowExplorer, None),
         KeyBinding::new("ctrl-shift-g", ShowGit, None),
+        KeyBinding::new(main("cmd-,", "ctrl-,"), OpenSettings, None),
         // Two keys, one after the other.
         KeyBinding::new(
             main("cmd-k cmd-right", "ctrl-k ctrl-right"),
@@ -81,6 +84,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     for keys in [undo, redo, cut, copy, select_all] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("FindInput")));
     }
+    // And while typing the message of a commit, where pasting goes into
+    // the message.
+    for keys in [undo, redo, cut, copy, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, Some("CommitMessage")));
+    }
 
     // In a terminal the keys are the shell's. Where the main modifier is
     // Ctrl, that is all of the shortcuts above: Ctrl+C there stops a
@@ -96,6 +104,20 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         bindings.push(KeyBinding::new("ctrl-shift-c", Copy, terminal));
         bindings.push(KeyBinding::new("ctrl-shift-v", Paste, terminal));
     }
+
+    // The Settings window is closed as a file is, or with Escape. The
+    // shortcuts that change the text do nothing there: the file is in the
+    // window behind it.
+    let settings = Some("Settings");
+    for keys in [undo, redo, cut, copy, paste, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, settings));
+    }
+    bindings.push(KeyBinding::new(
+        main("cmd-w", "ctrl-w"),
+        CloseSettings,
+        settings,
+    ));
+    bindings.push(KeyBinding::new("escape", CloseSettings, settings));
 
     // Keys that mean something only while the text has the focus.
     let editor = Some("Editor");
@@ -187,39 +209,41 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::action("Word Wrap", ToggleWordWrap).checked(state.word_wrap),
         MenuItem::action("Wrap Tabs", ToggleWrapTabs).checked(state.wrap_tabs),
         MenuItem::separator(),
+        MenuItem::action("Fold", Fold),
+        MenuItem::action("Unfold", Unfold),
+        MenuItem::action("Fold All", FoldAll),
+        MenuItem::action("Unfold All", UnfoldAll),
+        MenuItem::separator(),
         MenuItem::action("Split Editor Right", SplitEditor),
-        MenuItem::action("Focus Next Pane", FocusNextPane),
-        MenuItem::action("Focus Previous Pane", FocusPreviousPane),
         MenuItem::separator(),
         MenuItem::action("Explorer", ShowExplorer),
         MenuItem::action("Source Control", ShowGit),
         MenuItem::action("Terminal", ToggleTerminal),
     ]);
     let terminal = Menu::new("Terminal").items([MenuItem::action("New Terminal", NewTerminal)]);
-    let settings = Menu::new("Settings").items([
-        MenuItem::action("Theme: System", UseSystemTheme)
-            .checked(state.theme == ThemeChoice::System),
-        MenuItem::action("Theme: Dark", UseDarkTheme).checked(state.theme == ThemeChoice::Dark),
-        MenuItem::action("Theme: Light", UseLightTheme).checked(state.theme == ThemeChoice::Light),
-    ]);
+    let settings = MenuItem::action("Settings…", OpenSettings);
     if cfg!(target_os = "macos") {
         vec![
-            // On macOS the first menu is the application menu.
-            Menu::new("Orion").items([MenuItem::action("Quit Orion", Quit)]),
+            // On macOS the first menu is the application menu, which is
+            // where the settings are looked for.
+            Menu::new("Orion").items([
+                settings,
+                MenuItem::separator(),
+                MenuItem::action("Quit Orion", Quit),
+            ]),
             Menu::new("File").items(file),
             edit,
             view,
             terminal,
-            settings,
         ]
     } else {
-        file.extend([MenuItem::separator(), MenuItem::action("Exit", Quit)]);
-        vec![
-            Menu::new("File").items(file),
-            edit,
-            view,
-            terminal,
+        // Without an application menu, they are at the end of File.
+        file.extend([
+            MenuItem::separator(),
             settings,
-        ]
+            MenuItem::separator(),
+            MenuItem::action("Exit", Quit),
+        ]);
+        vec![Menu::new("File").items(file), edit, view, terminal]
     }
 }

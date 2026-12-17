@@ -5,6 +5,7 @@ pub mod git_view;
 pub mod layout;
 mod menu_bar;
 mod resize;
+pub mod settings;
 pub mod sidebar;
 pub mod terminal;
 pub(crate) mod theme;

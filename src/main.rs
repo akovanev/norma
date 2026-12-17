@@ -6,6 +6,9 @@ use gpui_platform::application;
 use orion::{model::settings, ui::workspace::Workspace};
 
 fn main() {
+    // Before the system reads what it puts in the menus.
+    orion::app::keep_edit_menu_plain();
+
     // `orion <folder>...` opens those folders straight away, and
     // `orion <file>.orion-workspace` opens that workspace.
     let paths: Vec<_> = std::env::args_os()
@@ -36,7 +39,7 @@ fn main() {
         cx.open_window(options, move |window, cx| {
             let workspace = cx.new(|cx| {
                 let mut workspace = Workspace::new(window, cx);
-                workspace.use_settings(settings_file.clone(), settings, window, cx);
+                workspace.use_settings(settings_file.clone(), settings, cx);
                 workspace.watch_disk(cx);
                 workspace.open_paths(paths, window, cx);
                 workspace
@@ -50,8 +53,18 @@ fn main() {
         })
         .detach_and_log_err(cx);
 
-        // One window for now, so closing it ends the app on every platform.
-        cx.on_window_closed(|cx, _| cx.quit()).detach();
+        // Closing the main window ends the app on every platform; closing
+        // the Settings window does not.
+        cx.on_window_closed(|cx, _| {
+            let main_is_open = cx
+                .windows()
+                .iter()
+                .any(|window| window.downcast::<Workspace>().is_some());
+            if !main_is_open {
+                cx.quit();
+            }
+        })
+        .detach();
         cx.activate(true);
     });
 }

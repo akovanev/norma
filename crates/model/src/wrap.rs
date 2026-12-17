@@ -29,6 +29,19 @@ impl RowMap {
         Self { first }
     }
 
+    /// Makes the map from the number of rows each line takes, in order,
+    /// where a line that is folded away takes none.
+    pub fn with_hidden(rows_of_lines: impl Iterator<Item = usize>) -> Self {
+        let mut first = Vec::with_capacity(rows_of_lines.size_hint().0 + 1);
+        let mut row = 0u32;
+        first.push(row);
+        for rows in rows_of_lines {
+            row = row.saturating_add(rows as u32);
+            first.push(row);
+        }
+        Self { first }
+    }
+
     /// How many lines the map is for.
     pub fn line_count(&self) -> usize {
         self.first.len() - 1
@@ -40,7 +53,8 @@ impl RowMap {
     }
 
     /// The first row of line `line`. A line past the end is given the row
-    /// after the last.
+    /// after the last, and one that is folded away the row of the next line
+    /// that is not.
     pub fn first_row(&self, line: usize) -> usize {
         self.first[line.min(self.line_count())] as usize
     }
@@ -51,15 +65,17 @@ impl RowMap {
     }
 
     /// The line that row `row` is part of, and which of its rows it is,
-    /// from 0. A row past the end is given the last row of the last line.
+    /// from 0. A row past the end is given the last row of the last line
+    /// that is not folded away.
     pub fn line_at(&self, row: usize) -> (usize, usize) {
         let lines = self.line_count();
         if lines == 0 {
             return (0, 0);
         }
         let row = row.min(self.row_count().saturating_sub(1)) as u32;
-        // The last line that starts at or before the row.
-        let line = self.first[..lines].partition_point(|first| *first <= row) - 1;
+        // The last line that starts at or before the row. Lines folded
+        // away just before it start at the same row, and come first.
+        let line = (self.first[..lines].partition_point(|first| *first <= row)).saturating_sub(1);
         (line, (row - self.first[line]) as usize)
     }
 }
@@ -108,6 +124,23 @@ mod tests {
         let nothing = RowMap::new(std::iter::empty());
         assert_eq!(nothing.row_count(), 0);
         assert_eq!(nothing.line_at(0), (0, 0));
+    }
+
+    #[test]
+    fn lines_folded_away_take_no_rows() {
+        // Six lines: the second and third are folded away under the
+        // first, the fourth takes two rows, the last is under the fifth.
+        let map = RowMap::with_hidden([1, 0, 0, 2, 1, 0].into_iter());
+        assert_eq!(map.line_count(), 6);
+        assert_eq!(map.row_count(), 4);
+        let places: Vec<(usize, usize)> = (0..4).map(|row| map.line_at(row)).collect();
+        assert_eq!(places, [(0, 0), (3, 0), (3, 1), (4, 0)]);
+        // A line folded away is given the row of the next one in view.
+        let rows: Vec<usize> = (0..6).map(|line| map.first_row(line)).collect();
+        assert_eq!(rows, [0, 1, 1, 1, 3, 4]);
+        assert_eq!(map.rows_of(1), 0);
+        assert_eq!(map.rows_of(3), 2);
+        assert_eq!(map.line_at(99), (4, 0));
     }
 
     #[test]

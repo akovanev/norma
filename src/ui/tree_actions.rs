@@ -14,6 +14,7 @@ use gpui::{
 
 use super::{
     alert,
+    git_view::GitTarget,
     sidebar::{Sidebar, SidebarEvent},
     theme::theme,
 };
@@ -23,7 +24,7 @@ use crate::{
 };
 
 /// Where deleted things go on this system.
-const TRASH: &str = if cfg!(target_os = "macos") {
+pub(crate) const TRASH: &str = if cfg!(target_os = "macos") {
     "Trash"
 } else {
     "Recycle Bin"
@@ -45,6 +46,14 @@ pub enum TreeCommand {
     Reveal,
     AddFolder,
     RemoveFolder,
+    // In the list of what git says is changed.
+    OpenFile,
+    Stage,
+    Unstage,
+    Discard,
+    StageAll,
+    UnstageAll,
+    DiscardAll,
 }
 
 impl TreeCommand {
@@ -59,6 +68,13 @@ impl TreeCommand {
             Self::Reveal => "Show in File Explorer",
             Self::AddFolder => "Add Folder to Workspace…",
             Self::RemoveFolder => "Remove Folder from Workspace",
+            Self::OpenFile => "Open File",
+            Self::Stage => "Stage Changes",
+            Self::Unstage => "Unstage Changes",
+            Self::Discard => "Discard Changes…",
+            Self::StageAll => "Stage All Changes",
+            Self::UnstageAll => "Unstage All Changes",
+            Self::DiscardAll => "Discard All Changes…",
         }
     }
 }
@@ -80,6 +96,8 @@ pub struct ContextMenu {
     pub position: Point<Pixels>,
     /// The row it was opened on, or `None` for the empty part of the sidebar.
     pub target: Option<Target>,
+    /// The row of the list of changes it was opened on, if it was on one.
+    pub git: Option<GitTarget>,
     /// The items, top to bottom; `None` is a dividing line.
     pub items: Vec<Option<TreeCommand>>,
 }
@@ -162,6 +180,7 @@ impl Sidebar {
         self.context_menu = Some(ContextMenu {
             position,
             target,
+            git: None,
             items,
         });
         cx.notify();
@@ -194,7 +213,8 @@ impl Sidebar {
                 ClipboardItem::new_string(target.path.to_string_lossy().into_owned()),
             ),
             (TreeCommand::Reveal, Some(target)) => cx.reveal_path(&target.path),
-            (_, None) => {}
+            // The rest are for the list of changes; see `run_git_command`.
+            (_, _) => {}
         }
     }
 
@@ -351,7 +371,12 @@ impl Sidebar {
     }
 
     /// Asks whether to delete `path`, and does it if the answer is yes.
-    fn confirm_delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn confirm_delete(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let name = display_name(&path);
         let mut detail = if path.is_dir() {
             format!("The folder and everything in it will be moved to the {TRASH}.")
@@ -404,7 +429,7 @@ impl Sidebar {
     }
 
     /// Brings the window up to date after `path` was deleted.
-    fn deleted(&mut self, path: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn deleted(&mut self, path: &Path, cx: &mut Context<Self>) {
         if self
             .selected
             .as_ref()
@@ -418,11 +443,13 @@ impl Sidebar {
         if let Some(dir) = path.parent() {
             self.refresh(dir, cx);
         }
+        // One change fewer, if git knew of it.
+        self.refresh_git(cx);
         cx.notify();
     }
 
     /// Reads the folder `dir` again wherever the tree shows it.
-    fn refresh(&mut self, dir: &Path, cx: &mut Context<Self>) {
+    pub(crate) fn refresh(&mut self, dir: &Path, cx: &mut Context<Self>) {
         for read in self.tree.refresh(dir) {
             self.load(read, cx);
         }
@@ -439,6 +466,7 @@ impl Sidebar {
                 return div().my_1().h(px(1.)).bg(theme.border).into_any_element();
             };
             let target = menu.target.clone();
+            let git = menu.git.clone();
             div()
                 .id(("context-item", index))
                 .px_3()
@@ -447,7 +475,10 @@ impl Sidebar {
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.context_menu = None;
                     cx.notify();
-                    this.run_tree_command(command, target.clone(), window, cx);
+                    match git.clone() {
+                        Some(git) => this.run_git_command(command, git, window, cx),
+                        None => this.run_tree_command(command, target.clone(), window, cx),
+                    }
                 }))
                 .child(command.label())
                 .into_any_element()

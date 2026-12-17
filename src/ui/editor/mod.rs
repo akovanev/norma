@@ -13,6 +13,7 @@
 //! - `display` is how a line is drawn and measured.
 //! - `commands` is what the keyboard, mouse and menus do to the text.
 //! - `find` is the bar for finding and replacing text in the file.
+//! - `folding` folds parts of the text away under their first line.
 //! - `input` receives typed text from the system, including text composed
 //!   with dead keys or an input method.
 //! - `saving` writes changes to disk, by itself a moment after each one,
@@ -21,6 +22,7 @@
 mod commands;
 pub(crate) mod display;
 mod find;
+mod folding;
 mod input;
 mod panes;
 mod rows;
@@ -45,8 +47,8 @@ use self::panes::PaneResize;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
 use self::{
     display::{
-        CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, LINE_HEIGHT, NOTES_HEIGHT, display_colors,
-        display_offset, display_text, gutter_width, shape,
+        CHAR_WIDTH, CODE_FONT, FONT_SIZE, Gutter, LINE_HEIGHT, NOTES_HEIGHT, RowMark,
+        display_colors, display_offset, display_text, gutter_width, shape,
     },
     find::Find,
     rows::{RIGHT_MARGIN, Rows, TextArea, piece, row_top},
@@ -59,7 +61,7 @@ use super::{
 use crate::model::{
     buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, ReadOnly, Selection},
     file_ops::{self, Stamp},
-    find as find_model,
+    find as find_model, fold,
     syntax::{Highlighter, Language, TokenKind},
     watch::DiskChange,
     wrap,
@@ -95,6 +97,8 @@ pub struct OpenFile {
     next_write: Option<Write>,
     /// Waits a moment after the last change, then saves.
     auto_save: Option<Task<()>>,
+    /// The file is to be read again once the write going on is done.
+    read_again: bool,
 }
 
 pub enum Content {
@@ -121,6 +125,7 @@ impl OpenFile {
             writing: false,
             next_write: None,
             auto_save: None,
+            read_again: false,
         }
     }
 
@@ -742,12 +747,17 @@ impl Editor {
         let top_line = tab.rows.line_at((-offset.y / px(LINE_HEIGHT)) as usize).0;
         let wrap_width = word_wrap.then(|| width - gutter_width - px(RIGHT_MARGIN));
         let rewrapped = tab.rows.set_width(wrap_width);
+        let refolded = tab.rows.refolded();
         tab.rows.refresh(buffer, cx);
-        if rewrapped {
+        // The caret is never in a line that is folded away: whatever put
+        // it there (another pane, undo, Select All) unfolds the line.
+        tab.rows
+            .reveal(buffer, buffer.clamp(tab.selection.head).line, cx);
+        if rewrapped || refolded {
             // The line that was at the top stays there, whichever row it is
             // on now; wrapped text does not scroll sideways.
             offset.y = -row_top(tab.rows.first_row(top_line));
-            if tab.rows.wraps() {
+            if rewrapped && tab.rows.wraps() {
                 offset.x = px(0.);
             }
             scroll.set_offset(offset);
@@ -772,15 +782,15 @@ impl Editor {
             list
         } else {
             // Make every row as wide as the widest line, and scroll sideways.
-            list.with_width_from_item(Some(buffer.widest_line()))
+            list.with_width_from_item(Some(tab.rows.widest_row(buffer)))
                 .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
         };
         Some(list.into_any_element())
     }
 
-    /// The line number to draw beside each of the rows `rows` of the pane
-    /// `pane`: none for a row that carries a line on.
-    pub(super) fn row_numbers(&self, pane: PaneId, rows: Range<usize>) -> Vec<Option<usize>> {
+    /// What to draw in the gutter beside each of the rows `rows` of the
+    /// pane `pane`: nothing for a row that carries a line on.
+    fn row_marks(&self, pane: PaneId, rows: Range<usize>) -> Vec<Option<RowMark>> {
         let shown = self
             .pane_index(pane)
             .and_then(|index| self.shown_at(index))
@@ -791,7 +801,14 @@ impl Editor {
         let count = tab.rows.count(buffer);
         rows.map(|row| {
             let (line, row_in_line) = tab.rows.line_at(row);
-            (row < count && row_in_line == 0).then_some(line + 1)
+            (row < count && row_in_line == 0).then(|| RowMark {
+                number: line + 1,
+                folded: if tab.rows.is_folded(line) {
+                    Some(true)
+                } else {
+                    fold::can_fold(buffer, line).then_some(false)
+                },
+            })
         })
         .collect()
     }
@@ -988,6 +1005,17 @@ impl Editor {
                                 .bg(theme.selection),
                         )
                     });
+            // Says that there is more under this line, folded away.
+            let more = (last_row && rows.is_folded(index)).then(|| {
+                div()
+                    .flex_none()
+                    .ml_1()
+                    .px_1()
+                    .rounded_sm()
+                    .bg(theme.hover)
+                    .text_color(theme.text_muted)
+                    .child("⋯")
+            });
             let caret = head.zip(shaped.as_ref()).map(|(head, shaped)| {
                 div()
                     .absolute()
@@ -1014,6 +1042,7 @@ impl Editor {
                             .whitespace_nowrap()
                             .child(StyledText::new(text).with_highlights(colors)),
                     )
+                    .children(more)
                     .children(caret),
             );
         }
@@ -1102,7 +1131,7 @@ impl Editor {
                     not_saved.map(|note| div().truncate().text_color(theme.warning).child(note)),
                 )
         });
-        area.child(self.render_tabs(index, cx))
+        area.child(self.render_tab_row(index, cx))
             .child(
                 div()
                     .relative()

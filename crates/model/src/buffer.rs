@@ -208,6 +208,22 @@ struct Edit {
     inserted: String,
 }
 
+/// A change to which lines a buffer has, for whatever keeps the numbers of
+/// some lines to follow them: the lines from `first` on, `removed` more
+/// after it, were replaced by `first` and `added` more.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct LineEdit {
+    pub first: usize,
+    pub removed: usize,
+    pub added: usize,
+    /// The last of the lines replaced is whole at the end of what replaced
+    /// them: the change ended right before it.
+    pub keeps_last: bool,
+}
+
+/// How many changes to its lines a buffer remembers.
+const LINE_EDITS_KEPT: usize = 256;
+
 /// The text of a file, as a list of lines that can be edited.
 #[derive(Debug)]
 pub struct Buffer {
@@ -234,6 +250,12 @@ pub struct Buffer {
     /// The first line changed since [`Buffer::take_changed_from`] was last
     /// called.
     changed_from: Option<usize>,
+    /// The latest changes to which lines there are, each with the revision
+    /// it made, oldest first.
+    line_edits: std::collections::VecDeque<(u64, LineEdit)>,
+    /// The revision made by the newest change that is no longer in
+    /// `line_edits`.
+    line_edits_from: u64,
 }
 
 impl Buffer {
@@ -270,6 +292,8 @@ impl Buffer {
             undo_group_closed: false,
             revision: 0,
             changed_from: None,
+            line_edits: std::collections::VecDeque::new(),
+            line_edits_from: 0,
         };
         buffer.find_widest_line();
         buffer
@@ -459,6 +483,18 @@ impl Buffer {
         self.changed_from.take()
     }
 
+    /// The changes to which lines there are that were made after the
+    /// buffer was at `revision`, oldest first. `None` when that is too long
+    /// ago for them all to be known.
+    pub fn line_edits_since(&self, revision: u64) -> Option<impl Iterator<Item = &LineEdit>> {
+        (revision >= self.line_edits_from).then(|| {
+            self.line_edits
+                .iter()
+                .filter(move |(made, _)| *made > revision)
+                .map(|(_, edit)| edit)
+        })
+    }
+
     /// Whether the buffer differs from what was last saved or loaded.
     pub fn is_dirty(&self) -> bool {
         self.undo.last().map(|edit| edit.id) != self.saved_edit
@@ -555,6 +591,7 @@ impl Buffer {
             self.changed_from
                 .map_or(start.line, |line| line.min(start.line)),
         );
+        let removed_lines = end.line - start.line;
         let prefix = &self.lines[start.line].text[..start.offset];
         let suffix = &self.lines[end.line].text[end.offset..];
         let last_ending = self.lines[end.line].ending;
@@ -578,6 +615,20 @@ impl Buffer {
         let old_range = start.line..end.line + 1;
         let new_count = new_lines.len();
         self.lines.splice(old_range.clone(), new_lines);
+        if removed_lines > 0 || new_count > 1 {
+            if self.line_edits.len() == LINE_EDITS_KEPT
+                && let Some((made, _)) = self.line_edits.pop_front()
+            {
+                self.line_edits_from = made;
+            }
+            let edit = LineEdit {
+                first: start.line,
+                removed: removed_lines,
+                added: new_count - 1,
+                keeps_last: end.offset == 0,
+            };
+            self.line_edits.push_back((self.revision, edit));
+        }
 
         // Keep track of the widest line without measuring every line again,
         // unless the widest one was changed and may have become narrower.

@@ -22,6 +22,27 @@ pub(crate) const ROW_HEIGHT: f32 = 22.;
 pub(crate) const INDENT: f32 = 12.;
 pub(crate) const MENU_BAR_HEIGHT: f32 = 28.;
 
+/// How wide the button at the end of a pane's row of tabs is.
+pub const TAB_BUTTON_WIDTH: f32 = 34.;
+
+/// The Settings window, which is not resized.
+pub const SETTINGS_SIZE: (f32, f32) = (440., 230.);
+pub(crate) const SETTINGS_PADDING: f32 = 20.;
+/// The name of a group of settings, and the line under it that says what
+/// they are for.
+pub(crate) const SETTINGS_HEADING_HEIGHT: f32 = 24.;
+pub(crate) const SETTINGS_NOTE_HEIGHT: f32 = 28.;
+pub(crate) const SETTINGS_ROW_HEIGHT: f32 = 30.;
+
+/// Vertical centre of the row of the theme at `index` in the Settings
+/// window. For tests that click on them.
+pub fn settings_row_center_y(index: usize) -> f32 {
+    SETTINGS_PADDING
+        + SETTINGS_HEADING_HEIGHT
+        + SETTINGS_NOTE_HEIGHT
+        + SETTINGS_ROW_HEIGHT * (index as f32 + 0.5)
+}
+
 /// Vertical centre of the tree row at `index`, before any scrolling. For
 /// tests that click on rows.
 pub fn row_center_y(index: usize, in_window_menu: bool) -> f32 {

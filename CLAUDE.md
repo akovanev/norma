@@ -43,7 +43,10 @@ both (`default-members`).
     inside; `Highlighter` keeps those.
   - `find.rs` — every place some text is in a buffer, with or without
     regard to capitals and whole words.
-  - `wrap.rs` — which rows each line takes when long lines are wrapped.
+  - `wrap.rs` — which rows each line takes when long lines are wrapped,
+    or folded away.
+  - `fold.rs` — what can be folded away under a line (by how the lines
+    are indented), and which lines are folded.
   - `watch.rs` — hears of changes other programs make in the open folders
     (the `notify` crate), on a thread of its own.
   - `file_tree.rs` — the tree of open folders, as a flat list of visible rows.
@@ -53,7 +56,8 @@ both (`default-members`).
   - `settings.rs` — what the user chose for the whole app (the theme), kept
     in a JSON file between runs.
   - `git.rs` — what git says of a folder: runs the `git` program
-    (`status --porcelain=v2`), and stages and unstages. Blocking.
+    (`status --porcelain=v2`), and stages, unstages, discards, commits
+    and pushes. Blocking.
   - `terminal.rs` and `terminal/` — a shell and the screen it draws on
     (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
     of its own per terminal; keys as the bytes a terminal sends.
@@ -65,22 +69,30 @@ both (`default-members`).
     Explorer and Git, the tree, its selection (which follows the file
     being shown), reading folders. `tree_actions.rs` is its context menu
     and what the items do. `git_view.rs` is the colours git gives the
-    names in the tree and the list of staged and changed files.
+    names in the tree, the list of staged and changed files with its own
+    items of that menu, and the message and buttons that commit and push.
   - `terminal.rs` — the `TerminalPanel` view under the text: tabs, the +
     and × buttons, the `Screen` element that draws a terminal, keys,
     selection.
   - `resize.rs` — the strips along the lines between parts of the window
     (`grip`) and hearing the mouse while one is dragged (`follow`).
   - `theme.rs` — the dark and the light colours, and which is in use.
+  - `settings.rs` — the `SettingsPanel` view, the root of the Settings
+    window (Orion → Settings… on macOS, File → Settings… elsewhere): the
+    list of themes.
   - `editor/` — the `Editor` view: `mod.rs` (the open files, the panes
     and their tabs, opening, drawing), `panes.rs` (splitting, going from
     pane to pane, moving tabs between them), `tabs.rs` (the row of tabs
     above the text, and dragging them), `rows.rs` (the rows the text is
     drawn in, wrapped or not, and places on screen), `saving.rs`
     (auto-save, Save, closing, quitting), `commands.rs` (keys, mouse,
-    clipboard), `find.rs` (the find and replace bar), `input.rs` (typed
-    text from the system), `display.rs` (how a line is drawn and measured).
+    clipboard), `find.rs` (the find and replace bar), `folding.rs`
+    (folding from the gutter, the menu and the keyboard), `input.rs`
+    (typed text from the system), `display.rs` (how a line is drawn and
+    measured, and the gutter).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
+  `system_menu.rs` keeps macOS from adding AutoFill and Start Dictation to
+  the Edit menu (the only use of `objc2`).
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
 
 ## Rules that are easy to break
@@ -110,9 +122,20 @@ both (`default-members`).
   bar, the tree or a menu. Element ids and hover groups inside a pane
   must include the pane, or two panes share state.
 - **Places on screen go through `Rows`** (`place_of`, `position_at`), never
-  `LINE_HEIGHT * line`: with word wrap a line takes several rows. Call
-  `rows.refresh` first when the text may have changed since the last
-  frame.
+  `LINE_HEIGHT * line`: with word wrap a line takes several rows, and one
+  that is folded away takes none. Call `rows.refresh` first when the text
+  may have changed since the last frame.
+- **Which lines are folded is kept by the `Tab`, in its `Rows`**, as the
+  first line of each folded part; what is under it is worked out from the
+  text each time (`fold::region_end`). The folds follow the text through
+  `Buffer::line_edits_since`, which `Buffer::splice` feeds. **The caret is
+  never left in a line that is folded away**: the arrows go past it
+  (`move_caret`), folding moves the caret out (`change_folds`), and
+  anything else that puts it there unfolds the line (`Rows::reveal`, in
+  `reveal_caret` and when drawing).
+- The marks that fold are drawn in the gutter's right padding and clicked
+  by position (`fold_mark_at`); the gutter is no wider for them, so the
+  places the tests click in the text stay where they were.
 - **How lines wrap depends on the pane's width, known only after
   layout.** That is why the list of rows is built in `TextArea::prepaint`
   and not in `render`.
@@ -158,6 +181,15 @@ both (`default-members`).
 - **Only `main.rs` gives the workspace a settings file** (`use_settings`),
   so the UI test never reads or writes the settings of whoever runs it;
   the harness sets the dark theme whatever the system is.
+- **Discarding asks first, and what it can it keeps.** A changed file goes
+  back as git has it, which can't be undone, so there is a confirmation
+  (`confirm_discard`, a thin wrapper around `discard`); a new file goes to
+  the Trash, never `git clean`. Before git writes a file that is open,
+  `Editor::drop_changes` stops what was typed in it from being saved over
+  what git puts there, and `read_again` shows the result.
+- **The message of a commit is typed outside any text**, in the key
+  context `CommitMessage`: the shortcuts that edit a file do nothing
+  there (`menus.rs`), and Paste goes into the field.
 - **Git is asked on a background thread, one question at a time**
   (`Sidebar::refresh_git`), when the folders change and when the disk is
   heard to change. Changes inside `.git` count only if
@@ -177,8 +209,23 @@ both (`default-members`).
   dragging: the window may have been made smaller since. A grip must be
   the last child of a `relative` element, and is `occlude`d so that the
   press does not also select text under it.
-- The buttons of the terminal panel, the sidebar's switch and the git
-  rows are clicked by position in `tests/ui/`; moving them moves those.
+- The buttons of the terminal panel, the sidebar's switch, the git rows,
+  the split button at the end of a row of tabs and the rows of the
+  Settings window are clicked by position in `tests/ui/`; moving them
+  moves those.
+- **There are two kinds of window.** The main one is found by its root,
+  `Workspace` (`in_workspace`); the Settings window holds nothing of its
+  own and reads the choice from the workspace. A change of theme redraws
+  every window (`cx.refresh_windows()`). The app quits when the main
+  window closes, not when the Settings window does (`main.rs`). Its own
+  key context, `Settings`, closes it on Escape and on the key that closes
+  a file, and binds the shortcuts that change the text to `NoAction`;
+  for the same items chosen from the menu bar, `in_editor` drops actions
+  while the Settings window is the active one. In the headless test the
+  window opened last stays "active" until it is closed, whichever the
+  events are sent to.
+- **The split button is beside the row of tabs, not in it**: the row
+  scrolls, and `pane_tab_bounds` counts its children.
 
 ## Checking UI work
 
@@ -227,8 +274,20 @@ leave the newest step uncommitted and say so.
   x86_64-pc-windows-msvc`), git and terminal included. There the terminal
   runs `powershell` under ConPTY, and Ctrl+K is likely to wait for the
   second key of the pane shortcuts before it reaches the shell.
-- Git: the list shows, stages and unstages; there is no commit, discard,
-  diff, or marks in the gutter. Only `.git/index`, `HEAD` and refs inside
+- Git: the list shows, stages, unstages and discards, and what is staged
+  (or everything, when nothing is) is committed and pushed. There is no
+  pull or fetch, no amending, no diff, and no marks in the gutter. The
+  message of a commit is one line, typed in a field with the limits of
+  the sidebar's name field. A commit is made with the user's own git
+  settings (identity, signing, hooks); what git says when it fails is
+  shown as it is. A push that needs a name or a password that is kept
+  nowhere fails instead of asking; one over ssh with a passphrase and no
+  agent may ask in the terminal the app was started from, or fail. Only
+  the commit and push to a local repository were tried, in the headless
+  window. A file changed in the last second, not yet saved by itself, is
+  committed as it is on disk. What is staged can be unstaged but not
+  discarded in one go. Discard All leaves a new folder that is a
+  repository of its own, and conflicts. Only `.git/index`, `HEAD` and refs inside
   the open folders are watched, so with a linked worktree, or a folder
   that is a subfolder of its repository, what is done to the repository
   elsewhere shows only after a file in the folder changes. A deleted file
@@ -250,6 +309,18 @@ leave the newest step uncommitted and say so.
   runs depends on GPUI's appearance observer, which the headless test
   can't fire; on Windows the frame of the window keeps the system's
   colours whatever is chosen.
+- Folding goes by how the lines are indented, not by brackets or what
+  the language means: a closing brace stays in view under the folded
+  line (an opening brace on a line of its own under a heading is folded
+  away with the body), a function whose heading takes several lines folds in two parts,
+  and a line that starts at the left edge inside a part (a raw string
+  carried on, a `#if`) ends it. The marks in the gutter are always shown,
+  not only under the mouse. Which lines are folded is per tab and not
+  remembered when the file is closed; a file read again after something
+  else changed it keeps the folds at the same line numbers. With lines
+  folded, every line is looked at again after each change, as with Word
+  Wrap. After more than 256 changes to the lines between two frames
+  (never by typing) the folds are dropped.
 - The sizes dragged out (sidebar, panes, panel) are not remembered.
 - Dock → Quit and logout save through GPUI's quit hook (macOS
   `applicationWillTerminate`; read in the source, not tried by hand), but
@@ -318,5 +389,5 @@ leave the newest step uncommitted and say so.
    Wrap and Wrap Tabs, in the workspace file or beside it.
 3. More languages for the colouring; the search, the first lexing and the
    wrapping of a large file off the UI thread.
-4. Git: commit with a message, discard, and a view of what changed in a
-   file. Split downwards.
+4. Git: a view of what changed in a file, marks in the gutter, pull and
+   fetch, a message of several lines. Split downwards.

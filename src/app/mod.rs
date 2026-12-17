@@ -2,10 +2,12 @@
 
 pub mod actions;
 pub mod menus;
+mod system_menu;
 
-use crate::{
-    model::settings::ThemeChoice,
-    ui::{editor::Editor, sidebar::SidebarView, workspace::Workspace},
+pub use system_menu::keep_edit_menu_plain;
+
+use crate::ui::{
+    editor::Editor, settings::SettingsPanel, sidebar::SidebarView, workspace::Workspace,
 };
 use actions::*;
 use gpui::{App, Context, Window};
@@ -98,6 +100,14 @@ pub fn init(cx: &mut App) {
         })
     });
 
+    // Folding parts of the text away.
+    cx.on_action(|_: &Fold, cx| in_editor(cx, |editor, window, cx| editor.fold(window, cx)));
+    cx.on_action(|_: &Unfold, cx| in_editor(cx, |editor, window, cx| editor.unfold(window, cx)));
+    cx.on_action(|_: &FoldAll, cx| in_editor(cx, |editor, window, cx| editor.fold_all(window, cx)));
+    cx.on_action(|_: &UnfoldAll, cx| {
+        in_editor(cx, |editor, window, cx| editor.unfold_all(window, cx))
+    });
+
     // What the sidebar shows, and the panel under the text.
     cx.on_action(|_: &ShowExplorer, cx| {
         in_workspace(cx, |workspace, _, cx| {
@@ -120,21 +130,9 @@ pub fn init(cx: &mut App) {
         })
     });
 
-    // The colours, chosen in the Settings menu.
-    cx.on_action(|_: &UseSystemTheme, cx| {
-        in_workspace(cx, |workspace, window, cx| {
-            workspace.set_theme(ThemeChoice::System, window, cx)
-        })
-    });
-    cx.on_action(|_: &UseDarkTheme, cx| {
-        in_workspace(cx, |workspace, window, cx| {
-            workspace.set_theme(ThemeChoice::Dark, window, cx)
-        })
-    });
-    cx.on_action(|_: &UseLightTheme, cx| {
-        in_workspace(cx, |workspace, window, cx| {
-            workspace.set_theme(ThemeChoice::Light, window, cx)
-        })
+    // What the user chooses for the whole app, in a window of its own.
+    cx.on_action(|_: &OpenSettings, cx| {
+        in_workspace(cx, |workspace, _, cx| workspace.open_settings(cx))
     });
     cx.on_action(|_: &SplitEditor, cx| {
         in_editor(cx, |editor, window, cx| editor.split(window, cx))
@@ -172,11 +170,20 @@ fn in_workspace(
 }
 
 /// Runs `update` on the editor of the workspace window, once the current
-/// event is over.
+/// event is over. Not while the Settings window is the one in front:
+/// Undo chosen from the menu bar there is not meant for the file behind
+/// it. (The shortcuts are stopped earlier, by the key bindings.)
 fn in_editor(
     cx: &mut App,
     update: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
 ) {
+    // What was the active window may have been closed since.
+    let in_settings = cx.active_window().is_some_and(|window| {
+        window.downcast::<SettingsPanel>().is_some() && cx.windows().contains(&window)
+    });
+    if in_settings {
+        return;
+    }
     in_workspace(cx, |workspace, window, cx| {
         workspace
             .editor()

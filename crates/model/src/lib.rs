@@ -5,6 +5,7 @@ pub mod buffer;
 pub mod file_ops;
 pub mod file_tree;
 pub mod find;
+pub mod fold;
 pub mod git;
 pub mod paths;
 pub mod settings;

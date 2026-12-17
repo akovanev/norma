@@ -9,6 +9,7 @@ use gpui::{
 use super::{
     Content, Editor, Goal, OpenFile, PaneId, Tab,
     display::{CHAR_WIDTH, LINE_HEIGHT, gutter_width},
+    folding::fold_mark_at,
     rows::row_top,
     shown_in,
 };
@@ -114,8 +115,9 @@ impl Editor {
         let target = match (motion, rows_down) {
             // Up and down keep to the place across the row they started
             // from, even over rows too short to reach it. Through wrapped
-            // lines they go a row at a time, as the text is seen.
-            (_, Some(rows_down)) if tab.rows.wraps() => {
+            // lines they go a row at a time, as the text is seen, and over
+            // what is folded away.
+            (_, Some(rows_down)) if tab.rows.differ_from_lines() => {
                 let (row, x) = tab.rows.place_of(buffer, head, window, cx);
                 let x = match self.goal {
                     Some(Goal::X(x)) => x,
@@ -157,6 +159,18 @@ impl Editor {
         if rows_down.is_none() {
             self.goal = None;
         }
+        // The caret goes past what is folded away, not into it: on to the
+        // line after, or back to the end of the line it is under.
+        let forward = target > head;
+        let target = match tab.rows.in_view_near(target.line, forward) {
+            Some(line) if line == target.line => target,
+            Some(line) if forward => Position::new(line, 0),
+            Some(line) => buffer.line_end(line),
+            None => match tab.rows.in_view_near(target.line, false) {
+                Some(line) => buffer.line_end(line),
+                None => head,
+            },
+        };
         buffer.close_undo_group();
         tab.selection = if extend {
             Selection {
@@ -200,6 +214,10 @@ impl Editor {
         let Some(buffer) = file.buffer_mut() else {
             return;
         };
+        // A click on the mark beside a line folds it, or unfolds it.
+        if let Some(line) = fold_mark_at(tab, buffer, event.position, cx) {
+            return self.toggle_fold(line, cx);
+        }
         let position = position_at(tab, buffer, event.position, window, cx);
         tab.selection = if event.modifiers.shift {
             // Shift+click extends the selection from where it started.
@@ -250,7 +268,10 @@ impl Editor {
             return;
         };
         let Some(buffer) = file.buffer() else { return };
-        tab.rows.refresh(buffer, cx);
+        // Wherever the caret was put, it is to be seen: a line that is
+        // folded away is shown again.
+        tab.rows
+            .reveal(buffer, buffer.clamp(tab.selection.head).line, cx);
         let scroll = tab.scroll.0.borrow().base_handle.clone();
         let view = scroll.bounds().size;
         if view.height <= px(0.) {

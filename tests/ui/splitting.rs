@@ -29,6 +29,17 @@ pub fn side_by_side() {
     assert_eq!(ui.active_pane(), 1);
     ui.screenshot("split");
 
+    // The button at the end of a pane's row of tabs splits that pane,
+    // whichever has the keyboard: the new one is to its right.
+    let button_y = layout::MENU_BAR_CENTER_Y * 2. + 15.;
+    let left_pane_right = layout::SIDEBAR_WIDTH + 320.;
+    ui.click(left_pane_right - layout::TAB_BUTTON_WIDTH / 2., button_y);
+    assert_eq!(ui.panes(), [["README.md"], ["README.md"], ["README.md"]]);
+    assert_eq!(ui.active_pane(), 1);
+    ui.screenshot("split-by-button");
+    ui.key(shortcut('w'));
+    assert_eq!(ui.panes(), [["README.md"], ["README.md"]]);
+
     // Both panes show the one text: typing in either changes it in both,
     // and it is saved once.
     ui.click(RIGHT_TEXT_LEFT + 1., line_y(0));

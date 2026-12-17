@@ -8,9 +8,9 @@ use std::{
 };
 
 use gpui::{
-    ClipboardItem, Context, HeadlessAppContext, Keystroke, Modifiers, MouseButton, MouseDownEvent,
-    MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window, WindowHandle,
-    point, prelude::*, px, size,
+    AnyWindowHandle, ClipboardItem, Context, HeadlessAppContext, Keystroke, Modifiers, MouseButton,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window,
+    WindowHandle, point, prelude::*, px, size,
 };
 use orion::model::git::PathState;
 use orion::model::settings::ThemeChoice;
@@ -27,6 +27,9 @@ use orion::ui::{
 pub struct Ui {
     pub cx: HeadlessAppContext,
     pub window: WindowHandle<Workspace>,
+    /// The window the mouse, the keys and the screenshots go to: the main
+    /// one, or the Settings window after [`Ui::aim_at_settings`].
+    target: AnyWindowHandle,
     /// A folder for the scenario's files, removed when the scenario ends.
     pub temp: PathBuf,
     /// Prefix of the screenshots this scenario saves.
@@ -56,7 +59,7 @@ impl Ui {
                     // Test the in-window menu on every platform.
                     workspace.set_in_window_menu(true, cx);
                     // The same colours whatever the system is set to.
-                    workspace.set_theme(ThemeChoice::Dark, window, cx);
+                    workspace.set_theme(ThemeChoice::Dark, cx);
                     // Delete for real instead of filling the Trash with test
                     // files.
                     workspace.sidebar().update(cx, |sidebar, _| {
@@ -75,6 +78,7 @@ impl Ui {
         Self {
             cx,
             window,
+            target: window.into(),
             temp,
             name,
         }
@@ -167,17 +171,39 @@ impl Ui {
     /// hit-testing and screenshots.
     pub fn draw(&mut self) {
         self.cx.run_until_parked();
-        self.cx
-            .update_window(self.window.into(), |_, window, cx| {
-                window.draw(cx).clear(cx)
-            })
-            .unwrap();
+        let drawn = self
+            .cx
+            .update_window(self.target, |_, window, cx| window.draw(cx).clear(cx));
+        // The Settings window may just have been closed.
+        if drawn.is_err() {
+            assert_ne!(self.target, self.window.into(), "the main window is gone");
+            self.aim_at_main();
+            self.draw();
+        }
+    }
+
+    /// From now on the mouse, the keys and the screenshots are for the
+    /// Settings window, which has to be open.
+    pub fn aim_at_settings(&mut self) {
+        self.target = self.settings_window().expect("the Settings window");
+        self.draw();
+    }
+
+    /// From now on they are for the main window again.
+    pub fn aim_at_main(&mut self) {
+        self.target = self.window.into();
+        self.draw();
+    }
+
+    /// The Settings window, if it is open.
+    pub fn settings_window(&mut self) -> Option<AnyWindowHandle> {
+        self.workspace(|workspace, _, cx| workspace.settings_window(cx))
     }
 
     pub fn send(&mut self, event: PlatformInput) {
         self.draw();
         self.cx
-            .update_window(self.window.into(), |_, window, cx| {
+            .update_window(self.target, |_, window, cx| {
                 window.dispatch_event(event, cx);
             })
             .unwrap();
@@ -350,7 +376,7 @@ impl Ui {
         self.draw();
         let keystroke = Keystroke::parse(keystroke).unwrap();
         self.cx
-            .update_window(self.window.into(), |_, window, cx| {
+            .update_window(self.target, |_, window, cx| {
                 window.dispatch_keystroke(keystroke, cx)
             })
             .unwrap();
@@ -385,7 +411,7 @@ impl Ui {
         };
         let name = format!("{}-{name}", self.name);
         self.draw();
-        match self.cx.capture_screenshot(self.window.into()) {
+        match self.cx.capture_screenshot(self.target) {
             Ok(image) => image
                 .save(PathBuf::from(dir).join(format!("{name}.png")))
                 .unwrap(),
@@ -725,15 +751,24 @@ impl Ui {
             sidebar
                 .git_rows()
                 .iter()
+                .filter_map(|row| match row {
+                    // The field and the buttons are there for every
+                    // repository.
+                    GitRow::Message { .. } | GitRow::Actions { .. } => None,
+                    row => Some(row),
+                })
                 .map(|row| match row {
                     GitRow::Repo { name, branch } => format!("{name} on {branch}"),
+                    GitRow::Message { .. } | GitRow::Actions { .. } => String::new(),
                     GitRow::Section {
                         staged: true,
                         count,
+                        ..
                     } => format!("staged: {count}"),
                     GitRow::Section {
                         staged: false,
                         count,
+                        ..
                     } => format!("changes: {count}"),
                     GitRow::File {
                         name,
@@ -787,8 +822,15 @@ pub fn shortcut(key: char) -> &'static str {
         ('G', false) => "shift-f3",
         ('\\', true) => "cmd-\\",
         ('\\', false) => "ctrl-\\",
+        (',', true) => "cmd-,",
+        (',', false) => "ctrl-,",
         _ => panic!("no shortcut for {key}"),
     }
+}
+
+/// How wide the sidebar is, for working out where things are beside it.
+pub const fn layout_sidebar_width() -> f32 {
+    layout::SIDEBAR_WIDTH
 }
 
 /// Left edge of the text in the file view, for a file with fewer than ten

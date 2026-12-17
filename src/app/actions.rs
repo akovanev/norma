@@ -32,15 +32,16 @@ actions!(
         SplitEditor,
         FocusNextPane,
         FocusPreviousPane,
-        UseSystemTheme,
-        UseDarkTheme,
-        UseLightTheme,
+        OpenSettings,
         NewTerminal,
         ToggleTerminal,
         ShowExplorer,
         ShowGit
     ]
 );
+
+// In the Settings window, which is closed by keys of its own.
+actions!(settings, [CloseSettings]);
 
 // Keys in the editor, which only mean something while it has the focus.
 actions!(
@@ -76,3 +77,7 @@ actions!(
         SelectPageDown
     ]
 );
+
+// Folding parts of the text away under their first line. They reach the
+// app wherever the keyboard focus is, as the first ones do.
+actions!(orion, [Fold, Unfold, FoldAll, UnfoldAll]);

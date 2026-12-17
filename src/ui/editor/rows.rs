@@ -1,7 +1,8 @@
 //! The rows a file is drawn in. Without word wrap a row is a line; with it,
-//! a line too long for the pane takes several. Everything that converts
-//! between places in the text and places on screen goes through here, so
-//! that it holds either way.
+//! a line too long for the pane takes several. A line that is folded away
+//! under another takes none. Everything that converts between places in
+//! the text and places on screen goes through here, so that it holds
+//! whichever way the text is shown.
 
 use std::ops::Range;
 
@@ -20,6 +21,7 @@ use super::{
 };
 use crate::model::{
     buffer::{Buffer, Position, TAB_WIDTH},
+    fold::Folds,
     wrap::{self, RowMap},
 };
 
@@ -31,10 +33,17 @@ pub(super) const RIGHT_MARGIN: f32 = 16.;
 pub(super) struct Rows {
     /// How wide a row may be; `None` when lines are not wrapped.
     width: Option<Pixels>,
-    /// Which rows each line takes, when lines are wrapped.
+    /// Which rows each line takes, when lines are wrapped or folded away.
     map: Option<RowMap>,
     /// The state of the text that `map` was made from.
     revision: Option<u64>,
+    /// The lines with what follows them folded away.
+    folds: Folds,
+    /// The folds were changed since `map` was made.
+    refolded: bool,
+    /// The widest line that is in view, when the widest of all is folded
+    /// away.
+    widest: Option<usize>,
 }
 
 impl Rows {
@@ -57,24 +66,57 @@ impl Rows {
     }
 
     /// Drops what is known of the lines, to measure them again: the text
-    /// is another text now.
+    /// is another text now. The lines that were folded still are, where
+    /// there is still something under them.
     pub fn forget(&mut self) {
         self.map = None;
         self.revision = None;
     }
 
-    /// Measures the lines again if the text has changed since they were.
-    /// Every line is looked at, but only those too long for a row are
-    /// measured.
+    /// Works out the rows again if the text or the folds have changed
+    /// since they were. Nothing to do for text that is neither wrapped nor
+    /// folded. Otherwise every line is looked at, but only those too long
+    /// for a row are measured.
     pub fn refresh(&mut self, buffer: &Buffer, cx: &App) {
-        let Some(width) = self.width else {
-            return;
-        };
-        if self.revision == Some(buffer.revision()) {
+        let revision = buffer.revision();
+        let changed = self.revision != Some(revision);
+        // The folds move with the lines they are on.
+        if changed
+            && !self.folds.is_empty()
+            && let Some(known) = self.revision
+        {
+            match buffer.line_edits_since(known) {
+                Some(edits) => edits.for_each(|edit| self.folds.follow(edit)),
+                // Too much has happened to tell where they went.
+                None => {
+                    self.folds.clear();
+                }
+            }
+        }
+        if !changed && !self.refolded {
             return;
         }
+        self.revision = Some(revision);
+        self.refolded = false;
+        self.widest = None;
+        let hidden = self.folds.hidden(buffer);
+        if self.width.is_none() && hidden.is_empty() {
+            self.map = None;
+            return;
+        }
+        let width = self.width;
+        let mut hidden = hidden.into_iter().peekable();
         let mut breaks = Vec::new();
         let rows_of_lines = (0..buffer.line_count()).map(|index| {
+            while hidden.peek().is_some_and(|range| range.end <= index) {
+                hidden.next();
+            }
+            if hidden.peek().is_some_and(|range| range.contains(&index)) {
+                return 0;
+            }
+            let Some(width) = width else {
+                return 1;
+            };
             let line = buffer.line(index);
             if fits(line.len() * TAB_WIDTH, width) {
                 return 1;
@@ -86,8 +128,98 @@ impl Rows {
             find_breaks(&display_text(line), width, &mut breaks, cx);
             breaks.len() + 1
         });
-        self.map = Some(RowMap::new(rows_of_lines));
-        self.revision = Some(buffer.revision());
+        let map = RowMap::with_hidden(rows_of_lines);
+        // The list is as wide as its widest row, which it is told of by
+        // its place: not one that is folded away.
+        if width.is_none() && map.rows_of(buffer.widest_line()) == 0 {
+            self.widest = (0..buffer.line_count())
+                .filter(|line| map.rows_of(*line) > 0)
+                .max_by_key(|line| {
+                    let line = buffer.line(*line);
+                    let tabs = line.bytes().filter(|byte| *byte == b'\t').count();
+                    line.len() + tabs * (TAB_WIDTH - 1)
+                });
+        }
+        self.map = Some(map);
+    }
+
+    /// Whether the rows are not simply the lines: some are wrapped, or
+    /// folded away.
+    pub fn differ_from_lines(&self) -> bool {
+        self.map.is_some()
+    }
+
+    /// The row of the widest line in view.
+    pub fn widest_row(&self, buffer: &Buffer) -> usize {
+        self.first_row(self.widest.unwrap_or(buffer.widest_line()))
+    }
+
+    // ---- Folding ----
+
+    /// The lines with what follows them folded away, in order.
+    pub fn folded(&self) -> &[usize] {
+        self.folds.lines()
+    }
+
+    /// Whether what follows line `line` is folded away under it.
+    pub fn is_folded(&self, line: usize) -> bool {
+        self.folds.is_folded(line)
+    }
+
+    /// Folds what follows line `line` away under it, or shows it again.
+    pub fn set_folded(&mut self, line: usize, folded: bool) {
+        self.refolded |= if folded {
+            self.folds.fold(line)
+        } else {
+            self.folds.unfold(line)
+        };
+    }
+
+    /// Folds what follows each of `lines`, which are in order, and nothing
+    /// else.
+    pub fn fold_only(&mut self, lines: Vec<usize>) {
+        self.folds.set(lines);
+        self.refolded = true;
+    }
+
+    /// Whether the folds were changed since the rows were worked out.
+    pub fn refolded(&self) -> bool {
+        self.refolded
+    }
+
+    /// Whether line `line` is folded away, as the rows were last worked
+    /// out.
+    pub fn is_hidden(&self, line: usize) -> bool {
+        self.map
+            .as_ref()
+            .is_some_and(|map| line < map.line_count() && map.rows_of(line) == 0)
+    }
+
+    /// Shows line `line` again if it is folded away: whatever it is under
+    /// is unfolded.
+    pub fn reveal(&mut self, buffer: &Buffer, line: usize, cx: &App) {
+        self.refresh(buffer, cx);
+        if self.is_hidden(line) && self.folds.reveal(buffer, line) {
+            self.refolded = true;
+            self.refresh(buffer, cx);
+        }
+    }
+
+    /// The line in view nearest to `line`: itself if it is not folded away,
+    /// else the first one after it, or with `forward` off the last one
+    /// before it. `None` when there is none that way.
+    pub fn in_view_near(&self, line: usize, forward: bool) -> Option<usize> {
+        if !self.is_hidden(line) {
+            return Some(line);
+        }
+        let map = self.map.as_ref()?;
+        // The row of the next line in view.
+        let row = map.first_row(line);
+        if forward {
+            (row < map.row_count()).then(|| map.line_at(row).0)
+        } else {
+            row.checked_sub(1).map(|row| map.line_at(row).0)
+        }
     }
 
     /// How many rows the file takes.

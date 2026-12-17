@@ -25,6 +25,9 @@ pub(super) const HEADER_HEIGHT: f32 = 30.;
 pub(super) const NOTES_HEIGHT: f32 = 22.;
 pub(crate) const LINE_HEIGHT: f32 = 20.;
 pub(crate) const FONT_SIZE: f32 = 13.;
+/// Width of the strip at the right of the gutter, between the line numbers
+/// and the text, where the mark that folds a line is drawn and clicked.
+pub(super) const FOLD_MARK_WIDTH: f32 = 16.;
 /// Width of one character of the code font at [`FONT_SIZE`], rounded up.
 pub(super) const CHAR_WIDTH: f32 = 8.;
 
@@ -58,8 +61,18 @@ pub(super) fn shape(text: SharedString, window: &mut Window) -> ShapedLine {
         .shape_line(text, px(FONT_SIZE), &[run], None)
 }
 
-/// The line numbers. Drawn over the left edge of the list instead of inside
-/// its rows, so they stay in place when the text is scrolled sideways.
+/// What the gutter shows beside the first row of a line.
+pub(super) struct RowMark {
+    /// The number of the line, from 1.
+    pub number: usize,
+    /// Whether what follows the line is folded away under it; `None` for
+    /// a line with nothing to fold.
+    pub folded: Option<bool>,
+}
+
+/// The line numbers, and the marks that fold. Drawn over the left edge of
+/// the list instead of inside its rows, so they stay in place when the text
+/// is scrolled sideways.
 pub(super) struct Gutter {
     pub width: Pixels,
     pub editor: Entity<Editor>,
@@ -80,10 +93,10 @@ impl UniformListDecoration for Gutter {
     ) -> AnyElement {
         let theme = theme();
         // A row that carries a line on has no number.
-        let numbers = self
+        let marks = self
             .editor
             .read(cx)
-            .row_numbers(self.pane, visible_range.clone());
+            .row_marks(self.pane, visible_range.clone());
         // `bounds` moves with the scrolled content; undo that to stay put.
         div()
             .absolute()
@@ -98,19 +111,36 @@ impl UniformListDecoration for Gutter {
             .text_color(theme.text_muted)
             .children(
                 visible_range
-                    .zip(numbers)
-                    .filter_map(|(row, number)| Some((row, number?)))
-                    .map(|(row, number)| {
+                    .zip(marks)
+                    .filter_map(|(row, mark)| Some((row, mark?)))
+                    .map(|(row, mark)| {
+                        // What follows the line can be folded away under
+                        // it, or is.
+                        let fold = mark.folded.map(|folded| {
+                            div()
+                                .absolute()
+                                .top_0()
+                                .right_0()
+                                .w(px(FOLD_MARK_WIDTH))
+                                .h_full()
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .text_size(px(11.))
+                                .when(folded, |mark| mark.text_color(theme.text))
+                                .child(if folded { "▸" } else { "▾" })
+                        });
                         div()
                             .absolute()
                             .top(item_height * row as f32 + scroll_offset.y)
                             .h(item_height)
                             .w_full()
-                            .pr_4()
+                            .pr(px(FOLD_MARK_WIDTH))
                             .flex()
                             .items_center()
                             .justify_end()
-                            .child(number.to_string())
+                            .child(mark.number.to_string())
+                            .children(fold)
                     }),
             )
             .into_any_element()

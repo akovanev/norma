@@ -73,6 +73,8 @@ pub struct Sidebar {
     pub(crate) name_input: Option<NameInput>,
     /// Keyboard focus of the name field.
     pub(crate) name_focus: FocusHandle,
+    /// Keyboard focus of the field for the message of a commit.
+    pub(crate) message_focus: FocusHandle,
     /// How things are deleted. Tests replace it, to stay out of the real
     /// Trash.
     pub(crate) trash: fn(&Path) -> io::Result<()>,
@@ -103,6 +105,7 @@ impl Sidebar {
             context_menu: None,
             name_input: None,
             name_focus: cx.focus_handle(),
+            message_focus: cx.focus_handle(),
             trash: file_ops::trash,
         }
     }
@@ -485,7 +488,7 @@ impl Sidebar {
 }
 
 impl Render for Sidebar {
-    fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         // The menu is drawn over the whole window, at the mouse.
         let menu = self
             .context_menu
@@ -502,7 +505,7 @@ impl Render for Sidebar {
             .child(self.render_switch(cx))
             .child(match self.view {
                 SidebarView::Explorer => self.render_tree(cx),
-                SidebarView::Git => self.render_git(cx),
+                SidebarView::Git => self.render_git(window, cx),
             })
             .children(menu)
     }

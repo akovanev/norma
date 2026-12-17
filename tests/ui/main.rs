@@ -11,6 +11,7 @@
 mod context_menu;
 mod editing;
 mod finding;
+mod folding;
 mod harness;
 mod highlighting;
 mod menus;
@@ -83,6 +84,7 @@ fn main() {
         ),
         ("wrapping: long lines on several rows", wrapping::word_wrap),
         ("wrapping: deep in a long file", wrapping::deep_in_a_file),
+        ("folding: parts of the text under a line", folding::folding),
         ("splitting: panes side by side", splitting::side_by_side),
         ("splitting: tabs on several rows", splitting::wrapped_tabs),
         (
@@ -104,6 +106,10 @@ fn main() {
         (
             "source control: colours in the tree, the list of changes",
             source_control::changes,
+        ),
+        (
+            "source control: the menu, discarding, committing and pushing",
+            source_control::committing,
         ),
         (
             "terminals: drawing, resizing, tabs and buttons",

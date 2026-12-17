@@ -4,11 +4,14 @@
 //! Git is asked on a background thread (`model::git` runs the `git`
 //! program) whenever the folders or something in them changed.
 
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+};
 
 use gpui::{
-    ClickEvent, Context, Div, Hsla, SharedString, Stateful, Window, div, prelude::*, px,
-    uniform_list,
+    ClickEvent, ClipboardItem, Context, Div, Hsla, KeyDownEvent, MouseButton, MouseDownEvent,
+    Pixels, Point, PromptLevel, SharedString, Stateful, Window, div, prelude::*, px, uniform_list,
 };
 
 use super::{
@@ -16,12 +19,20 @@ use super::{
     layout::{ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT},
     sidebar::Sidebar,
     theme::theme,
+    tree_actions::{ContextMenu, TreeCommand},
 };
-use crate::model::{
-    git::{self, Change, PathState, RepoStatus},
-    paths::display_name,
-    watch::DiskChange,
+use crate::{
+    app::actions::Paste,
+    model::{
+        git::{self, Change, PathState, RepoStatus},
+        paths::display_name,
+        text_field::TextField,
+        watch::DiskChange,
+    },
 };
+
+/// How wide the button that pushes is.
+const PUSH_WIDTH: f32 = 72.;
 
 /// What is known from git of the open folders.
 #[derive(Default)]
@@ -34,6 +45,14 @@ pub(crate) struct Git {
     reading: bool,
     /// Something changed while git was being asked: ask again after.
     stale: bool,
+    /// The message typed for the next commit of each repository, by its
+    /// top folder.
+    messages: HashMap<PathBuf, TextField>,
+    /// The repository whose message has, or last had, the keyboard.
+    typing_in: Option<PathBuf>,
+    /// What is being done that takes a while, in words to show: a commit
+    /// or a push. One at a time.
+    busy: Option<&'static str>,
 }
 
 /// A row of the sidebar's list of changes.
@@ -41,11 +60,21 @@ pub(crate) struct Git {
 pub enum GitRow {
     /// The name of a repository and the branch it is on.
     Repo { name: String, branch: String },
+    /// The field for the message of the next commit of a repository.
+    Message {
+        /// Index of the repository among the ones known.
+        repo: usize,
+    },
+    /// The buttons that commit and push.
+    Actions { repo: usize },
     /// "Staged Changes" or "Changes", and how many there are.
-    Section { staged: bool, count: usize },
+    Section {
+        repo: usize,
+        staged: bool,
+        count: usize,
+    },
     /// A file that is changed.
     File {
-        /// Index of its repository among the ones known.
         repo: usize,
         path: PathBuf,
         name: String,
@@ -54,6 +83,22 @@ pub enum GitRow {
         change: Change,
         staged: bool,
     },
+}
+
+/// The row of the list of changes a context menu was opened on. It names
+/// the repository and the file, not the place in the list, which is made
+/// again whenever git is asked.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum GitTarget {
+    File {
+        /// The top folder of the repository.
+        root: PathBuf,
+        path: PathBuf,
+        change: Change,
+        staged: bool,
+    },
+    /// All that is staged, or all that is not, in a repository.
+    Section { root: PathBuf, staged: bool },
 }
 
 /// The colour of a name by what git says of it.
@@ -167,33 +212,476 @@ impl Sidebar {
         let Some(status) = self.git.repos.get(*repo) else {
             return;
         };
-        let root = status.root.clone();
-        let staged = *staged;
-        let mut paths = vec![path.clone()];
+        self.set_staged(
+            status.root.clone(),
+            vec![path.clone()],
+            !*staged,
+            window,
+            cx,
+        );
+    }
+
+    /// Stages `paths` of the repository at `root`, or with `stage` off
+    /// takes them out of what is staged.
+    fn set_staged(
+        &mut self,
+        root: PathBuf,
+        mut paths: Vec<PathBuf>,
+        stage: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         // A staged rename is two changes: the new name added and the old
         // one removed. Both are taken back together.
-        if staged {
-            let old = status.entries.iter().find(|entry| entry.path == *path);
-            paths.extend(old.and_then(|entry| entry.renamed_from.clone()));
+        if !stage && let Some(status) = self.git.repos.iter().find(|repo| repo.root == root) {
+            let old: Vec<PathBuf> = status
+                .staged()
+                .filter(|entry| paths.contains(&entry.path))
+                .filter_map(|entry| entry.renamed_from.clone())
+                .collect();
+            paths.extend(old);
+        }
+        if paths.is_empty() {
+            return;
         }
         cx.spawn_in(window, async move |this, cx| {
             let done = cx
                 .background_spawn(async move {
-                    if staged {
-                        git::unstage(&root, &paths)
-                    } else {
+                    if stage {
                         git::stage(&root, &paths)
+                    } else {
+                        git::unstage(&root, &paths)
                     }
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
                 if let Err(error) = done {
-                    let message = if staged {
-                        "Couldn't unstage the file"
+                    let message = if stage {
+                        "Couldn't stage the changes"
                     } else {
-                        "Couldn't stage the file"
+                        "Couldn't unstage the changes"
                     };
                     alert(message, &error.to_string(), window, cx);
+                }
+                this.refresh_git(cx);
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // ---- Committing and pushing ----
+
+    /// What is typed as the message of the next commit of the repository
+    /// at `repo` of the ones known.
+    pub fn commit_message(&self, repo: usize) -> &str {
+        self.git
+            .repos
+            .get(repo)
+            .and_then(|status| self.git.messages.get(&status.root))
+            .map_or("", TextField::text)
+    }
+
+    /// What is being done that takes a while, if anything is: a commit or
+    /// a push.
+    pub fn git_is_busy(&self) -> bool {
+        self.git.busy.is_some()
+    }
+
+    /// Gives the keyboard to the message of the repository at `repo`.
+    pub fn focus_message(&mut self, repo: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = self.git.repos.get(repo) else {
+            return;
+        };
+        self.git.typing_in = Some(status.root.clone());
+        window.focus(&self.message_focus, cx);
+        cx.notify();
+    }
+
+    /// Commits in the repository at `repo`, with the message typed for it:
+    /// what is staged, or every change when nothing is. Does nothing
+    /// without a message or without anything to commit.
+    pub fn commit(&mut self, repo: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = self.git.repos.get(repo) else {
+            return;
+        };
+        let Some(all) = commit_takes_all(status) else {
+            return;
+        };
+        let root = status.root.clone();
+        let message = self.commit_message(repo).trim().to_string();
+        if message.is_empty() || self.git.busy.is_some() {
+            return;
+        }
+        self.git.busy = Some("Committing…");
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx
+                .background_spawn({
+                    let root = root.clone();
+                    async move { git::commit(&root, &message, all) }
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.git.busy = None;
+                match done {
+                    // The message has been used.
+                    Ok(()) => {
+                        this.git.messages.remove(&root);
+                    }
+                    Err(error) => alert("Couldn't commit", &error.to_string(), window, cx),
+                }
+                this.refresh_git(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Pushes the branch of the repository at `repo` to where it goes.
+    pub fn push(&mut self, repo: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = self.git.repos.get(repo) else {
+            return;
+        };
+        if !status.can_push() || self.git.busy.is_some() {
+            return;
+        }
+        let root = status.root.clone();
+        self.git.busy = Some("Pushing…");
+        cx.notify();
+        cx.spawn_in(window, async move |this, cx| {
+            let done = cx.background_spawn(async move { git::push(&root) }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.git.busy = None;
+                if let Err(error) = done {
+                    alert("Couldn't push", &error.to_string(), window, cx);
+                }
+                this.refresh_git(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Keys typed in the message of a commit.
+    fn message_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(root) = self.git.typing_in.clone() else {
+            return;
+        };
+        let keystroke = &event.keystroke;
+        let modifiers = keystroke.modifiers;
+        // Ctrl+Alt is how some keyboards type characters; plain Ctrl or the
+        // platform key means a shortcut.
+        let is_shortcut = modifiers.platform || (modifiers.control && !modifiers.alt);
+        let field = self.git.messages.entry(root.clone()).or_default();
+        match keystroke.key.as_str() {
+            "enter" => {
+                if let Some(repo) = self.git.repos.iter().position(|repo| repo.root == root) {
+                    self.commit(repo, window, cx);
+                }
+            }
+            "escape" => window.blur(cx),
+            "backspace" => field.backspace(),
+            "delete" => field.delete(),
+            "left" => field.move_left(),
+            "right" => field.move_right(),
+            "home" => field.move_to_start(),
+            "end" => field.move_to_end(),
+            "tab" => return,
+            _ => match &keystroke.key_char {
+                Some(typed) if !is_shortcut => field.insert(typed),
+                _ => return,
+            },
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// Types what is on the clipboard into the message, on one line.
+    fn paste_into_message(&mut self, cx: &mut Context<Self>) {
+        let Some(root) = self.git.typing_in.clone() else {
+            return;
+        };
+        if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            let line = text.split_whitespace().collect::<Vec<_>>().join(" ");
+            self.git.messages.entry(root).or_default().insert(&line);
+            cx.notify();
+        }
+    }
+
+    // ---- The context menu ----
+
+    /// Opens the context menu for the row at `index` of the list, if it is
+    /// one that has something to offer.
+    pub fn open_git_menu(&mut self, index: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        use TreeCommand::*;
+        let root_of = |repo: &usize| self.git.repos.get(*repo).map(|repo| repo.root.clone());
+        let (target, items) = match self.git.rows.get(index) {
+            Some(GitRow::File {
+                repo,
+                path,
+                change,
+                staged,
+                ..
+            }) => {
+                let Some(root) = root_of(repo) else { return };
+                // A file that is gone can't be shown.
+                let there = *change != Change::Deleted;
+                let mut items = Vec::new();
+                if there {
+                    items.push(Some(OpenFile));
+                }
+                items.push(Some(if *staged { Unstage } else { Stage }));
+                match change {
+                    _ if *staged => {}
+                    // Git can't bring back what it never had: a new file
+                    // is deleted as any file is.
+                    Change::Untracked => items.push(Some(Delete)),
+                    // Settled by hand, then staged.
+                    Change::Conflicted => {}
+                    _ => items.push(Some(Discard)),
+                }
+                items.extend([None, Some(CopyPath)]);
+                if there {
+                    items.push(Some(Reveal));
+                }
+                let target = GitTarget::File {
+                    root,
+                    path: path.clone(),
+                    change: *change,
+                    staged: *staged,
+                };
+                (target, items)
+            }
+            Some(GitRow::Section {
+                repo,
+                staged,
+                count,
+            }) if *count > 0 => {
+                let Some(root) = root_of(repo) else { return };
+                let items = if *staged {
+                    vec![Some(UnstageAll)]
+                } else {
+                    vec![Some(StageAll), Some(DiscardAll)]
+                };
+                let target = GitTarget::Section {
+                    root,
+                    staged: *staged,
+                };
+                (target, items)
+            }
+            _ => return,
+        };
+        self.context_menu = Some(ContextMenu {
+            position,
+            target: None,
+            git: Some(target),
+            items,
+        });
+        cx.notify();
+    }
+
+    /// Does what the context menu item `command` says to the row of the
+    /// list the menu was opened on.
+    pub fn run_git_command(
+        &mut self,
+        command: TreeCommand,
+        target: GitTarget,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match target {
+            GitTarget::File {
+                root, path, change, ..
+            } => match command {
+                TreeCommand::OpenFile => self.editor.update(cx, |editor, cx| editor.open(path, cx)),
+                TreeCommand::Stage => self.set_staged(root, vec![path], true, window, cx),
+                TreeCommand::Unstage => self.set_staged(root, vec![path], false, window, cx),
+                TreeCommand::Discard => {
+                    self.confirm_discard(root, vec![(path, change)], window, cx)
+                }
+                TreeCommand::Delete => self.confirm_delete(path, window, cx),
+                TreeCommand::CopyPath => cx.write_to_clipboard(ClipboardItem::new_string(
+                    path.to_string_lossy().into_owned(),
+                )),
+                TreeCommand::Reveal => cx.reveal_path(&path),
+                _ => {}
+            },
+            GitTarget::Section { root, staged } => {
+                let Some(status) = self.git.repos.iter().find(|repo| repo.root == root) else {
+                    return;
+                };
+                match command {
+                    TreeCommand::StageAll if !staged => {
+                        let paths = status.unstaged().map(|entry| entry.path.clone());
+                        self.set_staged(root, paths.collect(), true, window, cx)
+                    }
+                    TreeCommand::UnstageAll if staged => {
+                        let paths = status.staged().map(|entry| entry.path.clone());
+                        self.set_staged(root, paths.collect(), false, window, cx)
+                    }
+                    TreeCommand::DiscardAll if !staged => {
+                        let changes = status
+                            .unstaged()
+                            .filter_map(|entry| Some((entry.path.clone(), entry.unstaged?)))
+                            .collect();
+                        self.confirm_discard(root, changes, window, cx)
+                    }
+                    _ => {}
+                }
+            }
+        }
+    }
+
+    // ---- Taking changes back ----
+
+    /// Asks whether to take back `changes`, each a file and how it is
+    /// changed, in the repository at `root`; and does if the answer is yes.
+    fn confirm_discard(
+        &mut self,
+        root: PathBuf,
+        changes: Vec<(PathBuf, Change)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let new = changes
+            .iter()
+            .filter(|(_, change)| *change == Change::Untracked)
+            .count();
+        let changed = changes
+            .iter()
+            .filter(|(_, change)| restores(*change))
+            .count();
+        let files = |count: usize, one: &str, many: &str| {
+            if count == 1 {
+                format!("1 {one}")
+            } else {
+                format!("{count} {many}")
+            }
+        };
+        let (message, mut detail) = match changes.as_slice() {
+            [] => return,
+            [(path, change)] if restores(*change) => (
+                format!("Discard the changes in “{}”?", display_name(path)),
+                "The file goes back to how git has it. This can't be undone.".to_string(),
+            ),
+            _ if changed == 0 && new == 0 => return,
+            _ => (
+                "Discard all changes?".to_string(),
+                if changed > 0 {
+                    format!(
+                        "{} back to how git has them. This can't be undone.",
+                        files(changed, "changed file goes", "changed files go")
+                    )
+                } else {
+                    String::new()
+                },
+            ),
+        };
+        if new > 0 {
+            if !detail.is_empty() {
+                detail.push(' ');
+            }
+            detail.push_str(&format!(
+                "{} moved to the {}.",
+                files(new, "new file is", "new files are"),
+                super::tree_actions::TRASH
+            ));
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &message,
+            Some(&detail),
+            &["Discard", "Cancel"],
+            cx,
+        );
+        cx.spawn_in(window, async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update_in(cx, |this, window, cx| {
+                    this.discard(root, changes, window, cx)
+                })
+                .ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Takes back `changes`, each a file and how it is changed, in the
+    /// repository at `root`, without asking: a changed or deleted file is
+    /// again as git has it, and a new one goes to the Trash. A conflict is
+    /// left as it is. What was typed in such a file and not saved yet goes
+    /// too.
+    pub fn discard(
+        &mut self,
+        root: PathBuf,
+        changes: Vec<(PathBuf, Change)>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let only = changes.len() == 1;
+        let (restored, rest): (Vec<_>, Vec<_>) = changes
+            .into_iter()
+            .partition(|(_, change)| restores(*change));
+        let restored: Vec<PathBuf> = restored.into_iter().map(|(path, _)| path).collect();
+        let new: Vec<PathBuf> = rest
+            .into_iter()
+            .filter(|(_, change)| *change == Change::Untracked)
+            .map(|(path, _)| path)
+            .collect();
+        // Before git writes the files: nothing typed is to be saved over
+        // what it puts there.
+        self.editor
+            .update(cx, |editor, cx| editor.drop_changes(&restored, cx));
+        let trash = self.trash;
+        cx.spawn_in(window, async move |this, cx| {
+            let (result, restored, trashed) = cx
+                .background_spawn(async move {
+                    let mut result = git::discard(&root, &restored);
+                    let mut trashed = Vec::new();
+                    for path in new {
+                        // A new folder listed as one thing is a repository
+                        // of its own. Too much to throw out along with
+                        // everything else; only when asked for by itself.
+                        if !only && path.is_dir() {
+                            continue;
+                        }
+                        match trash(&path) {
+                            Ok(()) => trashed.push(path),
+                            Err(error) if result.is_ok() => result = Err(error),
+                            Err(_) => {}
+                        }
+                    }
+                    (result, restored, trashed)
+                })
+                .await;
+            this.update_in(cx, |this, window, cx| {
+                this.editor
+                    .update(cx, |editor, cx| editor.read_again(&restored, cx));
+                for path in &trashed {
+                    this.deleted(path, cx);
+                }
+                // A deleted file is back in its folder.
+                let mut folders: Vec<&Path> =
+                    restored.iter().filter_map(|path| path.parent()).collect();
+                folders.sort_unstable();
+                folders.dedup();
+                for folder in folders {
+                    this.refresh(folder, cx);
+                }
+                if let Err(error) = result {
+                    alert(
+                        "Couldn't discard the changes",
+                        &error.to_string(),
+                        window,
+                        cx,
+                    );
                 }
                 this.refresh_git(cx);
             })
@@ -234,7 +722,7 @@ impl Sidebar {
     }
 
     /// The list of what is changed and what is staged.
-    pub(crate) fn render_git(&self, cx: &mut Context<Self>) -> Div {
+    pub(crate) fn render_git(&self, _window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = theme();
         let view = div().flex_1().min_h_0().flex().flex_col();
         let note = |text: &'static str| div().p_4().text_color(theme.text_muted).child(text);
@@ -253,17 +741,264 @@ impl Sidebar {
             uniform_list(
                 "git-changes",
                 self.git.rows.len(),
-                cx.processor(|this, range: std::ops::Range<usize>, _window, cx| {
+                cx.processor(|this, range: std::ops::Range<usize>, window, cx| {
                     let rows = &this.git.rows;
                     let range = range.start.min(rows.len())..range.end.min(rows.len());
                     range
-                        .map(|index| render_git_row(index, &rows[index], cx))
+                        .map(|index| this.render_git_row(index, &rows[index], window, cx))
                         .collect()
                 }),
             )
             .flex_1(),
         )
     }
+
+    fn render_git_row(
+        &self,
+        index: usize,
+        row: &GitRow,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = theme();
+        let line = div()
+            .id(index)
+            .h(px(ROW_HEIGHT))
+            .w_full()
+            .pr_2()
+            .flex()
+            .items_center()
+            .gap_1();
+        // A right-click on a row that has a menu.
+        let with_menu = |line: Stateful<Div>, cx: &mut Context<Self>| {
+            line.on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    this.open_git_menu(index, event.position, cx);
+                    cx.stop_propagation();
+                }),
+            )
+        };
+        match row {
+            GitRow::Repo { name, branch } => line
+                .h(px(SIDEBAR_HEADER_HEIGHT.min(ROW_HEIGHT)))
+                .pl_3()
+                .font_weight(gpui::FontWeight::BOLD)
+                .child(div().truncate().child(SharedString::from(name.clone())))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(gpui::FontWeight::NORMAL)
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(branch.clone())),
+                ),
+            GitRow::Message { repo } => {
+                let repo = *repo;
+                let root = self.git.repos.get(repo).map(|status| &status.root);
+                let typing = root.is_some() && self.git.typing_in.as_ref() == root;
+                let focused = typing && self.message_focus.is_focused(window);
+                let (before, after) = root
+                    .and_then(|root| self.git.messages.get(root))
+                    .map_or(("", ""), TextField::around_caret);
+                let empty = before.is_empty() && after.is_empty();
+                let text = |text: &str| {
+                    div()
+                        .flex_none()
+                        .whitespace_nowrap()
+                        .child(SharedString::from(text.to_string()))
+                };
+                let field = div()
+                    .id(("commit-message", repo))
+                    .flex_1()
+                    .min_w_0()
+                    .h(px(ROW_HEIGHT - 2.))
+                    .px_1()
+                    .flex()
+                    .items_center()
+                    .overflow_hidden()
+                    .bg(theme.background)
+                    .border_1()
+                    .border_color(if focused { theme.accent } else { theme.border })
+                    .rounded_sm()
+                    .cursor_text()
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        this.focus_message(repo, window, cx)
+                    }))
+                    // Only the one being typed in hears the keyboard.
+                    .when(typing, |field| {
+                        field
+                            .track_focus(&self.message_focus)
+                            .key_context("CommitMessage")
+                            .on_key_down(cx.listener(Self::message_key_down))
+                            .on_action(
+                                cx.listener(|this, _: &Paste, _, cx| this.paste_into_message(cx)),
+                            )
+                    })
+                    .child(text(before))
+                    .children(
+                        focused.then(|| div().flex_none().w(px(1.)).h(px(14.)).bg(theme.text)),
+                    )
+                    .child(text(after))
+                    .children(empty.then(|| {
+                        div()
+                            .flex_none()
+                            .whitespace_nowrap()
+                            .text_color(theme.text_muted)
+                            .child("Message (Enter to commit)")
+                    }));
+                line.pl_3().child(field)
+            }
+            GitRow::Actions { repo } => {
+                let repo = *repo;
+                let status = self.git.repos.get(repo);
+                let takes_all = status.and_then(commit_takes_all);
+                let idle = self.git.busy.is_none();
+                let can_commit =
+                    idle && takes_all.is_some() && !self.commit_message(repo).trim().is_empty();
+                let can_push = idle && status.is_some_and(RepoStatus::can_push);
+                let commit: SharedString = match (self.git.busy, takes_all) {
+                    (Some(doing), _) => doing.into(),
+                    (None, Some(true)) => "Commit All".into(),
+                    (None, _) => "Commit".into(),
+                };
+                let push: SharedString = match status.map_or(0, |status| status.ahead) {
+                    0 => "Push".into(),
+                    ahead => format!("Push ↑{ahead}").into(),
+                };
+                let button = |id: &'static str, label: SharedString, enabled: bool| {
+                    div()
+                        .id((id, repo))
+                        .h(px(ROW_HEIGHT - 2.))
+                        .px_2()
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_sm()
+                        .text_size(px(12.))
+                        .map(|button| {
+                            if enabled {
+                                button
+                                    .bg(theme.accent)
+                                    .text_color(theme.on_accent)
+                                    .cursor_pointer()
+                                    .hover(|style| style.opacity(0.9))
+                            } else {
+                                button.bg(theme.hover).text_color(theme.text_muted)
+                            }
+                        })
+                        .child(div().truncate().child(label))
+                };
+                line.pl_3()
+                    .child(
+                        button("commit", commit, can_commit)
+                            .flex_1()
+                            .min_w_0()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.commit(repo, window, cx)
+                            })),
+                    )
+                    .child(
+                        button("push", push, can_push)
+                            .w(px(PUSH_WIDTH))
+                            .flex_none()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.push(repo, window, cx)
+                            })),
+                    )
+            }
+            GitRow::Section { staged, count, .. } => with_menu(line, cx)
+                .pl_3()
+                .text_size(px(11.))
+                .text_color(theme.text_muted)
+                .child(if *staged { "STAGED CHANGES" } else { "CHANGES" })
+                .child(SharedString::from(count.to_string())),
+            GitRow::File {
+                name,
+                folder,
+                change,
+                staged,
+                ..
+            } => {
+                let color = change_color(*change);
+                let group = SharedString::from(format!("git-row-{index}"));
+                // Shown while the pointer is on the row.
+                let toggle = div()
+                    .id(("git-toggle", index))
+                    .w(px(16.))
+                    .h(px(16.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .invisible()
+                    .group_hover(group.clone(), |style| style.visible())
+                    .hover(|style| style.bg(theme.selected))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        cx.stop_propagation();
+                        this.toggle_staged(index, window, cx);
+                    }))
+                    .child(if *staged { "−" } else { "+" });
+                with_menu(line, cx)
+                    .group(group)
+                    .pl(px(20.))
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(
+                        cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.open_git_row(index, cx)
+                        }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .max_w_full()
+                            .truncate()
+                            .text_color(color)
+                            .when(*change == Change::Deleted, |name| name.line_through())
+                            .child(SharedString::from(name.clone())),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(folder.clone())),
+                    )
+                    .child(toggle)
+                    .child(
+                        div()
+                            .w(px(12.))
+                            .flex_none()
+                            .flex()
+                            .justify_center()
+                            .text_color(color)
+                            .child(SharedString::from(change.letter().to_string())),
+                    )
+            }
+        }
+    }
+}
+
+/// Whether a commit in `repo` would take every change, because nothing is
+/// staged. `None` when there is nothing it could take.
+fn commit_takes_all(repo: &RepoStatus) -> Option<bool> {
+    if repo.staged().next().is_some() {
+        return Some(false);
+    }
+    let mut unstaged = repo.unstaged().peekable();
+    unstaged.peek()?;
+    // Staging a conflict says that it is settled, which is for the user to
+    // say.
+    let conflict = unstaged.any(|entry| entry.unstaged == Some(Change::Conflicted));
+    (!conflict).then_some(true)
+}
+
+/// Whether git can put a file changed like this back as it was.
+fn restores(change: Change) -> bool {
+    !matches!(change, Change::Untracked | Change::Conflicted)
 }
 
 /// The rows of the list for `repos`: for each, its name, what is staged
@@ -275,6 +1010,8 @@ fn rows_of(repos: &[RepoStatus]) -> Vec<GitRow> {
             name: display_name(&repo.root),
             branch: repo.branch.clone().unwrap_or_else(|| "detached".into()),
         });
+        rows.push(GitRow::Message { repo: index });
+        rows.push(GitRow::Actions { repo: index });
         let file = |path: &Path, change: Change, staged: bool| GitRow::File {
             repo: index,
             path: path.to_path_buf(),
@@ -297,111 +1034,18 @@ fn rows_of(repos: &[RepoStatus]) -> Vec<GitRow> {
             .collect();
         if !staged.is_empty() {
             rows.push(GitRow::Section {
+                repo: index,
                 staged: true,
                 count: staged.len(),
             });
             rows.extend(staged);
         }
         rows.push(GitRow::Section {
+            repo: index,
             staged: false,
             count: unstaged.len(),
         });
         rows.extend(unstaged);
     }
     rows
-}
-
-fn render_git_row(index: usize, row: &GitRow, cx: &mut Context<Sidebar>) -> Stateful<Div> {
-    let theme = theme();
-    let line = div()
-        .id(index)
-        .h(px(ROW_HEIGHT))
-        .w_full()
-        .pr_2()
-        .flex()
-        .items_center()
-        .gap_1();
-    match row {
-        GitRow::Repo { name, branch } => line
-            .h(px(SIDEBAR_HEADER_HEIGHT.min(ROW_HEIGHT)))
-            .pl_3()
-            .font_weight(gpui::FontWeight::BOLD)
-            .child(div().truncate().child(SharedString::from(name.clone())))
-            .child(
-                div()
-                    .flex_none()
-                    .font_weight(gpui::FontWeight::NORMAL)
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(branch.clone())),
-            ),
-        GitRow::Section { staged, count } => line
-            .pl_3()
-            .text_size(px(11.))
-            .text_color(theme.text_muted)
-            .child(if *staged { "STAGED CHANGES" } else { "CHANGES" })
-            .child(SharedString::from(count.to_string())),
-        GitRow::File {
-            name,
-            folder,
-            change,
-            staged,
-            ..
-        } => {
-            let color = change_color(*change);
-            let group = SharedString::from(format!("git-row-{index}"));
-            // Shown while the pointer is on the row.
-            let toggle = div()
-                .id(("git-toggle", index))
-                .w(px(16.))
-                .h(px(16.))
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_sm()
-                .invisible()
-                .group_hover(group.clone(), |style| style.visible())
-                .hover(|style| style.bg(theme.selected))
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.toggle_staged(index, window, cx);
-                }))
-                .child(if *staged { "−" } else { "+" });
-            line.group(group)
-                .pl(px(20.))
-                .cursor_pointer()
-                .hover(|style| style.bg(theme.hover))
-                .on_click(
-                    cx.listener(move |this, _: &ClickEvent, _, cx| this.open_git_row(index, cx)),
-                )
-                .child(
-                    div()
-                        .flex_none()
-                        .max_w_full()
-                        .truncate()
-                        .text_color(color)
-                        .when(*change == Change::Deleted, |name| name.line_through())
-                        .child(SharedString::from(name.clone())),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_size(px(11.))
-                        .text_color(theme.text_muted)
-                        .child(SharedString::from(folder.clone())),
-                )
-                .child(toggle)
-                .child(
-                    div()
-                        .w(px(12.))
-                        .flex_none()
-                        .flex()
-                        .justify_center()
-                        .text_color(color)
-                        .child(SharedString::from(change.letter().to_string())),
-                )
-        }
-    }
 }

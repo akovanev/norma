@@ -6,7 +6,10 @@ use gpui::{
 };
 
 use super::{Editor, FileId, PaneId, display::HEADER_HEIGHT};
-use crate::{model::paths::display_name, ui::theme::theme};
+use crate::{
+    model::paths::display_name,
+    ui::{layout::TAB_BUTTON_WIDTH, theme::theme},
+};
 
 /// A tab that is being dragged: the file, and the pane it is dragged from.
 #[derive(Clone, Copy)]
@@ -36,6 +39,25 @@ impl Render for TabPreview {
             .text_size(px(13.))
             .opacity(0.9)
             .child(self.name.clone())
+    }
+}
+
+/// What is said of a button while the mouse rests on it.
+struct Hint(&'static str);
+
+impl Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme();
+        div()
+            .px_2()
+            .py_1()
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .text_color(theme.text)
+            .text_size(px(12.))
+            .child(self.0)
     }
 }
 
@@ -115,18 +137,89 @@ impl Editor {
         Some(bounds + scroll.offset())
     }
 
+    /// What is above the text of the pane at `pane_index`: its tabs, and
+    /// at the right end, where it stays however many tabs there are, the
+    /// button that splits the pane.
+    pub(super) fn render_tab_row(&self, pane_index: usize, cx: &mut Context<Self>) -> Div {
+        let id = self.panes[pane_index].id;
+        div()
+            .flex_none()
+            .flex()
+            .items_start()
+            .bg(theme().sidebar)
+            // A tab dropped on the empty part of the row, or on the button,
+            // goes to the end.
+            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
+                this.drop_tab(*dragged, id, usize::MAX, cx)
+            }))
+            .child(self.render_tabs(pane_index, cx))
+            .child(self.render_split_button(pane_index, cx))
+    }
+
+    /// The button that shows the file of the pane at `pane_index` again in
+    /// a new pane to its right.
+    fn render_split_button(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let pane = self.panes[pane_index].id;
+        // Drawn, not a character of some font: a frame with a line down
+        // the middle.
+        let icon = div()
+            .w(px(15.))
+            .h(px(12.))
+            .flex()
+            .justify_center()
+            .border_1()
+            .border_color(theme.text_muted)
+            .rounded(px(2.))
+            .child(div().w(px(1.)).h_full().bg(theme.text_muted));
+        div()
+            .id(("split", pane.0))
+            .w(px(TAB_BUTTON_WIDTH))
+            .h(px(HEADER_HEIGHT))
+            .flex_none()
+            .flex()
+            .items_center()
+            .justify_center()
+            .child(
+                div()
+                    .w(px(24.))
+                    .h(px(22.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_sm()
+                    .group_hover(SharedString::from(format!("split-{}", pane.0)), |style| {
+                        style.bg(theme.hover)
+                    })
+                    .child(icon),
+            )
+            .group(SharedString::from(format!("split-{}", pane.0)))
+            .tooltip(|_, cx| {
+                let hint = if cfg!(target_os = "macos") {
+                    "Split Editor Right (⌘\\)"
+                } else {
+                    "Split Editor Right (Ctrl+\\)"
+                };
+                cx.new(|_| Hint(hint)).into()
+            })
+            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                // The pane the button is in, whichever had the keyboard.
+                this.focus_pane(pane, window, cx);
+                this.split(window, cx);
+            }))
+    }
+
     /// The row of tabs of the pane at `pane_index`. A handful of small
     /// elements each, so all of them are built; the row scrolls sideways
     /// when they don't fit, or carries on on the next row if that is asked
     /// for.
-    pub(super) fn render_tabs(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
+    fn render_tabs(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let pane = &self.panes[pane_index];
-        let id = pane.id;
         div()
             .id("tabs")
-            .flex_none()
+            .flex_1()
+            .min_w_0()
             .flex()
-            .bg(theme().sidebar)
             .map(|row| {
                 if self.wrap_tabs {
                     row.min_h(px(HEADER_HEIGHT)).flex_wrap()
@@ -135,10 +228,6 @@ impl Editor {
                 }
             })
             .track_scroll(&pane.tabs_scroll)
-            // A tab dropped on the empty part of the row goes to the end.
-            .on_drop(cx.listener(move |this, dragged: &DraggedTab, _, cx| {
-                this.drop_tab(*dragged, id, usize::MAX, cx)
-            }))
             .children((0..pane.tabs.len()).map(|index| self.render_tab(pane_index, index, cx)))
     }
 

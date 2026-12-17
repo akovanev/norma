@@ -1,5 +1,6 @@
 //! What git says about the open folders: which files are changed, staged,
-//! new or ignored, and on which branch. Also staging and unstaging.
+//! new or ignored, and on which branch. Also staging and unstaging, taking
+//! changes back, committing and pushing.
 //!
 //! All of it asks the `git` program, so everything here is blocking; call
 //! it from a background thread. Without git installed there is simply no
@@ -113,6 +114,17 @@ pub struct RepoStatus {
     /// The start of the name of the commit being worked on. `None` before
     /// the first commit.
     pub head: Option<String>,
+    /// The branch elsewhere that this one follows (`origin/main`), if it
+    /// follows one.
+    pub upstream: Option<String>,
+    /// How many commits this branch has that the one it follows has not:
+    /// what a push would send.
+    pub ahead: usize,
+    /// How many commits the branch it follows has that this one has not.
+    pub behind: usize,
+    /// The branch it follows is there to count against. It is not yet
+    /// right after an empty repository was cloned, or once it was deleted.
+    counted: bool,
     /// Every changed file, in order of path.
     pub entries: Vec<Entry>,
     /// The folders a path may start with, each with where it is inside the
@@ -138,6 +150,10 @@ impl RepoStatus {
             root,
             branch: parsed.branch,
             head: parsed.head,
+            upstream: parsed.upstream,
+            ahead: parsed.ahead,
+            behind: parsed.behind,
+            counted: parsed.counted,
             entries: Vec::new(),
             files: HashMap::new(),
             folders: HashMap::new(),
@@ -219,6 +235,16 @@ impl RepoStatus {
     /// included.
     pub fn unstaged(&self) -> impl Iterator<Item = &Entry> {
         self.entries.iter().filter(|entry| entry.unstaged.is_some())
+    }
+
+    /// Whether a push has something to do: there are commits to send, or
+    /// the branch has a commit and is nowhere else yet.
+    pub fn can_push(&self) -> bool {
+        if self.upstream.is_some() && self.counted {
+            self.ahead > 0
+        } else {
+            self.branch.is_some() && self.head.is_some()
+        }
     }
 
     /// Whether `path` is inside this work tree (or is its top folder).
@@ -374,6 +400,74 @@ pub fn unstage(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
     }
 }
 
+/// Takes back the changes to `paths` that are not staged, in the work tree
+/// at `root`: each file is again as it is staged, or as it was committed
+/// when nothing of it is staged. A deleted file comes back. What was changed
+/// is lost for good. Not for files git knows nothing of, which it can't
+/// bring back. Blocking.
+pub fn discard(root: &Path, paths: &[PathBuf]) -> io::Result<()> {
+    with_paths(root, &["restore", "--worktree", "--"], paths)
+}
+
+/// Commits what is staged in the work tree at `root`, with `message`. With
+/// `all`, every change is staged first, new files included. Blocking.
+pub fn commit(root: &Path, message: &str, all: bool) -> io::Result<()> {
+    if all {
+        done(git(root).args(["add", "--all"]))?;
+    }
+    done(git(root).args(["commit", "--quiet", "--message", message]))
+}
+
+/// Sends the commits of the branch being worked on, in the work tree at
+/// `root`, to the branch it follows. A branch that follows none is sent to
+/// the remote `origin`, or to the only remote there is, and follows that
+/// from then on. Blocking, for as long as the network takes.
+pub fn push(root: &Path) -> io::Result<()> {
+    let follows = run(git(root).args(["rev-parse", "--verify", "--quiet", "@{upstream}"]))?
+        .ok_or_else(no_git)?
+        .status
+        .success();
+    if follows {
+        return done(online(root).arg("push"));
+    }
+    let branch =
+        run(git(root).args(["symbolic-ref", "--quiet", "--short", "HEAD"]))?.ok_or_else(no_git)?;
+    if !branch.status.success() {
+        return Err(io::Error::other("No branch is checked out to push."));
+    }
+    let branch = String::from_utf8_lossy(&branch.stdout).trim().to_string();
+    let remotes = run(git(root).arg("remote"))?.ok_or_else(no_git)?;
+    let remotes = String::from_utf8_lossy(&remotes.stdout);
+    let remotes: Vec<&str> = remotes.lines().collect();
+    let remote = match remotes.as_slice() {
+        [only] => only,
+        all => all
+            .iter()
+            .find(|name| **name == "origin")
+            .ok_or_else(|| io::Error::other("There is no remote named origin to push to."))?,
+    };
+    done(online(root).args(["push", "--set-upstream", remote, &branch]))
+}
+
+/// A git command to run in `folder` that talks to another machine. There
+/// is no terminal to ask for a name or a password in: without one that is
+/// kept somewhere, the command fails instead of waiting for ever.
+fn online(folder: &Path) -> Command {
+    let mut command = git(folder);
+    command.env("GIT_TERMINAL_PROMPT", "0");
+    command
+}
+
+/// Runs `command` to its end; an error says what git said if it failed.
+fn done(command: &mut Command) -> io::Result<()> {
+    let output = run(command)?.ok_or_else(no_git)?;
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(failure(&output))
+    }
+}
+
 /// Whether the work tree at `root` has a commit yet.
 fn has_commits(root: &Path) -> io::Result<bool> {
     let asked = run(git(root).args(["rev-parse", "--verify", "--quiet", "HEAD"]))?;
@@ -401,11 +495,7 @@ fn with_paths(root: &Path, args: &[&str], paths: &[PathBuf]) -> io::Result<()> {
         let (now, later) = rest.split_at(count);
         rest = later;
         // A path is a name, not a pattern: `a[1].txt` means itself.
-        let done = run(git(root).arg("--literal-pathspecs").args(args).args(now))?;
-        let done = done.ok_or_else(no_git)?;
-        if !done.status.success() {
-            return Err(failure(&done));
-        }
+        done(git(root).arg("--literal-pathspecs").args(args).args(now))?;
     }
     Ok(())
 }
@@ -441,7 +531,11 @@ fn git(folder: &Path) -> Command {
             "GIT_CONFIG_GLOBAL",
             if cfg!(windows) { "NUL" } else { "/dev/null" },
         )
-        .env("GIT_CONFIG_NOSYSTEM", "1");
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_AUTHOR_NAME", "Orion Test")
+        .env("GIT_AUTHOR_EMAIL", "test@orion.invalid")
+        .env("GIT_COMMITTER_NAME", "Orion Test")
+        .env("GIT_COMMITTER_EMAIL", "test@orion.invalid");
     command
 }
 
@@ -456,7 +550,13 @@ fn run(command: &mut Command) -> io::Result<Option<Output>> {
 
 /// The error for a git command that failed: what git said.
 fn failure(output: &Output) -> io::Error {
-    let said = String::from_utf8_lossy(&output.stderr);
+    // Some things are said where the answers go: that there is nothing to
+    // commit, for one.
+    let said = if output.stderr.iter().all(u8::is_ascii_whitespace) {
+        String::from_utf8_lossy(&output.stdout)
+    } else {
+        String::from_utf8_lossy(&output.stderr)
+    };
     let said = said.trim();
     if said.is_empty() {
         io::Error::other(format!("git failed ({})", output.status))
@@ -495,6 +595,11 @@ fn path_of(bytes: &[u8]) -> PathBuf {
 struct Parsed {
     branch: Option<String>,
     head: Option<String>,
+    upstream: Option<String>,
+    ahead: usize,
+    behind: usize,
+    /// The counts were given: the branch followed is there.
+    counted: bool,
     records: Vec<Record>,
     /// Ignored files and folders.
     ignored: Vec<PathBuf>,
@@ -568,6 +673,20 @@ fn header(line: &[u8], parsed: &mut Parsed) {
     } else if let Some(branch) = line.strip_prefix(b"branch.head ") {
         parsed.branch =
             (branch != b"(detached)").then(|| String::from_utf8_lossy(branch).into_owned());
+    } else if let Some(upstream) = line.strip_prefix(b"branch.upstream ") {
+        parsed.upstream = Some(String::from_utf8_lossy(upstream).into_owned());
+    } else if let Some(counts) = line.strip_prefix(b"branch.ab ") {
+        // `+3 -1`: three to send, one to fetch.
+        let counts = String::from_utf8_lossy(counts);
+        let count = |sign: char| {
+            counts
+                .split(' ')
+                .find_map(|part| part.strip_prefix(sign)?.parse().ok())
+                .unwrap_or(0)
+        };
+        parsed.ahead = count('+');
+        parsed.behind = count('-');
+        parsed.counted = true;
     }
 }
 
@@ -714,6 +833,8 @@ mod tests {
 
         assert_eq!(parsed.branch.as_deref(), Some("feature/x"));
         assert_eq!(parsed.head.as_deref(), Some("0123456"));
+        assert_eq!(parsed.upstream.as_deref(), Some("origin/feature/x"));
+        assert_eq!((parsed.ahead, parsed.behind), (1, 2));
         assert_eq!(parsed.ignored, [path("target"), path("debug.log")]);
 
         let record = |path: &str, staged, unstaged| Record {
@@ -1476,6 +1597,172 @@ mod tests {
         unstage(&before.root, &[]).unwrap();
         assert!(stage(&before.root, &[at("missing.txt")]).is_err());
         fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn discards_changes_and_deletions_but_not_what_is_staged() {
+        let files = [
+            ("modified.txt", "one\n"),
+            ("deleted.txt", "one\n"),
+            ("both.txt", "one\n"),
+            ("odd [1]*.txt", "one\n"),
+            ("untouched.txt", "one\n"),
+        ];
+        let Some(dir) = repo("discard", &files) else {
+            return;
+        };
+        let at = |name: &str| dir.join(name);
+        write(&at("modified.txt"), "two\n");
+        fs::remove_file(at("deleted.txt")).unwrap();
+        write(&at("both.txt"), "two\n");
+        do_git(&dir, &["add", "both.txt"]);
+        write(&at("both.txt"), "three\n");
+        write(&at("odd [1]*.txt"), "two\n");
+        write(&at("untouched.txt"), "two\n");
+        write(&at("new.txt"), "new\n");
+
+        let paths = ["modified.txt", "deleted.txt", "both.txt", "odd [1]*.txt"].map(at);
+        discard(&dir, &paths).unwrap();
+        assert_eq!(fs::read_to_string(at("modified.txt")).unwrap(), "one\n");
+        assert_eq!(fs::read_to_string(at("deleted.txt")).unwrap(), "one\n");
+        assert_eq!(fs::read_to_string(at("odd [1]*.txt")).unwrap(), "one\n");
+        // What was staged is what the file goes back to.
+        assert_eq!(fs::read_to_string(at("both.txt")).unwrap(), "two\n");
+        // Only the files named.
+        assert_eq!(fs::read_to_string(at("untouched.txt")).unwrap(), "two\n");
+        use Change::*;
+        let expected = [
+            ("both.txt", Some(Modified), None),
+            ("new.txt", None, Some(Untracked)),
+            ("untouched.txt", None, Some(Modified)),
+        ];
+        assert_eq!(listed(&status(&dir).unwrap().unwrap(), &dir), expected);
+
+        // A file git knows nothing of can't be brought back, and is left.
+        discard(&dir, &[]).unwrap();
+        assert!(discard(&dir, &[at("new.txt")]).is_err());
+        assert_eq!(fs::read_to_string(at("new.txt")).unwrap(), "new\n");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The messages of the commits of `dir`, newest first.
+    fn messages(dir: &Path, of: &str) -> Vec<String> {
+        let output = git(dir).args(["log", "--format=%s", of]).output().unwrap();
+        String::from_utf8_lossy(&output.stdout)
+            .lines()
+            .map(str::to_string)
+            .collect()
+    }
+
+    #[test]
+    fn commits_what_is_staged_or_everything() {
+        let Some(dir) = repo("commit", &[("a.txt", "one\n"), ("b.txt", "one\n")]) else {
+            return;
+        };
+        write(&dir.join("a.txt"), "two\n");
+        write(&dir.join("b.txt"), "two\n");
+        write(&dir.join("new.txt"), "new\n");
+        // Nothing is staged: there is nothing to commit.
+        assert!(commit(&dir, "nothing", false).is_err());
+
+        stage(&dir, &[dir.join("a.txt")]).unwrap();
+        commit(&dir, "only a, with \"quotes\" -and a dash", false).unwrap();
+        assert_eq!(
+            messages(&dir, "HEAD"),
+            ["only a, with \"quotes\" -and a dash", "first"]
+        );
+        use Change::*;
+        let expected = [
+            ("b.txt", None, Some(Modified)),
+            ("new.txt", None, Some(Untracked)),
+        ];
+        assert_eq!(listed(&status(&dir).unwrap().unwrap(), &dir), expected);
+
+        commit(&dir, "the rest", true).unwrap();
+        assert_eq!(messages(&dir, "HEAD").len(), 3);
+        assert!(status(&dir).unwrap().unwrap().entries.is_empty());
+        // A message is needed.
+        write(&dir.join("a.txt"), "three\n");
+        assert!(commit(&dir, "", true).is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn pushes_to_the_branch_followed_or_to_origin() {
+        let Some(top) = temp_dir("push") else {
+            return;
+        };
+        let remote = top.join("remote.git");
+        fs::create_dir_all(&remote).unwrap();
+        do_git(
+            &remote,
+            &["init", "--quiet", "--bare", "--initial-branch=main"],
+        );
+        let dir = top.join("work");
+        fs::create_dir_all(&dir).unwrap();
+        do_git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        write(&dir.join("a.txt"), "one\n");
+        commit_all(&dir, "first");
+
+        // Nowhere to push to.
+        let before = status(&dir).unwrap().unwrap();
+        assert_eq!(before.upstream, None);
+        assert!(before.can_push());
+        assert!(push(&dir).is_err());
+
+        // The first push makes the branch follow the one it was sent to.
+        do_git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        push(&dir).unwrap();
+        assert_eq!(messages(&remote, "main"), ["first"]);
+        let pushed = status(&dir).unwrap().unwrap();
+        assert_eq!(pushed.upstream.as_deref(), Some("origin/main"));
+        assert_eq!((pushed.ahead, pushed.behind), (0, 0));
+        assert!(!pushed.can_push());
+
+        write(&dir.join("a.txt"), "two\n");
+        commit(&dir, "second", true).unwrap();
+        let ahead = status(&dir).unwrap().unwrap();
+        assert_eq!(ahead.ahead, 1);
+        assert!(ahead.can_push());
+        push(&dir).unwrap();
+        assert_eq!(messages(&remote, "main"), ["second", "first"]);
+        assert_eq!(status(&dir).unwrap().unwrap().ahead, 0);
+
+        // With no branch checked out there is nothing to send.
+        do_git(&dir, &["checkout", "--quiet", "--detach"]);
+        assert!(!status(&dir).unwrap().unwrap().can_push());
+        assert!(push(&dir).is_err());
+        fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn pushes_the_first_commit_to_an_empty_repository_that_was_cloned() {
+        let Some(top) = temp_dir("push-empty") else {
+            return;
+        };
+        let remote = top.join("remote.git");
+        fs::create_dir_all(&remote).unwrap();
+        do_git(
+            &remote,
+            &["init", "--quiet", "--bare", "--initial-branch=main"],
+        );
+        do_git(&top, &["clone", "--quiet", "remote.git", "work"]);
+        let dir = top.join("work");
+        // Nothing to send before the first commit.
+        assert!(!status(&dir).unwrap().unwrap().can_push());
+        write(&dir.join("a.txt"), "one\n");
+        commit_all(&dir, "first");
+
+        // The branch follows one that is not there yet, so git has
+        // nothing to count against.
+        let before = status(&dir).unwrap().unwrap();
+        assert_eq!(before.upstream.as_deref(), Some("origin/main"));
+        assert_eq!(before.ahead, 0);
+        assert!(before.can_push());
+        push(&dir).unwrap();
+        assert_eq!(messages(&remote, "main"), ["first"]);
+        assert!(!status(&dir).unwrap().unwrap().can_push());
+        fs::remove_dir_all(&top).unwrap();
     }
 
     #[test]

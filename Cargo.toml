@@ -23,6 +23,11 @@ gpui_platform = { version = "0.3", features = ["font-kit"] }
 # The logic and data, which know nothing of the window.
 orion-model = { path = "crates/model" }
 
+[target.'cfg(target_os = "macos")'.dependencies]
+# For telling macOS to keep its own items out of the Edit menu
+# (`app/system_menu.rs`). GPUI's macOS platform uses the same one.
+objc2 = "0.6"
+
 [profile.release]
 opt-level = 3
 lto = "thin"

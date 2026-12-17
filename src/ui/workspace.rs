@@ -12,8 +12,10 @@ use std::{
 };
 
 use gpui::{
-    App, Context, Div, Entity, FocusHandle, MouseButton, MouseDownEvent, PathPromptOptions, Pixels,
-    Point, PromptLevel, Stateful, Window, WindowAppearance, deferred, div, prelude::*, px,
+    AnyWindowHandle, App, Bounds, Context, Div, Entity, FocusHandle, MouseButton, MouseDownEvent,
+    PathPromptOptions, Pixels, Point, PromptLevel, Stateful, TitlebarOptions, Window,
+    WindowAppearance, WindowBounds, WindowHandle, WindowOptions, deferred, div, prelude::*, px,
+    size,
 };
 
 use super::{
@@ -21,9 +23,10 @@ use super::{
     editor::Editor,
     layout::{
         EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT, PANEL_HEIGHT, PANEL_MIN_HEIGHT,
-        SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
+        SETTINGS_SIZE, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
     },
     resize::{Edge, follow, grip},
+    settings::SettingsPanel,
     sidebar::{Sidebar, SidebarEvent, SidebarView},
     terminal::{TerminalEvent, TerminalPanel},
     theme::{is_dark, set_dark, theme},
@@ -91,6 +94,11 @@ pub struct Workspace {
     /// Where what the user chose is kept between runs, once
     /// [`Workspace::use_settings`] has been called.
     settings_file: Option<PathBuf>,
+    /// The Settings window, once it has been opened. It may have been
+    /// closed since.
+    settings_window: Option<WindowHandle<SettingsPanel>>,
+    /// Whether the Settings window was asked for and is not there yet.
+    opening_settings: bool,
 }
 
 impl Workspace {
@@ -135,7 +143,7 @@ impl Workspace {
         .detach();
         // With no choice of its own, the app goes dark and light with the
         // system.
-        cx.observe_window_appearance(window, |this, window, cx| this.apply_theme(window, cx))
+        cx.observe_window_appearance(window, |this, _, cx| this.apply_theme(cx))
             .detach();
         let mut this = Self {
             workspace_file: None,
@@ -155,8 +163,10 @@ impl Workspace {
             dragged: None,
             theme: ThemeChoice::default(),
             settings_file: None,
+            settings_window: None,
+            opening_settings: false,
         };
-        this.apply_theme(window, cx);
+        this.apply_theme(cx);
         this
     }
 
@@ -297,12 +307,61 @@ impl Workspace {
         &mut self,
         file: Option<PathBuf>,
         settings: Settings,
-        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         self.settings_file = file;
         self.theme = settings.theme;
-        self.apply_theme(window, cx);
+        self.apply_theme(cx);
+    }
+
+    /// Shows the Settings window: the one that is open, brought to the
+    /// front, or a new one.
+    pub fn open_settings(&mut self, cx: &mut Context<Self>) {
+        if self.opening_settings {
+            return;
+        }
+        let shown = self.settings_window.is_some_and(|open| {
+            open.update(cx, |_, window, _| window.activate_window())
+                .is_ok()
+        });
+        if shown {
+            return;
+        }
+        let (width, height) = SETTINGS_SIZE;
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(
+                None,
+                size(px(width), px(height)),
+                cx,
+            ))),
+            titlebar: Some(TitlebarOptions {
+                title: Some("Settings".into()),
+                ..Default::default()
+            }),
+            is_resizable: false,
+            is_minimizable: false,
+            ..Default::default()
+        };
+        let workspace = cx.weak_entity();
+        let opening = cx.open_window(options, move |window, cx| {
+            cx.new(|cx| SettingsPanel::new(workspace, window, cx))
+        });
+        self.opening_settings = true;
+        cx.spawn(async move |this, cx| {
+            let opened = opening.await;
+            this.update(cx, |this, _| {
+                this.opening_settings = false;
+                this.settings_window = opened.ok();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// The Settings window, if it is open.
+    pub fn settings_window(&self, cx: &App) -> Option<AnyWindowHandle> {
+        let open: AnyWindowHandle = self.settings_window?.into();
+        cx.windows().contains(&open).then_some(open)
     }
 
     /// Which colours the user asked for.
@@ -317,9 +376,9 @@ impl Workspace {
 
     /// Draws the app in the colours of `theme` from now on, and remembers
     /// the choice for the next run.
-    pub fn set_theme(&mut self, theme: ThemeChoice, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn set_theme(&mut self, theme: ThemeChoice, cx: &mut Context<Self>) {
         self.theme = theme;
-        self.apply_theme(window, cx);
+        self.apply_theme(cx);
         let Some(file) = self.settings_file.clone() else {
             return;
         };
@@ -334,8 +393,8 @@ impl Workspace {
 
     /// Brings the colours in line with the choice and, when that leaves
     /// it to the system, with the system.
-    fn apply_theme(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        // The frame of the window follows the choice too (on macOS; other
+    fn apply_theme(&mut self, cx: &mut Context<Self>) {
+        // The frames of the windows follow the choice too (on macOS; other
         // systems keep theirs).
         cx.set_window_appearance(match self.theme {
             ThemeChoice::System => None,
@@ -347,9 +406,8 @@ impl Workspace {
             WindowAppearance::Dark | WindowAppearance::VibrantDark
         );
         set_dark(self.theme.is_dark(system_is_dark));
-        // Every part of the window reads the colours as it is drawn.
-        window.refresh();
-        self.update_menus(cx);
+        // Every part of every window reads the colours as it is drawn.
+        cx.refresh_windows();
     }
 
     /// Makes the menus again, for the ticks in them to show what is on.
@@ -358,7 +416,6 @@ impl Workspace {
         cx.set_menus(menus(MenuState {
             word_wrap: editor.wraps_words(),
             wrap_tabs: editor.wraps_tabs(),
-            theme: self.theme,
         }));
         cx.notify();
     }

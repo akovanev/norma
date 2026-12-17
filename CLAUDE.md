@@ -365,9 +365,16 @@ platform behaviour.
 
 ## Git
 
-Work on the current branch (don't commit directly to `main` unless asked).
-Commit and push only when the owner asks; leave the newest step uncommitted
-and say so.
+- **`main` changes only through a pull request that the owner
+  (@akovanev) approves and merges.** Never commit to `main`, push to it,
+  or merge into it, and never merge a pull request, whoever asks: open
+  one and leave the merge to the owner. Claude acts with the owner's
+  GitHub account, so GitHub's rules may not tell Claude's actions from
+  the owner's; this rule has to hold on its own.
+- Any other branch is open to work on. Work on the current branch; if it
+  is `main`, make a new branch off it first.
+- Commit and push only when asked; leave the newest step uncommitted and
+  say so.
 
 ## Known gaps
 

@@ -18,6 +18,7 @@ mod history;
 mod markdown;
 mod pictures;
 mod selection;
+mod servers;
 
 use std::{
     cell::RefCell,
@@ -39,6 +40,9 @@ use gpui::{
 pub use self::agents::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT};
 pub use self::commands::COMMAND_ROWS;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
+pub use self::servers::{
+    SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
+};
 use self::{
     commands::Suggesting,
     composer::{Input, Layout},
@@ -394,6 +398,10 @@ pub struct AssistantPanel {
     export_menu: Option<export::ExportMenu>,
     /// Keyboard focus of the field a message is typed in.
     focus: FocusHandle,
+    /// The sheet of MCP servers, open over the assistant (`servers.rs`),
+    /// with the Claude Code it asks, and the keyboard focus of its filter.
+    servers: Option<servers::ServersSheet>,
+    servers_focus: FocusHandle,
     /// A selection is being dragged out in the message.
     selecting: bool,
     /// A selection is being dragged out in what was said.
@@ -444,6 +452,7 @@ impl AssistantPanel {
             for chat in &mut this.chats {
                 chat.session = None;
             }
+            this.servers = None;
             async {}
         })
         .detach();
@@ -470,6 +479,8 @@ impl AssistantPanel {
             menu: None,
             export_menu: None,
             focus: cx.focus_handle(),
+            servers: None,
+            servers_focus: cx.focus_handle(),
             selecting: false,
             selecting_text: false,
             spots: Spots::default(),
@@ -1045,6 +1056,17 @@ impl AssistantPanel {
             return;
         };
         let text = chat.message.text().trim().to_string();
+        // The servers are listed here, not by Claude Code in words: during
+        // a turn too.
+        if self.is_servers_command(index, &text) {
+            let chat = &mut self.chats[index];
+            chat.message.take();
+            chat.suggesting = Suggesting::default();
+            chat.refused = None;
+            self.open_servers(cx);
+            return;
+        }
+        let chat = &self.chats[index];
         // One turn at a time: what is typed meanwhile waits in the field.
         // And nothing is sent while a picture is still being read.
         let reading = chat.attached.iter().any(|one| one.picture.is_none());
@@ -1250,8 +1272,15 @@ impl AssistantPanel {
             | Event::AgentModel { .. }
             | Event::AgentEnded { .. }
             | Event::AgentsLive(_) => {}
-            // Taken above; told is said only of an agent.
-            Event::Subagent { .. } | Event::Told { .. } => {}
+            // Taken above; told is said only of an agent; what is said of
+            // the servers answers what the sheet of them had every
+            // conversation do too (`tell_conversations`), and the sheet
+            // has a Claude Code of its own to hear.
+            Event::Subagent { .. }
+            | Event::Told { .. }
+            | Event::Servers(_)
+            | Event::ServerChanged { .. }
+            | Event::ServerSignIn(_) => {}
             Event::Started {
                 model,
                 conversation,
@@ -3256,6 +3285,7 @@ impl Render for AssistantPanel {
         // Where the texts are is said again as this frame is painted.
         self.spots.borrow_mut().clear();
         self.refresh_commands(cx);
+        self.drop_stale_servers(window, cx);
         let panel = div()
             .size_full()
             .flex()
@@ -3264,9 +3294,9 @@ impl Render for AssistantPanel {
             .border_r_1()
             .border_color(theme.border)
             .child(self.render_header(cx));
-        let Some(chat) = self.shown() else {
+        if self.shown().is_none() {
             return panel;
-        };
+        }
         let menu = self.menu.as_ref().map(|menu| {
             let most = (f32::from(window.viewport_size().height) - 16.).max(MENU_ROW_HEIGHT * 4.);
             match menu.kind {
@@ -3275,6 +3305,14 @@ impl Render for AssistantPanel {
                 MenuKind::Agents => self.render_agents_menu(menu, most, cx),
             }
         });
+        // The sheet of MCP servers is over the conversation, in place of
+        // what was said and of the message.
+        if self.shown_servers().is_some() {
+            return panel.child(self.render_servers(window, cx)).children(menu);
+        }
+        let Some(chat) = self.shown() else {
+            return panel;
+        };
         if chat.parts.is_empty() && chat.agent_of.is_none() {
             // Nothing said yet: the message is in the middle, under what
             // says what it is for, not alone at the bottom.

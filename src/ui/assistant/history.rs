@@ -75,6 +75,7 @@ impl AssistantPanel {
     /// what is open now (a folder was added, the workspace was saved).
     pub fn set_place(&mut self, folder: Option<PathBuf>, key: Option<Key>, cx: &mut Context<Self>) {
         if self.folder != folder {
+            let now = cx.background_executor().now();
             // A provider that works in a folder works in the one it was
             // started in: it is ended, and the next message starts it in
             // this one.
@@ -85,7 +86,8 @@ impl AssistantPanel {
                     chat.resuming = false;
                     chat.settle(None);
                     chat.finish_tools();
-                    if std::mem::take(&mut chat.busy) {
+                    if chat.busy {
+                        chat.end(now);
                         chat.stopping = false;
                         chat.note("Stopped: the folder it worked in is no longer open.", true);
                         chat.turn_changed();
@@ -95,6 +97,7 @@ impl AssistantPanel {
                     session.set_folder(folder.as_deref());
                 }
             }
+            self.keep_ticking(cx);
         }
         self.folder = folder;
         if self.key != key {
@@ -137,6 +140,7 @@ impl AssistantPanel {
         }
         self.chats = vec![fresh];
         self.active = 0;
+        self.keep_ticking(cx);
         cx.notify();
     }
 

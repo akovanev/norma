@@ -8,6 +8,7 @@ use std::{
     io::{BufRead, BufReader, Read, Write},
     net::{TcpListener, TcpStream},
     thread,
+    time::Duration,
 };
 
 use norma::app::actions::{
@@ -445,7 +446,8 @@ pub fn drawing() {
         .assistant(|assistant, _, _| assistant.part_bounds(3))
         .unwrap();
     let height = f32::from(asking.size.height);
-    assert!((330. ..430.).contains(&height), "{height}");
+    // With the line of Allow all over Deny and Allow.
+    assert!((365. ..475.).contains(&height), "{height}");
     // The wheel over the box moves what is in it, not the conversation.
     let top = f32::from(asking.top());
     ui.scroll(PANEL_LEFT + 100., top + 200., 0., -300.);
@@ -1113,6 +1115,169 @@ pub fn no_providers() {
         "{:#?}",
         transcript(&mut ui)
     );
+}
+
+/// Where Allow all is on a card that asks: at the right of the line
+/// over the one of Deny and Allow, which stay where they were.
+fn allow_all_button(ui: &mut Ui, index: usize) -> (f32, f32) {
+    let (x, y) = card_button(ui, index, 37.);
+    // Half the row of Deny and Allow, its line, half the row of Allow all.
+    (x, y - 20. - 1. - 18.)
+}
+/// The mark that says everything is allowed, left of the button that
+/// sends, which turns it off.
+const ALLOWING_ALL: (f32, f32) = (SEND.0 - 14. - 8. - 30., SEND.1);
+
+/// Allow all on a card: that request, and every later one in the folder,
+/// of Claude Code and of Ollama, in every conversation, is answered
+/// Allow without asking, but for what may hold secrets; until it is
+/// turned off or another folder is opened.
+#[cfg(unix)]
+pub fn allowing_all() {
+    let mut ui = Ui::new("assistant-allowing-all");
+    let root = ui.project();
+    std::fs::write(root.join(".env"), "KEY=norma-key\n").unwrap();
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+    let address = ollama();
+    ui.assistant(|assistant, _, _| {
+        assistant.set_claude_program("/bin/sh", &["-c", CLAUDE]);
+        assistant.set_ollama_host(&address);
+    });
+    ui.action(ToggleAssistant);
+    let allows_all = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.allows_all());
+    let asking = |ui: &mut Ui| {
+        transcript(ui)
+            .last()
+            .is_some_and(|last| last.ends_with("[Waiting]"))
+    };
+
+    // Claude Code asks; Allow all lets it run.
+    ui.type_text("use a tool");
+    ui.key("enter");
+    ui.wait_until("the tool to ask", asking);
+    ui.screenshot("asking");
+    let all = allow_all_button(&mut ui, 1);
+    ui.click(all.0, all.1);
+    ui.wait_until("the tool to have run", |ui| !is_busy(ui));
+    assert_eq!(
+        transcript(&mut ui)[1..],
+        ["tool: Bash ls -la [Done]", "answer: It ran."]
+    );
+    assert!(allows_all(&mut ui));
+
+    // The next request is answered without asking: the card says what
+    // ran.
+    ui.type_text("use a tool again");
+    ui.key("enter");
+    ui.wait_until("the tool to have run", |ui| {
+        transcript(ui).len() == 6 && !is_busy(ui)
+    });
+    assert_eq!(
+        transcript(&mut ui)[4..],
+        ["tool: Bash ls -la [Done]", "answer: It ran."]
+    );
+    ui.screenshot("allowed");
+
+    // So is a model of Ollama's, in another conversation: but what may
+    // hold secrets is still asked about, and has no Allow all.
+    ui.assistant(|assistant, window, cx| {
+        assistant.new_chat(window, cx);
+        assistant.choose_model(
+            Model {
+                provider: Provider::Ollama,
+                id: "qwen:latest".to_string(),
+                name: "qwen".to_string(),
+                note: String::new(),
+                resolved: String::new(),
+                more: false,
+            },
+            window,
+            cx,
+        );
+    });
+    click_at(&mut ui, MESSAGE);
+    ui.type_text("read the readme");
+    ui.key("enter");
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 3 && !is_busy(ui));
+    assert_eq!(transcript(&mut ui)[1], "tool: Read README.md [Done]");
+    ui.type_text("read the env");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
+    assert_eq!(transcript(&mut ui)[4], "tool: Read .env [Waiting]");
+    ui.screenshot("secret");
+    // Where Allow all would be is the question: nothing is answered.
+    let all = allow_all_button(&mut ui, 4);
+    ui.click(all.0, all.1);
+    assert!(asking(&mut ui));
+    let deny = card_button(&mut ui, 4, 53. + 8. + 28.);
+    ui.click(deny.0, deny.1);
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 6 && !is_busy(ui));
+    assert_eq!(transcript(&mut ui)[4], "tool: Read .env [Denied]");
+
+    // The mark beside Send turns it off: Ollama asks again (what ran
+    // under it was allowed that once), and so does Claude Code.
+    ui.screenshot("mark");
+    click_at(&mut ui, ALLOWING_ALL);
+    assert!(!allows_all(&mut ui));
+    ui.type_text("read the readme again");
+    ui.key("enter");
+    ui.wait_until("the question", asking);
+    assert_eq!(transcript(&mut ui)[7], "tool: Read README.md [Waiting]");
+    let deny = card_button(&mut ui, 7, 53. + 8. + 28.);
+    ui.click(deny.0, deny.1);
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 9 && !is_busy(ui));
+    ui.assistant(|assistant, window, cx| assistant.show(0, window, cx));
+    ui.type_text("use a tool once more");
+    ui.key("enter");
+    ui.wait_until("the tool to ask", asking);
+    assert_eq!(transcript(&mut ui)[7], "tool: Bash ls -la [Waiting]");
+    let deny = card_button(&mut ui, 7, 53. + 8. + 28.);
+    ui.click(deny.0, deny.1);
+    ui.wait_until("the answer", |ui| !is_busy(ui));
+
+    // Questions already waiting in other conversations are answered by
+    // it too, but for what may hold secrets.
+    let asked = |request: &str, id: &str, leave: Asks| Event::Asked {
+        request: request.to_string(),
+        tool: tool(id, "Bash", "make", "make", false),
+        leave,
+    };
+    ui.assistant(|assistant, window, cx| {
+        assistant.new_chat(window, cx);
+        assistant.hear(
+            vec![
+                asked("r1", "t1", Asks::Once),
+                asked("r2", "t2", Asks::Secret),
+            ],
+            cx,
+        );
+        assistant.new_chat(window, cx);
+        assistant.hear(vec![asked("r3", "t3", Asks::Folder)], cx);
+    });
+    let all = allow_all_button(&mut ui, 0);
+    ui.click(all.0, all.1);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.take_answers()),
+        [("r3".to_string(), true)]
+    );
+    let other = ui.assistant(|assistant, _, _| assistant.titles().len() - 2);
+    ui.assistant(|assistant, window, cx| assistant.show(other, window, cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.take_answers()),
+        [("r1".to_string(), true)]
+    );
+    assert_eq!(
+        transcript(&mut ui),
+        ["tool: Bash make [Allowed]", "tool: Bash make [Waiting]"]
+    );
+    ui.screenshot("others-answered");
+
+    // Another folder opened, everything is asked again.
+    ui.open_folders(&[&root]);
+    assert!(!allows_all(&mut ui));
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![asked("r4", "t4", Asks::Once)], cx));
+    assert_eq!(transcript(&mut ui), ["tool: Bash make [Waiting]"]);
 }
 
 /// A model of Ollama's reads a file of the open folder, once the user
@@ -2293,4 +2458,95 @@ pub fn commands() {
     });
     ui.type_text("/");
     assert_eq!(command_rows(&mut ui), None);
+}
+
+/// What is said over the message while the model answers, as drawn.
+fn working(ui: &mut Ui) -> Option<String> {
+    ui.assistant(|assistant, _, cx| assistant.working_label(cx))
+}
+
+fn worked(ui: &mut Ui) -> Option<String> {
+    ui.assistant(|assistant, _, _| assistant.worked_label())
+}
+
+fn ticking(ui: &mut Ui) -> bool {
+    ui.assistant(|assistant, _, _| assistant.is_ticking())
+}
+
+/// Moves the executor's clock on, as the seconds of a turn go by.
+fn wait(ui: &mut Ui, seconds: u64) {
+    ui.cx.advance_clock(Duration::from_secs(seconds));
+    ui.draw();
+}
+
+/// How long a turn has been under way is said beside "Working…", and
+/// how long it took beside Copy once it is over; the clock ticks only
+/// while a turn is under way.
+pub fn timing() {
+    let mut ui = Ui::new("assistant-timing");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.action(ToggleAssistant);
+    assert_eq!(working(&mut ui), None);
+    assert!(!ticking(&mut ui));
+
+    // A turn begins: the time counts from it, a second at a time.
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m1/0", "Looking…")], cx));
+    ui.draw();
+    assert_eq!(working(&mut ui).as_deref(), Some("Working… 0s"));
+    assert!(ticking(&mut ui));
+    wait(&mut ui, 5);
+    assert_eq!(working(&mut ui).as_deref(), Some("Working… 5s"));
+    ui.screenshot("working-5s");
+    wait(&mut ui, 60);
+    assert_eq!(working(&mut ui).as_deref(), Some("Working… 1m 05s"));
+    ui.screenshot("working-1m");
+
+    // Words coming do not start it again.
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(vec![said("m1/0", "Looking… and found it.")], cx)
+    });
+    assert_eq!(working(&mut ui).as_deref(), Some("Working… 1m 05s"));
+
+    // The turn ends: the clock stops, and how long it took is said
+    // beside Copy.
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(
+            vec![
+                said("m1/0", "Looking… and found it. Done."),
+                Event::TurnEnded { failure: None },
+            ],
+            cx,
+        )
+    });
+    ui.draw();
+    assert!(!is_busy(&mut ui));
+    assert_eq!(working(&mut ui), None);
+    assert!(!ticking(&mut ui));
+    assert_eq!(worked(&mut ui).as_deref(), Some("Worked for 1m 05s"));
+    // Nothing new in what was said: the time is no part of it.
+    assert_eq!(
+        transcript(&mut ui),
+        vec!["answer: Looking… and found it. Done.".to_string()]
+    );
+    wait(&mut ui, 10);
+    assert_eq!(worked(&mut ui).as_deref(), Some("Worked for 1m 05s"));
+    ui.screenshot("worked");
+
+    // Stop ends the clock too.
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m2/0", "Again…")], cx));
+    wait(&mut ui, 3);
+    assert_eq!(working(&mut ui).as_deref(), Some("Working… 3s"));
+    ui.assistant(|assistant, _, cx| assistant.stop(cx));
+    ui.draw();
+    assert_eq!(working(&mut ui), None);
+    assert!(!ticking(&mut ui));
+
+    // And so does closing a conversation while it works.
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m3/0", "Once more…")], cx));
+    assert!(ticking(&mut ui));
+    ui.assistant(|assistant, _, cx| assistant.close(0, cx));
+    ui.draw();
+    assert!(!ticking(&mut ui));
+    assert_eq!(working(&mut ui), None);
 }

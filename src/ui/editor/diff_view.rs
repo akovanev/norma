@@ -554,10 +554,10 @@ impl Editor {
         let Some(diff) = self.diffs.iter_mut().find(|diff| diff.id == id) else {
             return Vec::new();
         };
-        let language = Language::of(&diff.source.path);
         let DiffState::Shown(compared) = &mut diff.state else {
             return Vec::new();
         };
+        let language = Language::of_file(&diff.source.path, compared.new.line(0));
         compared.old_colors.set_language(language);
         compared.new_colors.set_language(language);
         let count = compared.rows.row_count();

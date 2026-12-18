@@ -242,6 +242,11 @@ fn main() {
         ),
         #[cfg(unix)]
         (
+            "assistant: Allow all, for Claude Code and Ollama, until left",
+            assistant::allowing_all,
+        ),
+        #[cfg(unix)]
+        (
             "assistant: a picture pasted into a message and sent with it",
             assistant::pictures,
         ),
@@ -265,6 +270,10 @@ fn main() {
         (
             "assistant: hiding and showing the sidebar and the assistant",
             assistant::hiding_sides,
+        ),
+        (
+            "assistant: how long a turn has been under way, and took",
+            assistant::timing,
         ),
         ("previewing: a picture in its tab", previewing::pictures),
         ("previewing: Markdown beside its text", previewing::markdown),

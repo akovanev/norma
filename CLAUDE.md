@@ -41,9 +41,14 @@ both (`default-members`).
     (`revision`) and remembers the first line changed
     (`take_changed_from`).
   - `syntax.rs` — colouring: a hand-written lexer per language (Python,
-    JavaScript, TypeScript, JSON, HTML, Markdown; Rust, C# and Go in
-    `syntax/`) that reads one line and hands on what the next line starts
-    inside; `Highlighter` keeps those.
+    JavaScript, TypeScript, JSON, HTML, Markdown; Rust, C#, Go and shell
+    scripts in `syntax/`) that reads one line and hands on what the next
+    line starts inside; `Highlighter` keeps those. Shell is by extension
+    (`sh`, `bash`, `zsh`, `ksh`) or whole name (`.bashrc`, `.zshrc`,
+    `.profile`, `.envrc`…), and `sh`, `bash`, `shell`, `zsh` after a fence;
+    a file with no extension goes by its `#!` line (`Language::of_file`,
+    which the editor and the comparison call with the first line); a
+    heredoc's delimiter is carried as its length and a hash.
   - `find.rs` — every place some text is in a buffer, with or without
     regard to capitals and whole words.
   - `wrap.rs` — which rows each line takes when long lines are wrapped,
@@ -116,7 +121,9 @@ both (`default-members`).
   - `agent.rs` and `agent/` — a conversation with a model, whoever runs
     it: a `Session` on threads of its own that only says there is news,
     and the `Event`s every provider is heard as (said, tool used and
-    answered, asked, turn ended, models offered). `agent/claude.rs` is
+    answered, asked, turn ended, models offered), and how long a turn
+    took as it is shown (`took`: `12s`, `1m 05s`, `1h 02m`).
+    `agent/claude.rs` is
     the user's own Claude Code: the `claude` program, talked to in its
     streaming JSON, a message a line each way. `agent/ollama.rs` is the
     models Ollama keeps on this machine, asked over HTTP by
@@ -212,7 +219,10 @@ both (`default-members`).
   - `assistant.rs` — the `AssistantPanel` view to the left of the text:
     conversations in tabs, the list of what was said (GPUI's `list`, so
     only what is in view is built), the cards of the tools with Allow and
-    Deny, the menu of models, the button that sends and stops.
+    Deny, the menu of models, the button that sends and stops, and
+    over the message while a turn is under way "Working…" with how long
+    it has been (`working_text`), and beside Copy under a turn that
+    ended how long it took.
     `assistant/markdown.rs` draws an answer, `assistant/composer.rs` is
     the field a message is typed in (an element of its own, and the
     panel's `EntityInputHandler`), `assistant/history.rs` keeps the
@@ -703,10 +713,34 @@ both (`default-members`).
   the workspace's cover would swallow clicks in the message. Ollama
   takes no commands, so it has no menu.
 - **A tool runs only if Claude Code's own settings allow it or the user
-  clicked Allow**: `--permission-prompt-tool stdio` is always passed,
-  never a flag that skips permissions. A request nothing here answers
-  is refused with an error, or Claude Code waits on it for ever. Allow
-  hands back the input as it was asked (`updatedInput`).
+  clicked Allow or Allow all**: `--permission-prompt-tool stdio` is
+  always passed, never a flag or permission mode that skips
+  permissions. A request nothing here answers is refused with an
+  error, or Claude Code waits on it for ever. Allow hands back the
+  input as it was asked (`updatedInput`).
+- **Allow all is the panel answering, not a flag.** On a card that asks
+  (not one of what may hold secrets) a line over the question, "Or
+  every tool in this folder, without asking", has the button
+  (`allow-all-tools`); a line of its own, so Deny and Allow stay where
+  they are clicked. It allows that request and puts the panel's folder
+  in `agent::Leave`'s `all` (`allow_all`); from then on every `Asked`
+  in that folder, of either provider and every conversation, is
+  answered Allow by the panel as it is heard (`heard`, through
+  `Leave::covers`, which is never true of `Asks::Secret`): the card is
+  made as any other and marked Allowed, then Done when the tool
+  answers, so what ran is still shown. Questions already waiting in
+  the other conversations are answered then too, but for secrets.
+  While it is on, a mark beside Send says "All tools allowed ×"
+  (`render_allowing_all`); a click on it turns it off
+  (`stop_allowing_all`). It is forgotten with the rest of `Leave` when
+  something else is opened (`leave`), applies only while the panel's
+  folder is the one it was given for, and is written nowhere. What it
+  answers is allowed that once (`Session::allow_by_all`): an Ollama
+  tool is not given its own leave by it, so turning it off has every
+  tool ask again. For Claude Code it covers everything Claude Code
+  asks about: Bash, edits, writes, web fetches, MCP tools, and files
+  that may hold secrets too (Claude Code's questions are all
+  `Asks::Once`; only Ollama's are told to be secrets).
 - **A model of Ollama's looks at the open folder only through
   `agent/files.rs`, and each of its tools is asked about first, once
   for the folder**, even though it changes nothing: what is in the
@@ -797,7 +831,9 @@ both (`default-members`).
   takes hold of the line instead of selecting.
 - The buttons of the assistant (send and stop, the models; history
   and + at the end of its tabs), the rows of its menu and of its
-  history, and the buttons of a card are clicked by position in
+  history, and the buttons of a card (Allow all on the line over Deny
+  and Allow, `allow_all_button`) and the mark of Allow all beside Send
+  (`ALLOWING_ALL`) are clicked by position in
   `tests/ui/assistant.rs`; the menu opens upwards from where it was
   clicked, and every row but a note is `MENU_ROW_HEIGHT` tall.
 - **While nothing was said in a conversation, the message is in the
@@ -862,6 +898,19 @@ both (`default-members`).
 - **Stop is in the message box, not in a menu**: while an answer comes,
   Send is a button that says Stop. Escape in the message does the same
   (`StopAgent`, bound only in `AssistantInput`).
+- **How long a turn has been under way is counted by the executor's
+  clock** (`cx.background_executor().now()`, which the UI test moves
+  with `advance_clock`), never `Instant::now()`: `Chat::begin` notes when
+  a turn began (once: words coming, or a provider started anew, do not
+  start it again) and `Chat::end` keeps how long it took, by the part
+  its turn starts at; every place a turn ends goes through `end`. It is
+  said on the line of "Working…", so nothing moves as it grows, and
+  once over beside Copy (`worked_for`, not for under a second, so a
+  turn heard whole in a test shows nothing), never as a part: it is in
+  no transcript, export or kept chat. One timer for the panel
+  (`keep_ticking`, `TICK`) draws it again each second while any
+  conversation is busy, and is dropped when none is (a turn's end,
+  Stop, closing its tab, `leave`, `set_place`).
 - **The conversations are kept for what is open (`session::Key`), never
   in the `.norma-workspace` file.** Only `main.rs` says where
   (`use_chats`), so the UI test never reads or writes what is kept for
@@ -1140,9 +1189,10 @@ platform behaviour.
   changes) and, if the model uses tools, can list, read and search it,
   each of the three asked about once for the folder and then not again
   until something else is opened or the app is quit (there is no way
-  to take a leave back before that, no "allow once" for what is not a
-  secret, and a question already waiting in another conversation is
-  not answered by allowing the same in this one); it changes nothing
+  to take back the leave of one tool before that, no "allow once" for
+  what is not a secret, and a question already waiting in another
+  conversation is not answered by allowing the same in this one, only
+  by Allow all); it changes nothing
   and runs nothing. What may hold secrets is asked about every time,
   but is told by its name alone: a key pasted into a file called
   anything else is read like any other, and a source file with
@@ -1195,10 +1245,22 @@ platform behaviour.
   screens are listed as it lists them and answer as it answers them
   in `-p`. The menu was only seen in the headless window, in the dark
   colours. No `@` files, no plan mode or questions from the model (those
-  tools are turned off), no "always allow" for Claude Code. Once a tool has been
+  tools are turned off). Allow all is all or nothing for the folder:
+  for Claude Code it lets Bash, edits and every other tool it asks
+  about run unseen until turned off (each still has its card, closed,
+  saying what ran); there is no "always allow" of one tool or one
+  command, nothing of Claude Code's own rules is written, and the mark
+  that turns it off is in the message's row only. A tool Allow all
+  let run is marked Done as one Claude Code's own settings allow is,
+  not told apart. A `.env` or a key Claude Code reads is not asked
+  about under it: only Ollama's tools know secrets. Once a tool has been
   answered, what its card shows is cut at 60 lines, with the rest
-  counted. What the model thinks is not shown, only "Working…", which
-  does not move. A wide block of code moves sideways only by a sideways
+  counted. What the model thinks is not shown, only "Working…" and how
+  long the turn has been under way; how long it took is said beside
+  Copy, so a turn that ended with no answer (stopped or failed before
+  any words) does not say it, and a chat opened again from the list
+  has forgotten it. Each second's tick also redraws the workspace,
+  which observes the panel. A wide block of code moves sideways only by a sideways
   movement (two fingers, or Shift and the wheel): it has no scrollbar. The text of a conversation is selected with the mouse only
   (drag, double and triple click, Shift+click) and copied as plain
   text, the marks of lists put back but not bold, links or headings;
@@ -1405,7 +1467,13 @@ follows the link. The model chosen, the panel's width,
   braces; in Go, a capitalised name is a type unless a type or a colon
   follows it (so an exported value is a type), a type of another package
   is told from a field only by what is around it, and a conversion is a
-  function. Only the nine languages listed under Layout.
+  function. In shell scripts, keywords and builtins are coloured only
+  where a command starts as the line tells (not after a `\` carried
+  over, and the word after any `)` counts as one), what is inside `$(…)`
+  and backticks gets no colour of its own (none at all inside double
+  quotes), a `${…}` does not run over lines, `<<` followed by a name in
+  arithmetic is taken for a heredoc, and only the first heredoc of a line
+  is read. Only the ten languages listed under Layout.
 - The first time a line far down a large file is drawn, every line above it
   is lexed on the UI thread (once; edits only redo from the changed line
   to what is on screen). Lines over 20,000 bytes are not coloured.

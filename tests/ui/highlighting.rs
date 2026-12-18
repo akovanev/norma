@@ -6,6 +6,17 @@ pub fn languages() {
     let mut ui = Ui::new("highlighting");
     let code = ui.code();
     let project = ui.project();
+    // Shell scripts, one by its extension and one by its `#!` line only.
+    std::fs::write(
+        code.join("run.sh"),
+        "#!/bin/sh\nNAME=\"world\" # who\ncat <<EOF\nhello $NAME\nEOF\necho done\n",
+    )
+    .unwrap();
+    std::fs::write(
+        code.join("deploy"),
+        "#!/usr/bin/env bash\nfor f in *.txt; do echo \"$f\"; done\n",
+    )
+    .unwrap();
     ui.open_folders(&[&code, &project]);
 
     // Each language is coloured; one screenshot of each to look at.
@@ -67,6 +78,22 @@ pub fn languages() {
     let served = ui.colors(22);
     assert!(served.contains("ResponseWriter:Type") && served.contains("Request:Type"));
     ui.screenshot("go");
+
+    ui.click_row("run.sh");
+    assert_eq!(ui.colors(1), "NAME:Variable \"world\":String # who:Comment");
+    // A heredoc runs over lines, its variables expanded, up to its word.
+    assert_eq!(ui.colors(3), "hello :String $NAME:Variable");
+    assert_eq!(ui.colors(4), "EOF:String");
+    assert_eq!(ui.colors(5), "echo:Function");
+    ui.screenshot("shell");
+
+    // A file with no extension goes by its `#!` line.
+    ui.click_row("deploy");
+    assert_eq!(ui.colors(0), "#!/usr/bin/env bash:Comment");
+    assert_eq!(
+        ui.colors(1),
+        "for:Control f:Variable in:Control do:Control echo:Function \":String $f:Variable \":String done:Control"
+    );
 
     // A file in no known language is left plain.
     ui.click_row("notes.txt");

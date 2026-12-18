@@ -1087,7 +1087,8 @@ impl Editor {
         let Content::Text(buffer) = &mut file.content else {
             return Vec::new();
         };
-        file.highlighter.set_language(Language::of(&file.path));
+        file.highlighter
+            .set_language(Language::of_file(&file.path, buffer.line(0)));
         if let Some(changed) = buffer.take_changed_from() {
             file.highlighter.invalidate_from(changed);
         }
@@ -1126,10 +1127,11 @@ impl Editor {
         let Content::Text(buffer) = &mut file.content else {
             return Vec::new();
         };
-        // The colours go by the name the file has now, and are worked out
-        // again from the first line changed since they were last drawn.
+        // The colours go by the name the file has now (or, with no
+        // extension, by its `#!` line), and are worked out again from the
+        // first line changed since they were last drawn.
         let highlighter = &mut file.highlighter;
-        highlighter.set_language(Language::of(&file.path));
+        highlighter.set_language(Language::of_file(&file.path, buffer.line(0)));
         if let Some(line) = buffer.take_changed_from() {
             highlighter.invalidate_from(line);
         }

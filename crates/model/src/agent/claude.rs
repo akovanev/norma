@@ -5,8 +5,12 @@
 //! It is talked to in its streaming JSON (`--input-format stream-json
 //! --output-format stream-json`), a message a line each way. The words of
 //! a block come in pieces, then whole while the block is still open, so
-//! the whole replaces the pieces. What a subagent says and does is left
-//! out. A tool the user's settings do not allow asks through here
+//! the whole replaces the pieces. That a subagent began, how far it has
+//! got and how it ended is said (`task_started`, `task_progress`,
+//! `task_notification`), with the model it runs on; what it was told,
+//! says and does (the lines with a `parent_tool_use_id`, which come
+//! whole) is said as its own, wrapped in `Event::Subagent` by the use of
+//! the tool that started it. A tool the user's settings do not allow asks through here
 //! (`--permission-prompt-tool stdio`): nothing is ever allowed that was
 //! not asked about. The tools that ask in screens of the terminal's own
 //! are turned off, as nothing here could answer them.
@@ -27,7 +31,7 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Event, Image, Inbox, Model, Options, Provider, locked, shown_answer, tool};
+use super::{AgentEnd, Event, Image, Inbox, Model, Options, Provider, locked, shown_answer, tool};
 
 /// The tools that ask the user in the terminal's own screens.
 const TERMINAL_TOOLS: &str = "AskUserQuestion,EnterPlanMode,ExitPlanMode";
@@ -58,6 +62,10 @@ pub(crate) struct Wire {
     open: Option<String>,
     /// Counts the blocks that came whole with no pieces before them.
     whole: u64,
+    /// The model each subagent was last said to run on.
+    models: HashMap<String, String>,
+    /// Counts the blocks of words the subagents said, to key each.
+    agent_blocks: u64,
 }
 
 /// What a line says.
@@ -111,9 +119,38 @@ impl Wire {
             }
             _ => {}
         }
-        // What a subagent says and does is its own.
-        if text(&said, "parent_tool_use_id").is_some() {
-            return Vec::new();
+        // What a subagent says and does is its own: of the model's, only
+        // the model it runs on is said, and what its tools answered, for
+        // a card that asked the user's leave here. The rest is said as
+        // the agent's, wrapped.
+        if let Some(started_by) = text(&said, "parent_tool_use_id") {
+            let mut events: Vec<Event> = Vec::new();
+            let inner = match kind {
+                "assistant" => {
+                    events.extend(
+                        self.runs_on(
+                            text(&said, "agent_id"),
+                            said.get("message")
+                                .and_then(|message| text(message, "model")),
+                        ),
+                    );
+                    self.agent_said(said.get("message"))
+                }
+                "user" => {
+                    let answered = answers(said.get("message"));
+                    events.extend(answered.iter().cloned());
+                    told(said.get("message"))
+                        .into_iter()
+                        .chain(answered)
+                        .collect()
+                }
+                _ => Vec::new(),
+            };
+            events.extend(inner.into_iter().map(|event| Event::Subagent {
+                tool: started_by.to_string(),
+                event: Box::new(event),
+            }));
+            return events.into_iter().map(Heard::Event).collect();
         }
         let events = match kind {
             "system" if text(&said, "subtype") == Some("init") => text(&said, "model")
@@ -127,13 +164,82 @@ impl Wire {
             "system" if text(&said, "subtype") == Some("commands_changed") => {
                 commands(said.get("commands")).into_iter().collect()
             }
+            "system" if text(&said, "subtype").is_some_and(|kind| kind.starts_with("task_")) => {
+                task(&said).into_iter().collect()
+            }
+            "system" if text(&said, "subtype") == Some("background_tasks_changed") => {
+                vec![Event::AgentsLive(
+                    said.get("tasks")
+                        .and_then(Value::as_array)
+                        .into_iter()
+                        .flatten()
+                        .filter(|task| text(task, "task_type").is_none_or(is_agent))
+                        .filter_map(|task| text(task, "task_id"))
+                        .map(str::to_string)
+                        .collect(),
+                )]
+            }
             "stream_event" => self.streamed(said.get("event")),
             "assistant" => self.whole(said.get("message")),
-            "user" => answers(said.get("message")),
+            "user" => {
+                let mut events = answers(said.get("message"));
+                // An agent that is over says which model it ran on.
+                let result = said.get("tool_use_result");
+                events.extend(self.runs_on(
+                    result.and_then(|result| text(result, "agentId")),
+                    result.and_then(|result| text(result, "resolvedModel")),
+                ));
+                events
+            }
             "result" => vec![ended(&said)],
             _ => Vec::new(),
         };
         events.into_iter().map(Heard::Event).collect()
+    }
+
+    /// What a message of a subagent's says: its words and the tools it
+    /// used. It comes whole, never in pieces, and several lines may be
+    /// of one message, so each block of words is a block of its own.
+    fn agent_said(&mut self, message: Option<&Value>) -> Vec<Event> {
+        let Some(message) = message else {
+            return Vec::new();
+        };
+        let mut events = Vec::new();
+        for block in blocks(message) {
+            match text(block, "type") {
+                Some("text") => {
+                    let Some(words) = text(block, "text").filter(|words| !words.is_empty()) else {
+                        continue;
+                    };
+                    self.agent_blocks += 1;
+                    events.push(Event::Said {
+                        block: format!("sub-{}", self.agent_blocks),
+                        text: words.to_string(),
+                    });
+                }
+                Some("tool_use") => {
+                    if let (Some(used), Some(name)) = (text(block, "id"), text(block, "name")) {
+                        let input = block.get("input").unwrap_or(&Value::Null);
+                        events.push(Event::ToolUsed(tool(used, name, input)));
+                    }
+                }
+                _ => {}
+            }
+        }
+        events
+    }
+
+    /// That the subagent `agent` runs on `model`, if that is news.
+    fn runs_on(&mut self, agent: Option<&str>, model: Option<&str>) -> Option<Event> {
+        let (agent, model) = (agent?, model.filter(|model| !model.is_empty())?);
+        if self.models.get(agent).is_some_and(|known| known == model) {
+            return None;
+        }
+        self.models.insert(agent.to_string(), model.to_string());
+        Some(Event::AgentModel {
+            id: agent.to_string(),
+            model: model.to_string(),
+        })
     }
 
     fn streamed(&mut self, streamed: Option<&Value>) -> Vec<Event> {
@@ -142,11 +248,17 @@ impl Wire {
         };
         match text(streamed, "type") {
             Some("message_start") => {
-                self.message = streamed
-                    .get("message")
+                let message = streamed.get("message");
+                self.message = message
                     .and_then(|message| text(message, "id"))
                     .map(str::to_string);
                 self.open = None;
+                return used(message.and_then(|message| message.get("usage")))
+                    .into_iter()
+                    .collect();
+            }
+            Some("message_delta") => {
+                return used(streamed.get("usage")).into_iter().collect();
             }
             Some("content_block_start") => {
                 self.words.clear();
@@ -217,6 +329,72 @@ impl Wire {
     }
 }
 
+/// The tokens of a call, from what it says it used: all it read, new or
+/// kept from before, and what it wrote.
+fn used(usage: Option<&Value>) -> Option<Event> {
+    let usage = usage?;
+    let count = |field: &str| usage.get(field).and_then(Value::as_u64).unwrap_or(0);
+    let all = count("input_tokens")
+        + count("cache_creation_input_tokens")
+        + count("cache_read_input_tokens")
+        + count("output_tokens");
+    (all > 0).then_some(Event::Tokens(all))
+}
+
+/// Whether a task of this type is an agent: not a command left running,
+/// nor something watched.
+fn is_agent(task_type: &str) -> bool {
+    matches!(task_type, "local_agent" | "local_workflow")
+}
+
+/// What a line about a task (`task_started`, `task_progress`,
+/// `task_updated`, `task_notification`) says of an agent. Of what the
+/// line does not say to be an agent, only how far it got and that it
+/// ended are passed on, for whoever knows it as one.
+fn task(said: &Value) -> Option<Event> {
+    let id = text(said, "task_id")?.to_string();
+    let tokens = said
+        .get("usage")
+        .and_then(|usage| usage.get("total_tokens"))
+        .and_then(Value::as_u64);
+    let ended = |status: Option<&str>| {
+        Some(match status? {
+            "completed" => AgentEnd::Done,
+            "failed" => AgentEnd::Failed,
+            "killed" | "stopped" => AgentEnd::Stopped,
+            _ => return None,
+        })
+    };
+    match text(said, "subtype")? {
+        "task_started" if text(said, "task_type").is_some_and(is_agent) => {
+            Some(Event::AgentStarted {
+                id,
+                parent: text(said, "parent_task_id").map(str::to_string),
+                tool: text(said, "tool_use_id").unwrap_or("").to_string(),
+                name: text(said, "description").unwrap_or("").to_string(),
+                kind: text(said, "subagent_type").unwrap_or("").to_string(),
+                background: said.get("is_backgrounded").and_then(Value::as_bool) == Some(true),
+            })
+        }
+        "task_progress" => Some(Event::AgentProgress {
+            id,
+            tokens: tokens.unwrap_or(0),
+            doing: text(said, "description").unwrap_or("").to_string(),
+        }),
+        "task_updated" => Some(Event::AgentEnded {
+            id,
+            how: ended(said.get("patch").and_then(|patch| text(patch, "status")))?,
+            tokens: None,
+        }),
+        "task_notification" => Some(Event::AgentEnded {
+            id,
+            how: ended(text(said, "status"))?,
+            tokens,
+        }),
+        _ => None,
+    }
+}
+
 fn blocks(message: &Value) -> impl Iterator<Item = &Value> {
     message
         .get("content")
@@ -250,6 +428,23 @@ fn answers(answered: Option<&Value>) -> Vec<Event> {
             })
         })
         .collect()
+}
+
+/// What the user's side of a message says in words: for a subagent, what
+/// it was told by whoever started it. Its content is a text, or blocks of
+/// which those of words count.
+fn told(message: Option<&Value>) -> Option<Event> {
+    let content = message?.get("content")?;
+    let text = match content.as_array() {
+        Some(parts) => parts
+            .iter()
+            .filter(|part| text(part, "type") == Some("text"))
+            .filter_map(|part| text(part, "text"))
+            .collect::<Vec<_>>()
+            .join("\n\n"),
+        None => content.as_str()?.to_string(),
+    };
+    (!text.trim().is_empty()).then_some(Event::Told { text })
 }
 
 fn ended(result: &Value) -> Event {
@@ -374,6 +569,14 @@ fn models(listed: Option<&Value>) -> Option<Event> {
                 note: text(model, "description").unwrap_or("").to_string(),
                 resolved: text(model, "resolvedModel").unwrap_or("").to_string(),
                 more: model.get("overflow").and_then(Value::as_bool) == Some(true),
+                efforts: model
+                    .get("supportedEffortLevels")
+                    .and_then(Value::as_array)
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                    .map(str::to_string)
+                    .collect(),
             })
         })
         .collect();
@@ -414,6 +617,12 @@ fn request(id: &str, request: Value) -> String {
 
 fn initialize() -> String {
     request(INITIALIZE, json!({"subtype": "initialize"}))
+}
+
+/// What sets how hard the model thinks, for the conversation alone:
+/// nothing of the user's settings is written.
+fn effort_request(effort: Option<&str>) -> Value {
+    json!({"subtype": "apply_flag_settings", "settings": {"effortLevel": effort}})
 }
 
 fn answer(request: &str, answer: Value) -> String {
@@ -498,6 +707,9 @@ fn command(options: &Options) -> io::Result<Command> {
     ]);
     if let Some(model) = &options.model {
         command.args(["--model", model]);
+    }
+    if let Some(effort) = &options.effort {
+        command.args(["--effort", effort]);
     }
     if let Some(resume) = &options.resume {
         command.args(["--resume", resume]);
@@ -623,6 +835,13 @@ impl Process {
             &id,
             json!({"subtype": "set_model", "model": model}),
         ));
+    }
+
+    /// Has it think as hard as `effort` says from the next turn on, or
+    /// as its settings say.
+    pub(crate) fn set_effort(&self, effort: Option<&str>) {
+        let id = self.next_request("effort");
+        self.write(request(&id, effort_request(effort)));
     }
 
     pub(crate) fn answer(&self, request: &str, allowed: bool) {
@@ -1046,20 +1265,268 @@ mod tests {
         );
     }
 
+    fn of_agent(tool: &str, event: Event) -> Event {
+        Event::Subagent {
+            tool: tool.to_string(),
+            event: Box::new(event),
+        }
+    }
+
     #[test]
-    fn what_a_subagent_says_is_left_out() {
+    fn what_a_subagent_says_is_its_own() {
         let mut wire = Wire::default();
         let line = r#"{"type":"assistant","message":{"id":"msg_9","content":[{"type":"text","text":"inner"}]},"parent_tool_use_id":"toolu_7"}"#;
-        assert_eq!(wire.read(line), []);
+        assert_eq!(
+            events(&mut wire, &[line]),
+            [of_agent("toolu_7", said("sub-1", "inner"))]
+        );
+        // Its pieces, streamed, are not read: it comes whole.
+        let piece = r#"{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"in"}},"parent_tool_use_id":"toolu_7"}"#;
+        assert_eq!(wire.read(piece), []);
+        // Nor does it take the place of the model's own blocks.
+        let mine = r#"{"type":"assistant","message":{"id":"msg_9","content":[{"type":"text","text":"mine"}]},"parent_tool_use_id":null}"#;
+        assert_eq!(events(&mut wire, &[mine]), [said("msg_9/whole-1", "mine")]);
         assert_eq!(wire.read("not json"), []);
         assert_eq!(wire.read("[1, 2]"), []);
         assert_eq!(wire.read(""), []);
     }
 
+    // As Claude Code 2.1.348 wrote them of two agents, one started by
+    // the other, cut down.
+    #[test]
+    fn agents_begin_get_on_and_end() {
+        let mut wire = Wire::default();
+        let heard = events(
+            &mut wire,
+            &[
+                r#"{"type":"system","subtype":"task_started","task_id":"ad0d","run_id":"r1","tool_use_id":"toolu_1","description":"Nested subagent then OUTER reply","subagent_type":"general-purpose","is_backgrounded":false,"spawn_depth":1,"task_type":"local_agent","prompt":"Start one"}"#,
+                r#"{"type":"system","subtype":"task_progress","task_id":"ad0d","tool_use_id":"toolu_1","description":"Reply with INNER","subagent_type":"general-purpose","usage":{"total_tokens":29615,"tool_uses":1,"duration_ms":1331},"last_tool_name":"Agent"}"#,
+                r#"{"type":"system","subtype":"task_started","task_id":"a52e","tool_use_id":"toolu_2","description":"Reply with INNER","subagent_type":"general-purpose","is_backgrounded":true,"spawn_depth":2,"parent_task_id":"ad0d","task_type":"local_agent"}"#,
+                r#"{"type":"system","subtype":"task_updated","task_id":"a52e","patch":{"status":"completed","end_time":1797608345093}}"#,
+                r#"{"type":"system","subtype":"task_notification","task_id":"a52e","tool_use_id":"toolu_2","status":"completed","summary":"INNER","usage":{"total_tokens":45227,"tool_uses":0,"duration_ms":1003}}"#,
+                r#"{"type":"system","subtype":"task_updated","task_id":"ad0d","patch":{"status":"killed"}}"#,
+                r#"{"type":"system","subtype":"task_notification","task_id":"ad0d","status":"stopped","summary":"Nested"}"#,
+                r#"{"type":"system","subtype":"task_notification","task_id":"ad0e","status":"failed"}"#,
+                // A change that is no end says nothing.
+                r#"{"type":"system","subtype":"task_updated","task_id":"ad0d","patch":{"is_backgrounded":true}}"#,
+                // A command left running is no agent.
+                r#"{"type":"system","subtype":"task_started","task_id":"bous","owned_by_subagent":true,"tool_use_id":"toolu_3","description":"Sleep","parent_task_id":"a222","task_type":"local_bash"}"#,
+            ],
+        );
+        let ended = |id: &str, how, tokens| Event::AgentEnded {
+            id: id.to_string(),
+            how,
+            tokens,
+        };
+        assert_eq!(
+            heard,
+            [
+                Event::AgentStarted {
+                    id: "ad0d".to_string(),
+                    parent: None,
+                    tool: "toolu_1".to_string(),
+                    name: "Nested subagent then OUTER reply".to_string(),
+                    kind: "general-purpose".to_string(),
+                    background: false,
+                },
+                Event::AgentProgress {
+                    id: "ad0d".to_string(),
+                    tokens: 29_615,
+                    doing: "Reply with INNER".to_string(),
+                },
+                Event::AgentStarted {
+                    id: "a52e".to_string(),
+                    parent: Some("ad0d".to_string()),
+                    tool: "toolu_2".to_string(),
+                    name: "Reply with INNER".to_string(),
+                    kind: "general-purpose".to_string(),
+                    background: true,
+                },
+                ended("a52e", AgentEnd::Done, None),
+                ended("a52e", AgentEnd::Done, Some(45_227)),
+                ended("ad0d", AgentEnd::Stopped, None),
+                ended("ad0d", AgentEnd::Stopped, None),
+                ended("ad0e", AgentEnd::Failed, None),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_agents_in_the_background_are_listed() {
+        let mut wire = Wire::default();
+        let heard = events(
+            &mut wire,
+            &[
+                r#"{"type":"system","subtype":"background_tasks_changed","tasks":[{"task_id":"a222","task_type":"local_agent","description":"Background sleep"},{"task_id":"b1","task_type":"local_bash"},{"task_id":"a9"}]}"#,
+                r#"{"type":"system","subtype":"background_tasks_changed","tasks":[]}"#,
+            ],
+        );
+        assert_eq!(
+            heard,
+            [
+                Event::AgentsLive(vec!["a222".to_string(), "a9".to_string()]),
+                Event::AgentsLive(Vec::new()),
+            ]
+        );
+    }
+
+    #[test]
+    fn of_what_a_subagent_does_its_model_and_its_answers_are_said() {
+        let mut wire = Wire::default();
+        let heard = events(
+            &mut wire,
+            &[
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_5","content":[{"type":"tool_use","id":"toolu_8","name":"Bash","input":{"command":"echo a"}}]},"parent_tool_use_id":"toolu_1","agent_id":"a271"}"#,
+                // The same model again is no news.
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_6","content":[{"type":"text","text":"ALPHA"}]},"parent_tool_use_id":"toolu_1","agent_id":"a271"}"#,
+                // What its tool answered, for a card that asked here, and
+                // for the agent's own.
+                r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_8","type":"tool_result","content":"a","is_error":false}]},"parent_tool_use_id":"toolu_1","agent_id":"a271"}"#,
+                // What it was asked is the agent's alone.
+                r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Run echo"}]},"parent_tool_use_id":"toolu_1","agent_id":"a271"}"#,
+                // One that used no tools says its model as it hands back.
+                r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_2","type":"tool_result","content":[{"type":"text","text":"BETA"}]}]},"parent_tool_use_id":null,"tool_use_result":{"status":"completed","agentId":"a403","resolvedModel":"claude-opus-5-5","totalTokens":30238}}"#,
+            ],
+        );
+        let runs_on = |id: &str, model: &str| Event::AgentModel {
+            id: id.to_string(),
+            model: model.to_string(),
+        };
+        let answered = Event::ToolAnswered {
+            id: "toolu_8".to_string(),
+            text: "a".to_string(),
+            failed: false,
+        };
+        assert_eq!(
+            heard,
+            [
+                runs_on("a271", "claude-haiku-5-5"),
+                of_agent(
+                    "toolu_1",
+                    Event::ToolUsed(tool("toolu_8", "Bash", &json!({"command": "echo a"})))
+                ),
+                of_agent("toolu_1", said("sub-1", "ALPHA")),
+                answered.clone(),
+                of_agent("toolu_1", answered),
+                of_agent(
+                    "toolu_1",
+                    Event::Told {
+                        text: "Run echo".to_string()
+                    }
+                ),
+                Event::ToolAnswered {
+                    id: "toolu_2".to_string(),
+                    text: "BETA".to_string(),
+                    failed: false,
+                },
+                runs_on("a403", "claude-opus-5-5"),
+            ]
+        );
+    }
+
+    // As Claude Code 2.1.348 wrote them of an agent that started another,
+    // cut down: what each was told, said and did is its own, by the use
+    // of the tool that started it.
+    #[test]
+    fn what_agents_say_is_told_apart_by_the_tool_that_started_them() {
+        let mut wire = Wire::default();
+        let heard = events(
+            &mut wire,
+            &[
+                r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"Start one"}]},"parent_tool_use_id":"toolu_fg","agent_id":"ad0d"}"#,
+                // Several lines of one message, a block each.
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_3","content":[{"type":"text","text":"I will start one."}]},"parent_tool_use_id":"toolu_fg","agent_id":"ad0d"}"#,
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_3","content":[{"type":"tool_use","id":"toolu_in","name":"Agent","input":{"description":"Reply with INNER","prompt":"Say INNER"}}]},"parent_tool_use_id":"toolu_fg","agent_id":"ad0d"}"#,
+                // The one it started is told as a text.
+                r#"{"type":"user","message":{"role":"user","content":"Say INNER"},"parent_tool_use_id":"toolu_in","agent_id":"a52e"}"#,
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_4","content":[{"type":"text","text":"INNER"}]},"parent_tool_use_id":"toolu_in","agent_id":"a52e"}"#,
+                r#"{"type":"user","message":{"role":"user","content":[{"tool_use_id":"toolu_in","type":"tool_result","content":"INNER"}]},"parent_tool_use_id":"toolu_fg","agent_id":"ad0d"}"#,
+                r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","id":"msg_5","content":[{"type":"text","text":"OUTER"}]},"parent_tool_use_id":"toolu_fg","agent_id":"ad0d"}"#,
+                // Told nothing in words: nothing is said.
+                r#"{"type":"user","message":{"role":"user","content":[]},"parent_tool_use_id":"toolu_fg","agent_id":"ad0d"}"#,
+            ],
+        );
+        let told = |text: &str| Event::Told {
+            text: text.to_string(),
+        };
+        let inner_answer = Event::ToolAnswered {
+            id: "toolu_in".to_string(),
+            text: "INNER".to_string(),
+            failed: false,
+        };
+        assert_eq!(
+            heard,
+            [
+                of_agent("toolu_fg", told("Start one")),
+                Event::AgentModel {
+                    id: "ad0d".to_string(),
+                    model: "claude-haiku-5-5".to_string(),
+                },
+                of_agent("toolu_fg", said("sub-1", "I will start one.")),
+                of_agent(
+                    "toolu_fg",
+                    Event::ToolUsed(tool(
+                        "toolu_in",
+                        "Agent",
+                        &json!({"description": "Reply with INNER", "prompt": "Say INNER"})
+                    ))
+                ),
+                of_agent("toolu_in", told("Say INNER")),
+                Event::AgentModel {
+                    id: "a52e".to_string(),
+                    model: "claude-haiku-5-5".to_string(),
+                },
+                of_agent("toolu_in", said("sub-2", "INNER")),
+                inner_answer.clone(),
+                of_agent("toolu_fg", inner_answer),
+                of_agent("toolu_fg", said("sub-3", "OUTER")),
+            ]
+        );
+    }
+
+    #[test]
+    fn the_tokens_of_each_call_are_said() {
+        let mut wire = Wire::default();
+        let heard = events(
+            &mut wire,
+            &[
+                r#"{"type":"stream_event","event":{"type":"message_start","message":{"id":"msg_1","usage":{"input_tokens":2,"cache_creation_input_tokens":16183,"cache_read_input_tokens":14122,"output_tokens":3}}},"parent_tool_use_id":null}"#,
+                r#"{"type":"stream_event","event":{"type":"message_delta","delta":{"stop_reason":"tool_use"},"usage":{"input_tokens":2,"cache_creation_input_tokens":16183,"cache_read_input_tokens":14122,"output_tokens":435,"output_tokens_details":{"thinking_tokens":169}}}}"#,
+                r#"{"type":"stream_event","event":{"type":"message_delta","delta":{},"usage":{}}}"#,
+            ],
+        );
+        assert_eq!(heard, [Event::Tokens(30_310), Event::Tokens(30_742)]);
+    }
+
+    #[test]
+    fn how_hard_to_think_is_set_for_the_conversation() {
+        let line = request("norma-effort-1", effort_request(Some("max")));
+        let sent: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(sent["request"]["subtype"], "apply_flag_settings");
+        assert_eq!(sent["request"]["settings"]["effortLevel"], "max");
+        // As its settings have it again.
+        let sent = effort_request(None);
+        assert!(sent["settings"]["effortLevel"].is_null());
+        assert!(
+            sent["settings"]
+                .as_object()
+                .unwrap()
+                .contains_key("effortLevel")
+        );
+
+        let mut options = Options::new(Provider::Claude);
+        options.program = Some(("claude".to_string(), Vec::new()));
+        options.effort = Some("xhigh".to_string());
+        let command = command(&options).unwrap();
+        let arguments: Vec<_> = command.get_args().map(|it| it.to_string_lossy()).collect();
+        let at = arguments.iter().position(|it| it == "--effort").unwrap();
+        assert_eq!(arguments[at + 1], "xhigh");
+    }
+
     #[test]
     fn the_models_it_offers() {
         let mut wire = Wire::default();
-        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[],"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work"},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","overflow":true},{"displayName":"No value"}]}}}"#;
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[],"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work","supportsEffort":true,"supportedEffortLevels":["low","medium","high","xhigh","max"]},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","overflow":true},{"displayName":"No value"}]}}}"#;
         let heard = events(&mut wire, &[line]);
         let [Event::Commands(commands), Event::Models(models)] = heard.as_slice() else {
             panic!("{heard:?}");
@@ -1085,6 +1552,8 @@ mod tests {
             ]
         );
         assert_eq!(models[0].note, "Opus 5.5 · For complex work");
+        assert_eq!(models[0].efforts, ["low", "medium", "high", "xhigh", "max"]);
+        assert!(models[1].efforts.is_empty());
         // The answer to any other request is not an offer.
         let other = r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-model-2","response":{}}}"#;
         assert_eq!(wire.read(other), []);

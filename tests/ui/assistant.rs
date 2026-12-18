@@ -21,15 +21,15 @@ use norma::ui::assistant::{
 };
 
 use norma::ui::assistant::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
-use norma::ui::layout::{ASSISTANT_WIDTH, RowButton, row_button_x};
+use norma::ui::layout::{RowButton, row_button_x};
 
-use crate::harness::{EDITOR_RIGHT, SIDEBAR_LEFT, Ui, shortcut};
+use crate::harness::{ASSISTANT_WIDTH, EDITOR_RIGHT, SIDEBAR_LEFT, Ui, shortcut};
 
-/// The window, and the panel in it until it is dragged: as wide as it
-/// starts, but no wider than the text's 220 leave beside the sidebar's
-/// 260.
+/// The window, and the panel in it: as wide as the harness takes it to
+/// have been dragged, all that the text's 220 leave beside the
+/// sidebar's 260.
 const WINDOW: (f32, f32) = (900., 560.);
-const PANEL_WIDTH: f32 = 420.;
+const PANEL_WIDTH: f32 = ASSISTANT_WIDTH;
 const PANEL_LEFT: f32 = 0.;
 const PANEL_RIGHT: f32 = PANEL_LEFT + PANEL_WIDTH;
 /// The row of tabs: under the menu bar.
@@ -39,8 +39,8 @@ const FIRST_TAB: (f32, f32) = (PANEL_LEFT + 30., TABS_Y);
 const NEW_CHAT: (f32, f32) = (PANEL_RIGHT - 8. - 11., TABS_Y);
 /// The button that sends and stops, and the one of the models, in the
 /// row under the message.
-const SEND: (f32, f32) = (PANEL_RIGHT - 12. - 1. - 6. - 14., WINDOW.1 - 12. - 1. - 16.);
-const MODEL: (f32, f32) = (PANEL_LEFT + 12. + 1. + 6. + 30., SEND.1);
+pub(crate) const SEND: (f32, f32) = (PANEL_RIGHT - 12. - 1. - 6. - 14., WINDOW.1 - 12. - 1. - 16.);
+pub(crate) const MODEL: (f32, f32) = (PANEL_LEFT + 12. + 1. + 6. + 30., SEND.1);
 /// Somewhere in the message.
 const MESSAGE: (f32, f32) = (PANEL_LEFT + 100., WINDOW.1 - 12. - 1. - 32. - 24.);
 
@@ -61,7 +61,7 @@ fn box_bottom(ui: &mut Ui) -> f32 {
 
 /// Where `at`, a place measured for a message at the bottom of the
 /// window, is now.
-fn place(ui: &mut Ui, at: (f32, f32)) -> (f32, f32) {
+pub(crate) fn place(ui: &mut Ui, at: (f32, f32)) -> (f32, f32) {
     (at.0, at.1 - (WINDOW.1 - 12. - box_bottom(ui)))
 }
 
@@ -225,7 +225,7 @@ fn answer(mut stream: TcpStream) {
     chunk("");
 }
 
-fn tool(id: &str, name: &str, summary: &str, detail: &str, is_diff: bool) -> Tool {
+pub(crate) fn tool(id: &str, name: &str, summary: &str, detail: &str, is_diff: bool) -> Tool {
     Tool {
         id: id.to_string(),
         name: name.to_string(),
@@ -236,14 +236,14 @@ fn tool(id: &str, name: &str, summary: &str, detail: &str, is_diff: bool) -> Too
     }
 }
 
-fn said(block: &str, text: &str) -> Event {
+pub(crate) fn said(block: &str, text: &str) -> Event {
     Event::Said {
         block: block.to_string(),
         text: text.to_string(),
     }
 }
 
-fn transcript(ui: &mut Ui) -> Vec<String> {
+pub(crate) fn transcript(ui: &mut Ui) -> Vec<String> {
     ui.assistant(|assistant, _, _| assistant.transcript())
 }
 
@@ -251,11 +251,11 @@ fn message(ui: &mut Ui) -> String {
     ui.assistant(|assistant, _, _| assistant.message())
 }
 
-fn is_busy(ui: &mut Ui) -> bool {
+pub(crate) fn is_busy(ui: &mut Ui) -> bool {
     ui.assistant(|assistant, _, _| assistant.is_busy())
 }
 
-fn titles(ui: &mut Ui) -> Vec<String> {
+pub(crate) fn titles(ui: &mut Ui) -> Vec<String> {
     ui.assistant(|assistant, _, _| assistant.titles())
 }
 
@@ -599,6 +599,7 @@ pub fn drawing() {
             note: "One of many".to_string(),
             resolved: String::new(),
             more: n > 3,
+            efforts: Vec::new(),
         })
         .collect();
     ui.assistant(|assistant, _, cx| {
@@ -809,23 +810,23 @@ pub fn layout() {
     assert!(transcript(&mut ui)[1].starts_with("error: Claude Code is not installed"));
     assert!(!is_busy(&mut ui));
 
-    // The panel starts wider than the window has room for: it is drawn
-    // as wide as there is, and dragged from there.
-    assert_eq!(width(&mut ui), ASSISTANT_WIDTH);
+    // The panel is as wide as the harness took it to be dragged, and
+    // dragged from there.
+    assert_eq!(width(&mut ui), Some(PANEL_WIDTH));
     ui.drag((PANEL_RIGHT - 1., 300.), (PANEL_RIGHT - 41., 300.));
-    assert_eq!(width(&mut ui), 380.);
+    assert_eq!(width(&mut ui), Some(380.));
     // The text keeps some room (220 beside the sidebar's 260).
     ui.drag((380. + 1., 300.), (600., 300.));
-    assert_eq!(width(&mut ui), 420.);
+    assert_eq!(width(&mut ui), Some(420.));
     ui.drag((420. - 1., 300.), (50., 300.));
-    assert_eq!(width(&mut ui), 280.);
+    assert_eq!(width(&mut ui), Some(280.));
     // And so does the panel, when the sidebar is dragged wider.
     ui.drag((SIDEBAR_LEFT - 1., 300.), (200., 300.));
     assert_eq!(sidebar(&mut ui), 900. - 220. - 280.);
     ui.drag((WINDOW.0 - 400. - 1., 300.), (SIDEBAR_LEFT - 1., 300.));
     assert_eq!(sidebar(&mut ui), 260.);
     ui.drag((280. + 1., 300.), (PANEL_RIGHT + 1., 300.));
-    assert_eq!(width(&mut ui), PANEL_WIDTH);
+    assert_eq!(width(&mut ui), Some(PANEL_WIDTH));
 
     // The terminals are under the panel, the text and the sidebar.
     ui.terminals(|terminals, window, cx| terminals.show_output(b"$ cargo test", window, cx));
@@ -1099,6 +1100,7 @@ pub fn models() {
                 note: String::new(),
                 resolved: String::new(),
                 more: false,
+                efforts: Vec::new(),
             },
             window,
             cx,
@@ -1236,6 +1238,7 @@ pub fn allowing_all() {
                 note: String::new(),
                 resolved: String::new(),
                 more: false,
+                efforts: Vec::new(),
             },
             window,
             cx,
@@ -1346,6 +1349,7 @@ pub fn reading() {
                     note: String::new(),
                     resolved: String::new(),
                     more: false,
+                    efforts: Vec::new(),
                 },
                 window,
                 cx,
@@ -2020,7 +2024,7 @@ pub fn hiding_sides() {
     // The assistant is no wider for the sidebar being hidden.
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
-        ASSISTANT_WIDTH
+        Some(PANEL_WIDTH)
     );
     ui.screenshot("sidebar-hidden");
     ui.action(ToggleSidebar);
@@ -2102,8 +2106,9 @@ pub fn hiding_sides() {
 }
 
 /// In a window with room for them, the parts are as wide as they start:
-/// the sessions, the assistant, the text with what is left, the sidebar;
-/// and the panel under the last three.
+/// the sessions, the assistant with half of what the sessions and the
+/// sidebar leave, the text with the other half, the sidebar; and the
+/// panel under the last three.
 pub fn parts() {
     use norma::ui::layout::{SESSIONS_WIDTH, SIDEBAR_WIDTH};
     let (width, height) = (1700., 900.);
@@ -2112,19 +2117,34 @@ pub fn parts() {
     ui.open_folders(&[&root]);
     let row = ui.row_y("README.md");
     ui.click(width - SIDEBAR_WIDTH + 60., row);
-    let editor_left = SESSIONS_WIDTH + ASSISTANT_WIDTH;
+    let half = (width - SESSIONS_WIDTH - SIDEBAR_WIDTH) / 2.;
+    let editor_left = SESSIONS_WIDTH + half;
     let editor_right = width - SIDEBAR_WIDTH;
     ui.screenshot("all");
+    // Not dragged yet.
+    assert_eq!(
+        ui.workspace(|workspace, _, _| workspace.assistant_width()),
+        None
+    );
     // A click in the text, where it is now, puts the caret there.
     ui.click(editor_left + 36. + 8. * 3., crate::harness::line_y(0));
     ui.type_text("x");
     assert_eq!(ui.lines()[0], "# Nxorma");
+    // With the sessions hidden the assistant takes half of what the
+    // sidebar alone leaves.
+    ui.action(norma::app::actions::ToggleSessions);
+    let hidden_left = (width - SIDEBAR_WIDTH) / 2.;
+    ui.click(hidden_left + 36. + 8. * 4., crate::harness::line_y(0));
+    ui.type_text("y");
+    assert_eq!(ui.lines()[0], "# Nxyorma");
+    ui.screenshot("sessions-hidden");
+    ui.action(norma::app::actions::ToggleSessions);
     // The line between the assistant and the text drags the assistant,
     // whose left edge is where the sessions end.
     ui.drag((editor_left - 1., 300.), (editor_left - 101., 300.));
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
-        ASSISTANT_WIDTH - 100.
+        Some(half - 100.)
     );
     // The panel starts where the sessions end.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
@@ -2139,7 +2159,7 @@ pub fn parts() {
     assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
-        ASSISTANT_WIDTH - 100.
+        Some(half - 100.)
     );
 }
 
@@ -2735,6 +2755,7 @@ pub fn commands() {
                 note: String::new(),
                 resolved: String::new(),
                 more: false,
+                efforts: Vec::new(),
             },
             window,
             cx,
@@ -2745,7 +2766,7 @@ pub fn commands() {
 }
 
 /// What is said over the message while the model answers, as drawn.
-fn working(ui: &mut Ui) -> Option<String> {
+pub(crate) fn working(ui: &mut Ui) -> Option<String> {
     ui.assistant(|assistant, _, cx| assistant.working_label(cx))
 }
 
@@ -2753,12 +2774,12 @@ fn worked(ui: &mut Ui) -> Option<String> {
     ui.assistant(|assistant, _, _| assistant.worked_label())
 }
 
-fn ticking(ui: &mut Ui) -> bool {
+pub(crate) fn ticking(ui: &mut Ui) -> bool {
     ui.assistant(|assistant, _, _| assistant.is_ticking())
 }
 
 /// Moves the executor's clock on, as the seconds of a turn go by.
-fn wait(ui: &mut Ui, seconds: u64) {
+pub(crate) fn wait(ui: &mut Ui, seconds: u64) {
     ui.cx.advance_clock(Duration::from_secs(seconds));
     ui.draw();
 }

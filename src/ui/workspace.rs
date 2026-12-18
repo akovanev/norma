@@ -27,14 +27,14 @@ use super::{
         display::{set_font_size, set_zoom, zoom},
     },
     layout::{
-        ASSISTANT_MIN_WIDTH, ASSISTANT_WIDTH, EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT,
-        PALETTE_TOP, PANEL_HEIGHT, PANEL_MIN_HEIGHT, SESSIONS_MIN_WIDTH, SESSIONS_WIDTH,
-        SETTINGS_SIZE, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
+        ASSISTANT_MIN_WIDTH, EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT, PALETTE_TOP,
+        PANEL_HEIGHT, PANEL_MIN_HEIGHT, SESSIONS_MIN_WIDTH, SESSIONS_WIDTH, SETTINGS_SIZE,
+        SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
     },
     palette::{Palette, PaletteEvent},
     recent::RecentList,
     resize::{Edge, follow, grip},
-    settings::SettingsPanel,
+    settings::{SettingsPanel, SizeOf, set_list_font_sizes},
     sidebar::{Sidebar, SidebarEvent, SidebarView},
     terminal::{TerminalEvent, TerminalPanel},
     theme::{is_dark, set_dark, theme},
@@ -112,8 +112,10 @@ pub struct Workspace {
     /// The conversations with a model, to the left of the text: always
     /// shown (only the UI test's harness hides it).
     pub(crate) assistant: Entity<AssistantPanel>,
-    /// How wide the assistant is, while the editor is shown beside it.
-    assistant_width: f32,
+    /// How wide the assistant was dragged to be, while the editor is
+    /// shown beside it; until it is dragged, half of what the sessions
+    /// and the sidebar leave ([`Workspace::widths`]).
+    assistant_width: Option<f32>,
     /// The list of sessions is shown, at the left of the window.
     sessions_open: bool,
     /// How wide it is, when it is shown.
@@ -136,6 +138,10 @@ pub struct Workspace {
     theme: ThemeChoice,
     /// The size the user chose for the text of files and terminals.
     font_size: u32,
+    /// The sizes the user chose for the text of the sidebar and of the
+    /// list of sessions (`settings::set_list_font_sizes`).
+    explorer_font_size: u32,
+    sessions_font_size: u32,
     /// Counts the writes of the settings asked for, so that an older one
     /// that is late does not write over a newer (`save_settings`).
     settings_turn: Arc<AtomicU64>,
@@ -308,7 +314,7 @@ impl Workspace {
             watching: Arc::new(AtomicU64::new(0)),
             terminals,
             assistant,
-            assistant_width: ASSISTANT_WIDTH,
+            assistant_width: None,
             sessions_open: true,
             sessions_width: SESSIONS_WIDTH,
             editor_open: true,
@@ -319,6 +325,8 @@ impl Workspace {
             dragged: None,
             theme: ThemeChoice::default(),
             font_size: settings::DEFAULT_FONT_SIZE,
+            explorer_font_size: settings::DEFAULT_LIST_FONT_SIZE,
+            sessions_font_size: settings::DEFAULT_LIST_FONT_SIZE,
             settings_turn: Arc::new(AtomicU64::new(0)),
             settings_file: None,
             settings_window: None,
@@ -710,9 +718,18 @@ impl Workspace {
         self.panel_height
     }
 
-    /// How wide the assistant was last dragged to be.
-    pub fn assistant_width(&self) -> f32 {
+    /// How wide the assistant was last dragged to be: `None` until it is
+    /// dragged, while it takes half of what the sessions and the sidebar
+    /// leave.
+    pub fn assistant_width(&self) -> Option<f32> {
         self.assistant_width
+    }
+
+    /// Takes the assistant's width as if it had been dragged to it, or,
+    /// with `None`, back to half of what there is.
+    pub fn set_assistant_width(&mut self, width: Option<f32>, cx: &mut Context<Self>) {
+        self.assistant_width = width;
+        cx.notify();
     }
 
     /// How wide the list of sessions was last dragged to be.
@@ -723,7 +740,9 @@ impl Workspace {
     /// How wide the parts are drawn in a window of this size: as they
     /// were dragged, but each no wider than leaves the assistant and the
     /// text some room. The sidebar is given its room first, then the
-    /// sessions, then the assistant.
+    /// sessions, then the assistant, which until it is dragged takes half
+    /// of what the sessions and the sidebar leave (the text the other
+    /// half).
     fn widths(&self, window: &Window, cx: &App) -> Widths {
         let window_width = f32::from(window.viewport_size().width);
         let text = if self.editor_open {
@@ -754,10 +773,13 @@ impl Workspace {
             0.
         };
         let most_assistant = (window_width - sessions - sidebar - text).max(ASSISTANT_MIN_WIDTH);
+        let assistant = self
+            .assistant_width
+            .unwrap_or_else(|| ((window_width - sessions - sidebar) / 2.).max(ASSISTANT_MIN_WIDTH));
         Widths {
             sessions,
             most_sessions,
-            assistant: self.assistant_width.min(most_assistant),
+            assistant: assistant.min(most_assistant),
             most_assistant,
             sidebar,
             most_sidebar,
@@ -827,8 +849,10 @@ impl Workspace {
             }
             // Its left edge is where the sessions end.
             Some((Dragged::Assistant, offset)) => {
-                self.assistant_width = (f32::from(position.x) - widths.sessions - offset)
-                    .clamp(ASSISTANT_MIN_WIDTH, widths.most_assistant);
+                self.assistant_width = Some(
+                    (f32::from(position.x) - widths.sessions - offset)
+                        .clamp(ASSISTANT_MIN_WIDTH, widths.most_assistant),
+                );
             }
             Some((Dragged::Sessions, offset)) => {
                 self.sessions_width = (f32::from(position.x) - offset)
@@ -863,6 +887,8 @@ impl Workspace {
         self.settings_file = file;
         self.theme = settings.theme;
         self.font_size = settings.font_size;
+        self.explorer_font_size = settings.explorer_font_size;
+        self.sessions_font_size = settings.sessions_font_size;
         self.apply_theme(cx);
         self.apply_font_size(cx);
     }
@@ -952,8 +978,40 @@ impl Workspace {
         self.save_settings(cx);
     }
 
+    /// The size the user chose for the text `of`.
+    pub fn size_of(&self, of: SizeOf) -> u32 {
+        match of {
+            SizeOf::Code => self.font_size,
+            SizeOf::Explorer => self.explorer_font_size,
+            SizeOf::Sessions => self.sessions_font_size,
+        }
+    }
+
+    /// Draws the text `of` at `size` from now on (kept to the sizes there
+    /// are), and remembers it for the next run.
+    pub fn set_size_of(&mut self, of: SizeOf, size: u32, cx: &mut Context<Self>) {
+        let list = |size: u32| {
+            size.clamp(
+                *settings::LIST_FONT_SIZES.start(),
+                *settings::LIST_FONT_SIZES.end(),
+            )
+        };
+        let (kept, size) = match of {
+            SizeOf::Code => return self.set_font_size(size, cx),
+            SizeOf::Explorer => (&mut self.explorer_font_size, list(size)),
+            SizeOf::Sessions => (&mut self.sessions_font_size, list(size)),
+        };
+        if *kept == size {
+            return;
+        }
+        *kept = size;
+        self.apply_font_size(cx);
+        self.save_settings(cx);
+    }
+
     fn apply_font_size(&mut self, cx: &mut Context<Self>) {
         set_font_size(self.font_size as f32);
+        set_list_font_sizes(self.explorer_font_size, self.sessions_font_size);
         // Every part of every window reads the size as it is drawn.
         cx.refresh_windows();
     }
@@ -967,6 +1025,8 @@ impl Workspace {
         let settings = Settings {
             theme: self.theme,
             font_size: self.font_size,
+            explorer_font_size: self.explorer_font_size,
+            sessions_font_size: self.sessions_font_size,
         };
         let turns = self.settings_turn.clone();
         let turn = turns.fetch_add(1, Ordering::SeqCst) + 1;

@@ -5,12 +5,15 @@
 //! Claude Code, a program that is written to and read from; [`ollama`] is
 //! a server on this machine that is asked over HTTP), and all of them are
 //! heard here as the same [`Event`]s, so that whoever shows a conversation
-//! need not know which it is.
+//! need not know which it is. What an agent the model started says and
+//! does is heard too, wrapped ([`Event::Subagent`]), so it is never taken
+//! for the model's own.
 //!
 //! A [`Session`] works on threads of its own and only says that there is
 //! news; the news is taken on the caller's thread ([`Session::take_events`]).
 //! Nothing here blocks.
 
+pub mod agents;
 pub mod claude;
 mod files;
 mod http;
@@ -73,6 +76,10 @@ pub struct Model {
     pub resolved: String,
     /// One of the older ones, listed after the others.
     pub more: bool,
+    /// How hard it can be told to think, the least first (`low`, `medium`,
+    /// `high`…); empty for a model that takes no such level.
+    #[serde(default)]
+    pub efforts: Vec<String>,
 }
 
 /// A command a provider takes in place of a message: `/name`, typed at
@@ -171,6 +178,65 @@ pub enum Event {
     /// The session is over: its program ended or could not be started.
     /// With why, where that is known.
     Ended { why: String },
+    /// How much the model's last call read and wrote, in tokens: how full
+    /// what it is given at once is, not what the turn cost.
+    Tokens(u64),
+    /// An agent the model started to do a part of the work began: one
+    /// under the model itself, or under the agent `parent`.
+    AgentStarted {
+        /// Names it from here on.
+        id: String,
+        parent: Option<String>,
+        /// The use of the tool that started it ([`Tool::id`]).
+        tool: String,
+        /// A few words on what it was asked.
+        name: String,
+        /// What kind of agent it is, as the provider names it.
+        kind: String,
+        /// It works on while the model goes on, and after its turn.
+        background: bool,
+    },
+    /// How far an agent has got: the tokens of its last call, and what it
+    /// is doing.
+    AgentProgress {
+        id: String,
+        tokens: u64,
+        doing: String,
+    },
+    /// The model an agent runs on, as the provider names it.
+    AgentModel { id: String, model: String },
+    /// An agent is over, with the tokens of its last call where they are
+    /// said.
+    AgentEnded {
+        id: String,
+        how: AgentEnd,
+        tokens: Option<u64>,
+    },
+    /// The agents that work on in the background, all of them: one that
+    /// did and is not among these is over.
+    AgentsLive(Vec<String>),
+    /// What an agent said or did, or was told: `event` is one of
+    /// [`Event::Told`], [`Event::Said`], [`Event::ToolUsed`] and
+    /// [`Event::ToolAnswered`], as the model's own would be, but of the
+    /// agent's conversation, never of the model's.
+    Subagent {
+        /// The use of the tool that started the agent ([`Tool::id`], the
+        /// `tool` of [`Event::AgentStarted`]).
+        tool: String,
+        event: Box<Event>,
+    },
+    /// What an agent was told, by whoever started it: only ever inside
+    /// [`Event::Subagent`].
+    Told { text: String },
+}
+
+/// How an agent ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AgentEnd {
+    Done,
+    Failed,
+    /// It was stopped, by the user or with whoever started it.
+    Stopped,
 }
 
 /// What the leave a tool asks for comes to, if it is given.
@@ -255,6 +321,9 @@ pub struct Options {
     pub provider: Provider,
     /// The model to use, by its id; the provider's own choice without.
     pub model: Option<String>,
+    /// How hard the model is to think ([`Model::efforts`]); as the
+    /// provider has it set without.
+    pub effort: Option<String>,
     /// The folder to work in.
     pub folder: Option<PathBuf>,
     /// A conversation to go on with ([`Event::Started`]), for a provider
@@ -278,6 +347,7 @@ impl Options {
         Self {
             provider,
             model: None,
+            effort: None,
             folder: None,
             resume: None,
             program: None,
@@ -376,6 +446,15 @@ impl Session {
         match &self.backend {
             Backend::Claude(process) => process.set_model(id),
             Backend::Ollama(chat) => chat.set_model(id),
+        }
+    }
+
+    /// Goes on thinking as hard as `effort` says, or as the provider has
+    /// it set. Nothing to a provider whose models take no such level.
+    pub fn set_effort(&self, effort: Option<&str>) {
+        match &self.backend {
+            Backend::Claude(process) => process.set_effort(effort),
+            Backend::Ollama(_) => {}
         }
     }
 
@@ -504,11 +583,32 @@ pub fn took(seconds: u64) -> String {
     }
 }
 
+/// A count of tokens as it is shown beside an agent: `950`, `12.3k`,
+/// `1.2M`.
+pub fn tokens(count: u64) -> String {
+    match count {
+        0..1_000 => count.to_string(),
+        1_000..999_950 => format!("{:.1}k", count as f64 / 1_000.),
+        _ => format!("{:.1}M", count as f64 / 1_000_000.),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn tokens_are_counted_shortly() {
+        assert_eq!(tokens(0), "0");
+        assert_eq!(tokens(950), "950");
+        assert_eq!(tokens(1_000), "1.0k");
+        assert_eq!(tokens(52_393), "52.4k");
+        assert_eq!(tokens(999_949), "999.9k");
+        assert_eq!(tokens(999_950), "1.0M");
+        assert_eq!(tokens(1_234_567), "1.2M");
+    }
 
     #[test]
     fn how_long_a_turn_took_is_said_shortly() {

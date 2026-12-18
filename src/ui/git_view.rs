@@ -17,7 +17,8 @@ use gpui::{
 use super::{
     alert,
     editor::{DiffSource, writes_settled},
-    layout::{ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT},
+    layout::row_height,
+    settings::{explorer_height, explorer_text},
     sidebar::Sidebar,
     theme::theme,
     tree_actions::{ContextMenu, TreeCommand},
@@ -826,7 +827,7 @@ impl Sidebar {
         let theme = theme();
         let line = div()
             .id(index)
-            .h(px(ROW_HEIGHT))
+            .h(px(row_height()))
             .w_full()
             .pr_2()
             .flex()
@@ -843,8 +844,8 @@ impl Sidebar {
             )
         };
         match row {
+            // As tall as every other row: the list measures only one.
             GitRow::Repo { name, branch } => line
-                .h(px(SIDEBAR_HEADER_HEIGHT.min(ROW_HEIGHT)))
                 .pl_3()
                 .font_weight(gpui::FontWeight::BOLD)
                 .child(div().truncate().child(SharedString::from(name.clone())))
@@ -874,7 +875,7 @@ impl Sidebar {
                     .id(("commit-message", repo))
                     .flex_1()
                     .min_w_0()
-                    .h(px(ROW_HEIGHT - 2.))
+                    .h(px(row_height() - 2.))
                     .px_1()
                     .flex()
                     .items_center()
@@ -898,9 +899,13 @@ impl Sidebar {
                             )
                     })
                     .child(text(before))
-                    .children(
-                        focused.then(|| div().flex_none().w(px(1.)).h(px(14.)).bg(theme.text)),
-                    )
+                    .children(focused.then(|| {
+                        div()
+                            .flex_none()
+                            .w(px(1.))
+                            .h(px(explorer_height(14.)))
+                            .bg(theme.text)
+                    }))
                     .child(text(after))
                     .children(empty.then(|| {
                         div()
@@ -931,13 +936,13 @@ impl Sidebar {
                 let button = |id: &'static str, label: SharedString, enabled: bool| {
                     div()
                         .id((id, repo))
-                        .h(px(ROW_HEIGHT - 2.))
+                        .h(px(row_height() - 2.))
                         .px_2()
                         .flex()
                         .items_center()
                         .justify_center()
                         .rounded_sm()
-                        .text_size(px(12.))
+                        .text_size(explorer_text(12.))
                         .map(|button| {
                             if enabled {
                                 button
@@ -971,7 +976,7 @@ impl Sidebar {
             }
             GitRow::Section { staged, count, .. } => with_menu(line, cx)
                 .pl_3()
-                .text_size(px(11.))
+                .text_size(explorer_text(11.))
                 .text_color(theme.text_muted)
                 .child(if *staged { "STAGED CHANGES" } else { "CHANGES" })
                 .child(SharedString::from(count.to_string())),
@@ -987,8 +992,8 @@ impl Sidebar {
                 // Shown while the pointer is on the row.
                 let toggle = div()
                     .id(("git-toggle", index))
-                    .w(px(16.))
-                    .h(px(16.))
+                    .w(px(explorer_height(16.)))
+                    .h(px(explorer_height(16.)))
                     .flex_none()
                     .flex()
                     .items_center()
@@ -1030,14 +1035,14 @@ impl Sidebar {
                             .flex_1()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(explorer_text(11.))
                             .text_color(theme.text_muted)
                             .child(SharedString::from(folder.clone())),
                     )
                     .child(toggle)
                     .child(
                         div()
-                            .w(px(12.))
+                            .w(explorer_text(12.))
                             .flex_none()
                             .flex()
                             .justify_center()

@@ -175,6 +175,31 @@ impl Diagrams {
         diagram
     }
 
+    /// A picture made by `make` of `source` (an SVG file's text) with the
+    /// renderer, kept as a diagram is: taken from the text before if that
+    /// was the same, whatever the theme (its colours are its own), and
+    /// taken out of the windows' store when no longer shown. Blocking.
+    pub fn picture(
+        &mut self,
+        source: &str,
+        make: impl FnOnce(&SvgRenderer, &str) -> Result<Picture, String>,
+    ) -> Diagram {
+        let mut hasher = DefaultHasher::new();
+        ("picture", source).hash(&mut hasher);
+        let key = hasher.finish();
+        if let Some(diagram) = self.now.get(&key).or_else(|| self.before.get(&key)) {
+            let diagram = diagram.clone();
+            self.now.insert(key, diagram.clone());
+            return diagram;
+        }
+        let diagram = Diagram {
+            source: SharedString::default(),
+            picture: make(&self.renderer, source).map_err(SharedString::from),
+        };
+        self.now.insert(key, diagram.clone());
+        diagram
+    }
+
     /// The diagrams of the text just drawn, to be given as `before` to the
     /// next; and the pictures of the text before that are no longer
     /// shown, to be taken out of the windows' store

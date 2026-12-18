@@ -16,6 +16,7 @@ use super::{
     alert,
     editor::writes_settled,
     git_view::GitTarget,
+    settings::{explorer_height, explorer_text},
     sidebar::{Sidebar, SidebarEvent},
     theme::theme,
 };
@@ -571,6 +572,9 @@ impl Sidebar {
         });
         let list = div()
             .min_w(px(220.))
+            // A menu, at the size of the window's menus whatever size was
+            // chosen for the sidebar it is drawn from.
+            .text_size(px(13.))
             .py_1()
             .flex()
             .flex_col()
@@ -611,7 +615,7 @@ impl Sidebar {
             .child(
                 div()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(explorer_text(11.))
                     .text_color(theme.text_muted)
                     .child(label),
             )
@@ -626,7 +630,7 @@ impl Sidebar {
                         this.name_input = None;
                         cx.notify();
                     }))
-                    .h(px(24.))
+                    .h(px(explorer_height(24.)))
                     .px_1()
                     .flex()
                     .items_center()
@@ -641,7 +645,13 @@ impl Sidebar {
                             .whitespace_nowrap()
                             .child(before.to_string()),
                     )
-                    .child(div().flex_none().w(px(1.)).h(px(14.)).bg(theme.text))
+                    .child(
+                        div()
+                            .flex_none()
+                            .w(px(1.))
+                            .h(px(explorer_height(14.)))
+                            .bg(theme.text),
+                    )
                     .child(
                         div()
                             .flex_none()
@@ -651,13 +661,13 @@ impl Sidebar {
             )
             .children(input.error.as_ref().map(|error| {
                 div()
-                    .text_size(px(11.))
+                    .text_size(explorer_text(11.))
                     .text_color(theme.error)
                     .child(error.clone())
             }))
             .children(input.error.is_none().then(|| {
                 div()
-                    .text_size(px(11.))
+                    .text_size(explorer_text(11.))
                     .text_color(theme.text_muted)
                     .child("Enter to confirm, Esc to cancel")
             }))

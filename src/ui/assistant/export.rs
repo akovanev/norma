@@ -66,9 +66,11 @@ impl Chat {
 
 impl AssistantPanel {
     /// Whether there is anything to export: something was said in the
-    /// conversation shown.
+    /// conversation shown. Never in the tab of an agent, which is not the
+    /// user's conversation.
     pub fn can_export(&self) -> bool {
-        self.shown().is_some_and(|chat| self.has_turns(chat.id))
+        self.shown()
+            .is_some_and(|chat| chat.agent_of.is_none() && self.has_turns(chat.id))
     }
 
     /// Opens the menu of the formats for the conversation being shown,

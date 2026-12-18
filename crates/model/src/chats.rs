@@ -43,6 +43,9 @@ pub struct Chat {
     /// The model chosen, if one was.
     #[serde(default)]
     pub model: Option<Model>,
+    /// How hard the model was told to think, if it was told.
+    #[serde(default)]
+    pub effort: Option<String>,
     /// What the provider goes on with the conversation by, for one that
     /// keeps it (Claude Code's session).
     #[serde(default)]
@@ -327,7 +330,9 @@ mod tests {
                 note: String::new(),
                 resolved: "claude-haiku-5-5".to_string(),
                 more: false,
+                efforts: vec!["low".to_string(), "high".to_string()],
             }),
+            effort: Some("high".to_string()),
             resume: Some("session-1".to_string()),
             created: updated,
             updated,

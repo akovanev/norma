@@ -26,6 +26,9 @@ pub(crate) const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 /// Beside the name of a tool that is done, and of one that is not.
 pub(crate) const CHECK: &str = "icons/check.svg";
 pub(crate) const CROSS: &str = "icons/cross.svg";
+/// Before the name of a tab that shows what an agent the model started
+/// said and did.
+pub(crate) const SUBAGENT: &str = "icons/subagent.svg";
 /// What shows the conversations kept, and what hides or shows the
 /// sidebar, the panel under the text and the assistant: the part of the
 /// window is filled in while it is shown, and only outlined (`_OFF`)
@@ -68,6 +71,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "chevron-right",
     "check",
     "cross",
+    "subagent",
     "export",
     "panel-left",
     "panel-left-off",
@@ -166,7 +170,7 @@ mod tests {
             .chain([EXPORT, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
             .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF, PANEL_RIGHT_OFF])
             .chain([PANEL_CENTER, PANEL_CENTER_OFF])
-            .chain([CHECK, CROSS]);
+            .chain([CHECK, CROSS, SUBAGENT]);
         for path in paths {
             let bytes = Assets.load(path).unwrap();
             let bytes = bytes.unwrap_or_else(|| panic!("no icon called {path}"));

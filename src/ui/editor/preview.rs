@@ -1,6 +1,7 @@
 //! The preview of a file, in a tab of its own beside it (View → Open
-//! Preview to the Side): Markdown drawn as a document, and an OpenAPI or
-//! Swagger spec (JSON or YAML) as what its API offers.
+//! Preview to the Side): Markdown drawn as a document, an OpenAPI or
+//! Swagger spec (JSON or YAML) as what its API offers, and an SVG as the
+//! picture it draws.
 //!
 //! Such a tab shows no open file: it is a view (`views`), named by a
 //! [`FileId`] no [`OpenFile`](super::OpenFile) has, of the open file it
@@ -31,7 +32,8 @@ use std::{
 
 use gpui::{
     AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, ListAlignment, ListOffset, ListState,
-    Pixels, SharedString, Window, div, list, prelude::*, px, relative,
+    ObjectFit, Pixels, SharedString, StyledImage, SvgRenderer, Window, div, img, list, prelude::*,
+    px, relative,
 };
 
 use super::{Editor, FileId, display::CODE_FONT};
@@ -39,9 +41,10 @@ use crate::{
     model::{
         follow,
         openapi::{self, Format, Lines, Method, Operation, Schema, Spec},
+        svg,
     },
     ui::{
-        markdown_view::{self, Diagram, Diagrams, OnLink, Shown, TEXT_SIZE},
+        markdown_view::{self, Diagram, Diagrams, OnLink, Picture, Shown, TEXT_SIZE},
         theme::{is_dark, theme},
         zoom::{ZoomedList, at_zoom, scaled, wheel_zooms},
     },
@@ -52,6 +55,8 @@ use crate::{
 pub(super) enum Kind {
     Markdown,
     Spec(Format),
+    /// The text of an SVG, drawn as the picture it is.
+    Svg,
 }
 
 impl Kind {
@@ -60,6 +65,7 @@ impl Kind {
         let extension = path.extension()?.to_str()?.to_ascii_lowercase();
         match extension.as_str() {
             "md" | "markdown" => Some(Kind::Markdown),
+            "svg" => Some(Kind::Svg),
             _ => Format::of(path).map(Kind::Spec),
         }
     }
@@ -105,6 +111,8 @@ enum Item {
     Operation(Box<OperationItem>),
     SchemasHeading,
     Schema(Box<SchemaItem>),
+    /// What an SVG draws.
+    Picture(Picture),
 }
 
 /// The head of a spec: what the API is called and where it is served.
@@ -177,6 +185,23 @@ fn make(kind: Kind, text: &str, mut diagrams: Diagrams) -> Made {
                 diagrams: Some(diagrams),
             }
         }
+        // One item, the picture, standing for the text it was made of. It
+        // has no line: the whole text is the one picture, so it does not
+        // scroll with the caret. When the text can't be drawn, nothing of
+        // what was drawn is given back, so the last picture stays shown
+        // (and kept in the windows' store) with a note under it.
+        Kind::Svg => match diagrams.picture(text, draw_svg).picture {
+            Ok(picture) => Made {
+                items: Some(vec![(Item::Picture(picture), hash_of(&text), None)]),
+                problem: None,
+                diagrams: Some(diagrams),
+            },
+            Err(problem) => Made {
+                items: None,
+                problem: Some(problem.to_string()),
+                diagrams: None,
+            },
+        },
         Kind::Spec(format) => match openapi::parse(text, format) {
             Ok(Some(spec)) => Made {
                 items: Some(spec_items(spec, &Lines::of(text, format))),
@@ -203,6 +228,51 @@ fn make(kind: Kind, text: &str, mut diagrams: Diagrams) -> Made {
             },
         },
     }
+}
+
+/// The SVG `text` made into pixels by `renderer` (GPUI's, which knows the
+/// system's fonts), at twice its own size, or fewer pixels for a large one
+/// (`svg::MOST_PIXELS`); or what is wrong with it. Blocking.
+fn draw_svg(renderer: &SvgRenderer, text: &str) -> Result<Picture, String> {
+    let size = svg::size(text)?;
+    let parsed = renderer
+        .parse_svg(text.as_bytes())
+        .map_err(|error| format!("The SVG can't be read: {error}"))?;
+    let image = renderer
+        .render_parsed(&parsed, size.scale)
+        .map_err(|error| format!("The SVG can't be drawn: {error}"))?;
+    Ok(Picture {
+        image,
+        width: size.width,
+        height: size.height,
+    })
+}
+
+/// How tall a picture is drawn at most, at 100%: a narrow one is drawn
+/// narrower still, so that a list item a million pixels tall is never
+/// laid out.
+const PICTURE_MOST_HEIGHT: f32 = 8192.;
+
+/// A picture as large as it is (zoomed), or as wide as the pane where
+/// that is less, its sides in proportion.
+fn render_picture(picture: &Picture) -> AnyElement {
+    let mut width = picture.width;
+    if picture.height > PICTURE_MOST_HEIGHT {
+        width *= PICTURE_MOST_HEIGHT / picture.height;
+    }
+    div()
+        .w_full()
+        .py_4()
+        .flex()
+        .justify_center()
+        .child(
+            img(picture.image.clone())
+                .w(scaled(width))
+                .max_w_full()
+                .aspect_ratio(picture.width / picture.height)
+                .object_fit(ObjectFit::Contain),
+        )
+        .into_any_element()
 }
 
 /// Takes the pictures of diagrams no longer shown out of the store of
@@ -334,7 +404,7 @@ impl Editor {
         self.shown_at(pane).is_some_and(|(_, file)| {
             file.buffer().is_some()
                 && match Kind::of(&file.path) {
-                    Some(Kind::Markdown) => true,
+                    Some(Kind::Markdown | Kind::Svg) => true,
                     // Not every JSON or YAML file is a spec: one is told by
                     // its first lines.
                     Some(Kind::Spec(_)) => file.buffer().is_some_and(|buffer| {
@@ -826,6 +896,7 @@ impl Editor {
                 .child("Schemas")
                 .into_any_element(),
             Item::Schema(schema) => render_schema(schema, &mut ids, &on_link),
+            Item::Picture(picture) => render_picture(picture),
         };
         let last = item + 1 == preview.items.len();
         div()
@@ -973,6 +1044,13 @@ impl Item {
                     .map(|property| format!("{}: {}", property.name, property.kind))
                     .collect();
                 format!("{} {{{}}}", item.schema.name, properties.join(", "))
+            }
+            Item::Picture(picture) => {
+                let size = picture.image.size(0);
+                format!(
+                    "[picture {}×{}, made of {}×{}]",
+                    picture.width, picture.height, size.width.0, size.height.0
+                )
             }
         }
     }
@@ -1352,4 +1430,62 @@ fn render_schema(item: &SchemaItem, ids: &mut usize, on_link: &OnLink) -> AnyEle
         ));
     }
     card.into_any_element()
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    /// SVGs with text in several scripts (drawn in the system's fonts, the
+    /// emoji in its own), and of sizes that make no sense.
+    const SVGS: &[&str] = &[
+        r##"<?xml version="1.0" encoding="UTF-8"?>
+<!-- a comment ж -->
+<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" viewBox="0 0 240 120">
+  <rect x="4" y="4" width="232" height="112" rx="12" fill="#2a7ae2"/>
+  <circle cx="60" cy="60" r="36" fill="#f5c542"/>
+  <text x="110" y="70" font-size="24" fill="#ffffff">Привет 😀 中文 عربى</text>
+</svg>"##,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><path d="M1 1 L15 8 L1 15 Z" fill="red"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="0" height="0"><rect width="10" height="10"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="-50" height="-10" viewBox="0 0 -5 -5"><rect width="10" height="10"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1e9" height="1e9"><rect width="1e9" height="1e9" fill="blue"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1e9" height="1"><rect width="1e9" height="1"/></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1e9 1e9"><text y="5e8" font-size="1e8">ж 😀</text></svg>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="-1e9 -1e9 1e-9 1e-9" width="100%" height="10cm"/>"#,
+        r#"<svg xmlns="http://www.w3.org/2000/svg" width="1e40" height="NaN"/>"#,
+    ];
+
+    fn check(renderer: &SvgRenderer, text: &str) {
+        if let Ok(picture) = draw_svg(renderer, text) {
+            assert!(picture.width > 0. && picture.height > 0., "{text}");
+            let size = picture.image.size(0);
+            let pixels = size.width.0 as f64 * size.height.0 as f64;
+            assert!(pixels <= svg::MOST_PIXELS as f64 * 1.01, "{text}: {size:?}");
+        }
+    }
+
+    /// An SVG is drawn again at each key typed into it while it is
+    /// previewed, and a panic ends a release build: every start of every
+    /// SVG must come to an answer, never more pixels than may be.
+    #[test]
+    fn every_start_of_an_svg_is_drawn() {
+        let renderer = SvgRenderer::new(Arc::new(()));
+        for text in SVGS {
+            for (end, _) in text.char_indices().chain([(text.len(), ' ')]) {
+                check(&renderer, &text[..end]);
+            }
+        }
+        // Drawn whole, the first is a picture at twice its size.
+        let picture = draw_svg(&renderer, SVGS[0]).unwrap();
+        assert_eq!((picture.width, picture.height), (240., 120.));
+        let size = picture.image.size(0);
+        assert_eq!((size.width.0, size.height.0), (480, 240));
+        // A large one is made with fewer pixels.
+        let picture = draw_svg(&renderer, SVGS[4]).unwrap();
+        assert_eq!((picture.width, picture.height), (1e9, 1e9));
+        assert!(draw_svg(&renderer, SVGS[2]).is_err());
+    }
 }

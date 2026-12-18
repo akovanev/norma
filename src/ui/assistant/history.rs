@@ -27,6 +27,7 @@ use crate::{
     ui::{
         icons::{self, icon},
         layout::PANEL_HEADER_HEIGHT,
+        settings::{sessions_height, sessions_text},
         theme::theme,
     },
 };
@@ -90,6 +91,7 @@ impl AssistantPanel {
                     chat.session = None;
                     chat._woken = None;
                     chat.resuming = false;
+                    chat.agents.clear();
                     chat.settle(None);
                     chat.finish_tools();
                     if chat.busy {
@@ -148,10 +150,10 @@ impl AssistantPanel {
     }
 
     /// The conversation at `index` as it is kept, if anything was said in
-    /// it.
+    /// it. Nothing of the tab of an agent, which is not kept or listed.
     fn kept_form(&self, index: usize) -> Option<chats::Chat> {
         let chat = self.chats.get(index)?;
-        if chat.parts.is_empty() {
+        if chat.parts.is_empty() || chat.agent_of.is_some() {
             return None;
         }
         let parts = chat
@@ -184,6 +186,7 @@ impl AssistantPanel {
             title: chat.name().to_string(),
             provider: chat.provider,
             model: chat.model.clone(),
+            effort: chat.effort.clone(),
             resume: chat.resume.clone(),
             created: chat.created,
             updated: chat.updated,
@@ -341,6 +344,7 @@ impl AssistantPanel {
         chat.title = Some(kept.title.into());
         chat.provider = kept.provider;
         chat.model = kept.model;
+        chat.effort = kept.effort;
         chat.resume = kept.resume;
         chat.created = kept.created;
         chat.updated = kept.updated;
@@ -379,7 +383,10 @@ impl AssistantPanel {
             chat.push(part);
         }
         let untouched = self.shown().is_some_and(|shown| {
-            !shown.is_begun() && shown.message.is_empty() && shown.attached.is_empty()
+            !shown.is_begun()
+                && shown.message.is_empty()
+                && shown.attached.is_empty()
+                && shown.agent_of.is_none()
         });
         if untouched {
             self.chats[self.active] = chat;
@@ -430,15 +437,8 @@ impl AssistantPanel {
             listed.retain(|chat| chat.id != id);
         }
         if let Some(index) = self.chats.iter().position(|chat| chat.saved_id == id) {
-            // Closed without being kept again.
-            self.chats.remove(index);
-            if self.chats.is_empty() {
-                let chat = self.new_conversation();
-                self.chats.push(chat);
-            }
-            if index < self.active || self.active == self.chats.len() {
-                self.active = self.active.saturating_sub(1);
-            }
+            // Closed without being kept again, with the tabs of its agents.
+            self.remove_chat(index);
         }
         if let (Some(store), Some(key)) = (self.store.clone(), self.key.clone()) {
             let id = id.to_string();
@@ -580,17 +580,21 @@ impl AssistantPanel {
     /// newest first, and under them History, the kept ones that are not
     /// open, shown when its heading is clicked. The list is read, on a
     /// background thread, when it is drawn and not known: at first, and
-    /// after something else was opened.
+    /// after something else was opened. Under them all, at the bottom
+    /// and under a line, the agents at work (`agents.rs`).
     pub fn render_sessions(&mut self, cx: &mut Context<Self>) -> Div {
         if self.listed == Listing::Unknown {
             self.read_history(cx);
         }
         let theme = theme();
+        // The agents at work are listed last, whatever is over them.
+        let agents = self.render_agents(cx);
+        let alone = |note: Div| div().flex_1().min_h_0().child(note);
         let note = |text: &'static str| {
             div()
                 .px_4()
                 .py_3()
-                .text_size(px(12.))
+                .text_size(sessions_text(12.))
                 .text_color(theme.text_muted)
                 .child(text)
         };
@@ -601,7 +605,8 @@ impl AssistantPanel {
         let is_open = |id: &str| self.chats.iter().any(|open| open.saved_id == id);
         let open_count =
             listed.map(|listed| listed.iter().filter(|chat| is_open(&chat.id)).count());
-        // As tall as the rows of tabs beside it.
+        // As tall as the rows of tabs beside it, whatever size was chosen
+        // for the text (which is kept small enough for it to hold).
         let heading = div()
             .h(px(PANEL_HEADER_HEIGHT))
             .flex_none()
@@ -611,7 +616,7 @@ impl AssistantPanel {
             .justify_between()
             .border_b_1()
             .border_color(theme.border)
-            .text_size(px(11.))
+            .text_size(sessions_text(11.))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
             .child("SESSIONS")
@@ -628,23 +633,30 @@ impl AssistantPanel {
             .border_r_1()
             .border_color(theme.border)
             .line_height(relative(1.5))
+            // At the size chosen for the sessions; their rows are as much
+            // taller (`session_row_height`).
+            .text_size(sessions_text(13.))
             .child(heading);
         let list = list.children(self.history_error.as_ref().map(|error| {
             div()
                 .px_4()
                 .pt_2()
-                .text_size(px(12.))
+                .text_size(sessions_text(12.))
                 .text_color(theme.error)
                 .child(error.clone())
         }));
         if self.store.is_none() {
-            return list.child(note("Chats are not kept here."));
+            return list
+                .child(alone(note("Chats are not kept here.")))
+                .child(agents);
         }
         if self.key.is_none() {
-            return list.child(note("Open a folder: its chats are kept with it."));
+            return list
+                .child(alone(note("Open a folder: its chats are kept with it.")))
+                .child(agents);
         }
         let Some(listed) = listed else {
-            return list.child(note("Reading…"));
+            return list.child(alone(note("Reading…"))).child(agents);
         };
         let now = chats::now();
         let shown = self.shown().map(|chat| chat.saved_id.as_str());
@@ -659,8 +671,8 @@ impl AssistantPanel {
             let group = SharedString::from(format!("history-row-{index}"));
             let delete = div()
                 .id(("delete-chat", index))
-                .w(px(20.))
-                .h(px(20.))
+                .w(px(sessions_height(20.)))
+                .h(px(sessions_height(20.)))
                 .flex_none()
                 .flex()
                 .items_center()
@@ -678,7 +690,7 @@ impl AssistantPanel {
             div()
                 .id(("history-row", index))
                 .group(group)
-                .h(px(SESSION_ROW_HEIGHT))
+                .h(px(session_row_height()))
                 .mx_2()
                 .px_2()
                 .flex()
@@ -706,7 +718,7 @@ impl AssistantPanel {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(sessions_text(11.))
                                 .text_color(theme.text_muted)
                                 .child(SharedString::from(format!(
                                     "{who} · {}",
@@ -737,7 +749,7 @@ impl AssistantPanel {
                 .id("clear-history")
                 .flex_none()
                 .whitespace_nowrap()
-                .h(px(20.))
+                .h(px(sessions_height(20.)))
                 .px_1p5()
                 .flex()
                 .items_center()
@@ -752,7 +764,7 @@ impl AssistantPanel {
         });
         let history = div()
             .id("history-heading")
-            .h(px(HISTORY_HEADING_HEIGHT))
+            .h(px(history_heading_height()))
             .mx_2()
             .px_2()
             .flex()
@@ -760,7 +772,7 @@ impl AssistantPanel {
             .gap_1()
             .rounded_md()
             .cursor_pointer()
-            .text_size(px(11.))
+            .text_size(sessions_text(11.))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
             .hover(|style| style.bg(theme.hover))
@@ -798,13 +810,28 @@ impl AssistantPanel {
                     )
                 })),
         )
+        .child(agents)
     }
 }
 
 /// How tall a row of the list of sessions is, and the heading of
-/// History under the open ones.
+/// History under the open ones, at the default size of the sessions'
+/// text; [`session_row_height`] and [`history_heading_height`] are how
+/// tall they are drawn.
 pub const SESSION_ROW_HEIGHT: f32 = 48.;
 pub const HISTORY_HEADING_HEIGHT: f32 = 28.;
+
+/// How tall a row of the list of sessions is drawn, at the size of the
+/// sessions' text chosen: [`SESSION_ROW_HEIGHT`] at the default.
+pub fn session_row_height() -> f32 {
+    sessions_height(SESSION_ROW_HEIGHT)
+}
+
+/// How tall the heading of History is drawn, at the size of the
+/// sessions' text chosen: [`HISTORY_HEADING_HEIGHT`] at the default.
+pub fn history_heading_height() -> f32 {
+    sessions_height(HISTORY_HEADING_HEIGHT)
+}
 
 /// The one said in last first.
 fn sort_newest_first(listed: &mut [Summary]) {

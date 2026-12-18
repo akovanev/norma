@@ -4,7 +4,7 @@
 //! The file is JSON:
 //!
 //! ```json
-//! { "theme": "system", "font_size": 13 }
+//! { "theme": "system", "font_size": 13, "explorer_font_size": 13, "sessions_font_size": 13 }
 //! ```
 //!
 //! A file that is missing, or that can't be understood, gives the defaults:
@@ -45,6 +45,14 @@ impl ThemeChoice {
 pub const DEFAULT_FONT_SIZE: u32 = 13;
 /// The sizes of the code font there are to choose from.
 pub const FONT_SIZES: RangeInclusive<u32> = 8..=32;
+/// The size of the text of the sidebar (the tree, Git, Search) and of the
+/// list of sessions when nothing else is chosen: what they were drawn at
+/// before they could be chosen.
+pub const DEFAULT_LIST_FONT_SIZE: u32 = 13;
+/// The sizes of the text of the sidebar and of the sessions there are to
+/// choose from: no larger than what the bars over them, as tall as the
+/// rows of tabs, still hold.
+pub const LIST_FONT_SIZES: RangeInclusive<u32> = 8..=20;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Settings {
@@ -59,6 +67,21 @@ pub struct Settings {
         deserialize_with = "font_size_or_default"
     )]
     pub font_size: u32,
+    /// The size of the text of the sidebar: the tree, Git and Search.
+    /// Anything but a whole number in [`LIST_FONT_SIZES`] reads as
+    /// [`DEFAULT_LIST_FONT_SIZE`].
+    #[serde(
+        default = "default_list_font_size",
+        deserialize_with = "list_font_size_or_default"
+    )]
+    pub explorer_font_size: u32,
+    /// The size of the text of the list of sessions and of the agents
+    /// under it, read as [`Self::explorer_font_size`] is.
+    #[serde(
+        default = "default_list_font_size",
+        deserialize_with = "list_font_size_or_default"
+    )]
+    pub sessions_font_size: u32,
 }
 
 impl Default for Settings {
@@ -66,6 +89,8 @@ impl Default for Settings {
         Self {
             theme: ThemeChoice::default(),
             font_size: DEFAULT_FONT_SIZE,
+            explorer_font_size: DEFAULT_LIST_FONT_SIZE,
+            sessions_font_size: DEFAULT_LIST_FONT_SIZE,
         }
     }
 }
@@ -80,12 +105,29 @@ fn default_font_size() -> u32 {
 }
 
 fn font_size_or_default<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    size_or_default(from, FONT_SIZES, DEFAULT_FONT_SIZE)
+}
+
+fn default_list_font_size() -> u32 {
+    DEFAULT_LIST_FONT_SIZE
+}
+
+fn list_font_size_or_default<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32, D::Error> {
+    size_or_default(from, LIST_FONT_SIZES, DEFAULT_LIST_FONT_SIZE)
+}
+
+/// A whole number in `sizes`, or `default` for anything else.
+fn size_or_default<'de, D: serde::Deserializer<'de>>(
+    from: D,
+    sizes: RangeInclusive<u32>,
+    default: u32,
+) -> Result<u32, D::Error> {
     let value = serde_json::Value::deserialize(from)?;
     Ok(value
         .as_u64()
         .and_then(|size| u32::try_from(size).ok())
-        .filter(|size| FONT_SIZES.contains(size))
-        .unwrap_or(DEFAULT_FONT_SIZE))
+        .filter(|size| sizes.contains(size))
+        .unwrap_or(default))
 }
 
 /// Where the settings are kept on this system, if it says where such
@@ -144,14 +186,22 @@ mod tests {
         let file = temp_file("round-trip");
         for theme in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
             for font_size in [8, DEFAULT_FONT_SIZE, 32] {
-                let settings = Settings { theme, font_size };
-                save(&file, &settings).unwrap();
-                assert_eq!(load(&file), settings);
+                for (explorer_font_size, sessions_font_size) in [(8, 20), (13, 13), (20, 9)] {
+                    let settings = Settings {
+                        theme,
+                        font_size,
+                        explorer_font_size,
+                        sessions_font_size,
+                    };
+                    save(&file, &settings).unwrap();
+                    assert_eq!(load(&file), settings);
+                }
             }
         }
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "{\n  \"theme\": \"light\",\n  \"font_size\": 32\n}\n"
+            "{\n  \"theme\": \"light\",\n  \"font_size\": 32,\n  \
+             \"explorer_font_size\": 20,\n  \"sessions_font_size\": 9\n}\n"
         );
         fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();
     }
@@ -206,7 +256,57 @@ mod tests {
             load(&file),
             Settings {
                 theme: ThemeChoice::Light,
-                font_size: DEFAULT_FONT_SIZE,
+                ..Settings::default()
+            }
+        );
+        fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn list_font_sizes_out_of_range_are_the_default() {
+        let file = temp_file("list-font-sizes");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        for (value, size) in [
+            ("8", 8),
+            ("15", 15),
+            ("20", 20),
+            ("7", DEFAULT_LIST_FONT_SIZE),
+            ("21", DEFAULT_LIST_FONT_SIZE),
+            ("32", DEFAULT_LIST_FONT_SIZE),
+            ("-3", DEFAULT_LIST_FONT_SIZE),
+            ("14.5", DEFAULT_LIST_FONT_SIZE),
+            ("\"big\"", DEFAULT_LIST_FONT_SIZE),
+            ("null", DEFAULT_LIST_FONT_SIZE),
+        ] {
+            for key in ["explorer_font_size", "sessions_font_size"] {
+                let json = format!("{{\"font_size\": 20, \"{key}\": {value}}}");
+                fs::write(&file, &json).unwrap();
+                let read = load(&file);
+                let (asked, other) = match key {
+                    "explorer_font_size" => (read.explorer_font_size, read.sessions_font_size),
+                    _ => (read.sessions_font_size, read.explorer_font_size),
+                };
+                assert_eq!(asked, size, "{json}");
+                // The other sizes are kept as they were.
+                assert_eq!(other, DEFAULT_LIST_FONT_SIZE, "{json}");
+                assert_eq!(read.font_size, 20, "{json}");
+            }
+        }
+        fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();
+    }
+
+    #[test]
+    fn a_file_from_before_the_list_sizes_reads_their_defaults() {
+        let file = temp_file("older");
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(&file, "{\n  \"theme\": \"dark\",\n  \"font_size\": 16\n}\n").unwrap();
+        assert_eq!(
+            load(&file),
+            Settings {
+                theme: ThemeChoice::Dark,
+                font_size: 16,
+                explorer_font_size: DEFAULT_LIST_FONT_SIZE,
+                sessions_font_size: DEFAULT_LIST_FONT_SIZE,
             }
         );
         fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();

@@ -73,6 +73,7 @@ actions!(
         DeleteWordRight,
         Newline,
         Indent,
+        Outdent,
         MoveLeft,
         MoveRight,
         MoveWordLeft,

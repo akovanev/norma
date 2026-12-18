@@ -88,6 +88,10 @@ fn main() {
             "editing: deleting a word back and on",
             editing::deleting_words,
         ),
+        (
+            "editing: Shift+Tab takes a level of indent",
+            editing::outdenting,
+        ),
         ("editing: saving", editing::saving),
         (
             "editing: unsaved changes are kept and guarded",

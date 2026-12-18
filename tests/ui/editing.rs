@@ -186,6 +186,73 @@ pub fn deleting_words() {
     ui.screenshot("deleted-words");
 }
 
+pub fn outdenting() {
+    let (mut ui, _) = editing_readme("outdenting");
+    let selection = |ui: &mut Ui| {
+        ui.editor(|editor, _, _| {
+            let selection = editor.selection().unwrap();
+            (
+                (selection.anchor.line, selection.anchor.offset),
+                (selection.head.line, selection.head.offset),
+            )
+        })
+    };
+
+    // Shift+Tab takes the tab from the caret's line, and the caret moves
+    // back with its text; a line with no indent is left alone.
+    ui.click(EDITOR_RIGHT - 20., line_y(2));
+    assert_eq!(ui.caret(), (2, 20));
+    ui.key("shift-tab");
+    assert_eq!(ui.lines()[2], "indented with a tab");
+    assert_eq!(ui.caret(), (2, 19));
+    ui.key("shift-tab");
+    assert_eq!(ui.lines()[2], "indented with a tab");
+    // One undo brings the tab back.
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[2], "\tindented with a tab");
+
+    // With several lines selected, each loses a level, the same text stays
+    // selected, and one undo takes it all back.
+    ui.click(TEXT_LEFT + 1., line_y(3));
+    ui.key("tab");
+    ui.key("tab");
+    assert_eq!(ui.lines()[3], "\t\tlast line");
+    // From just after the tab on one line to after "last" on the next.
+    ui.click(TEXT_LEFT + 4. * CHAR + 1., line_y(2));
+    ui.shift_click(TEXT_LEFT + 12. * CHAR + 1., line_y(3));
+    assert_eq!(selection(&mut ui), ((2, 1), (3, 6)));
+    assert_eq!(
+        ui.selected().as_deref(),
+        Some("indented with a tab\n\t\tlast")
+    );
+    ui.key("shift-tab");
+    assert_eq!(ui.lines()[2..4], ["indented with a tab", "\tlast line"]);
+    assert_eq!(selection(&mut ui), ((2, 0), (3, 5)));
+    assert_eq!(
+        ui.selected().as_deref(),
+        Some("indented with a tab\n\tlast")
+    );
+    ui.screenshot("outdented");
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[2..4], ["\tindented with a tab", "\t\tlast line"]);
+
+    // Outside the text Shift+Tab does nothing to the file: not in the find
+    // bar, nor in the message to the assistant.
+    let before = ui.lines();
+    ui.key(shortcut('f'));
+    ui.key("shift-tab");
+    assert_eq!(ui.lines(), before);
+    ui.key("escape");
+    ui.toggle_assistant();
+    ui.type_text("  hi");
+    ui.key("shift-tab");
+    assert_eq!(ui.lines(), before);
+    // The message is not outdented either (what it makes of the key, as
+    // of Tab, is its own).
+    let message = ui.assistant(|assistant, _, _| assistant.message());
+    assert!(message.starts_with("  hi"), "{message:?}");
+}
+
 pub fn undo_and_clipboard() {
     let (mut ui, root) = editing_readme("undo");
     let readme = root.join("README.md");

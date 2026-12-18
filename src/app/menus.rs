@@ -186,6 +186,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Newline, editor),
         KeyBinding::new("shift-enter", Newline, editor),
         KeyBinding::new("tab", Indent, editor),
+        KeyBinding::new("shift-tab", Outdent, editor),
         KeyBinding::new("escape", CloseFind, editor),
         KeyBinding::new("pageup", PageUp, editor),
         KeyBinding::new("pagedown", PageDown, editor),

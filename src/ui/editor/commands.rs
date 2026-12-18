@@ -102,7 +102,8 @@ impl Editor {
                 this.edit(window, cx, Buffer::delete_word_right)
             }))
             .on_action(cx.listener(|this, _: &Newline, window, cx| this.newline(window, cx)))
-            .on_action(cx.listener(|this, _: &Indent, window, cx| this.indent(window, cx)));
+            .on_action(cx.listener(|this, _: &Indent, window, cx| this.indent(window, cx)))
+            .on_action(cx.listener(|this, _: &Outdent, window, cx| this.outdent(window, cx)));
 
         // Each motion has an action that moves the caret and one that
         // extends the selection.
@@ -394,6 +395,19 @@ impl Editor {
         cx: &mut Context<Self>,
         change: impl FnOnce(&mut Buffer, Selection) -> Position,
     ) {
+        self.edit_selecting(window, cx, |buffer, selection| {
+            Selection::caret(change(buffer, selection))
+        });
+    }
+
+    /// As [`Editor::edit`], but `change` returns the whole selection to
+    /// leave, not only the caret.
+    fn edit_selecting(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        change: impl FnOnce(&mut Buffer, Selection) -> Selection,
+    ) {
         let Some((tab, file)) = shown_in(&mut self.panes, self.active_pane, &mut self.files) else {
             return;
         };
@@ -404,8 +418,7 @@ impl Editor {
             return;
         }
         let id = file.id;
-        let caret = change(buffer, tab.selection);
-        tab.selection = Selection::caret(caret);
+        tab.selection = change(buffer, tab.selection);
         self.goal = None;
         self.composing = None;
         // Another pane showing this file may have its caret where there
@@ -461,6 +474,12 @@ impl Editor {
             let indent = buffer.indent();
             buffer.replace(selection.start(), selection.end(), indent)
         });
+    }
+
+    /// Takes a level of indent from each line the selection touches,
+    /// keeping the same text selected.
+    fn outdent(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.edit_selecting(window, cx, |buffer, selection| buffer.outdent(selection));
     }
 
     pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {

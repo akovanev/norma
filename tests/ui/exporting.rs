@@ -1,5 +1,5 @@
 //! A conversation with the assistant written out as Markdown and as a
-//! PDF, from the menu of its tab.
+//! PDF, from the menu of the button beside the one of the kept chats.
 //!
 //! The system's panel that asks where can't be answered here, so the
 //! files are written by the method behind it.
@@ -12,13 +12,16 @@ use orion::ui::assistant::export::Format;
 
 use crate::harness::Ui;
 
-/// The first tab of the assistant, under the in-window menu bar.
-const FIRST_TAB: (f32, f32) = (30., 28. + 15.);
+/// The button that exports, in the assistant's row of tabs under the
+/// in-window menu bar: left of the one of the kept chats, which is left
+/// of the one of a new chat, each 22 wide and 4 apart, 8 from the
+/// panel's right edge (440 from the window's left).
+const EXPORT: (f32, f32) = (440. - 8. - 11. - 2. * (22. + 4.), 28. + 15.);
 
-const ANSWER: &str = "## Збереження\n\nЗміни зберігаються **самі**, у `saving.rs`:\n\n```rust\nconst DELAY: u64 = 1;";
+const ANSWER: &str = "## At gemme\n\nÆndringer gemmes af sig **selv**, i `saving.rs`:\n\n```rust\nconst DELAY: u64 = 1;";
 
-fn tab_menu(ui: &mut Ui) -> Option<Vec<(&'static str, bool)>> {
-    ui.assistant(|assistant, _, _| assistant.tab_menu())
+fn export_menu(ui: &mut Ui) -> Option<Vec<&'static str>> {
+    ui.assistant(|assistant, _, _| assistant.export_menu())
 }
 
 /// Writes the conversation being shown out to `path`, and says how it
@@ -48,30 +51,20 @@ pub fn conversation() {
     let root = ui.project();
     ui.open_folders(&[&root]);
     ui.action(ToggleAssistant);
-    assert_eq!(tab_menu(&mut ui), None);
+    assert_eq!(export_menu(&mut ui), None);
 
-    // A right click on the tab opens its menu. Nothing was said yet, so
-    // its items can't be chosen, and nothing is written.
-    ui.right_click(FIRST_TAB.0, FIRST_TAB.1);
-    let items = |able| {
-        Some(vec![
-            ("Export as Markdown…", able),
-            ("Export as PDF…", able),
-        ])
-    };
-    assert_eq!(tab_menu(&mut ui), items(false));
+    // Nothing was said yet, so the button is greyed out: a click opens
+    // no menu, and nothing is written.
+    let items = Some(vec!["Export as Markdown…", "Export as PDF…"]);
+    ui.click(EXPORT.0, EXPORT.1);
+    assert_eq!(export_menu(&mut ui), None);
     ui.screenshot("nothing-said");
-    ui.click_context_item(FIRST_TAB, 0, 0);
-    assert_eq!(tab_menu(&mut ui), items(false));
     let nowhere = ui.temp.join("nothing.md");
     assert_eq!(
         export(&mut ui, Format::Markdown, nowhere.clone()),
         Err("Nothing was said in it.".to_string())
     );
     assert!(!nowhere.exists());
-    // A click anywhere else puts the menu away.
-    ui.click(600., 300.);
-    assert_eq!(tab_menu(&mut ui), None);
 
     // A question, a note of the panel's own (nothing is installed here),
     // and an answer in two blocks with a tool between them.
@@ -84,7 +77,7 @@ pub fn conversation() {
         };
         assistant.hear(
             vec![
-                said("m1/0", "Спершу подивлюся."),
+                said("m1/0", "Først ser jeg på det."),
                 Event::ToolUsed(Tool {
                     id: "t1".to_string(),
                     name: "Read".to_string(),
@@ -106,14 +99,19 @@ pub fn conversation() {
     let tabs = ui.assistant(|assistant, _, _| assistant.titles());
     assert_eq!(tabs, ["how does saving work?"]);
 
-    // Now the items can be chosen, and the tab is where it was.
-    ui.right_click(FIRST_TAB.0, FIRST_TAB.1);
-    assert_eq!(tab_menu(&mut ui), items(true));
+    // Now a click on the button opens the menu of the two formats; a
+    // click anywhere else, or on the button again, puts it away.
+    ui.click(EXPORT.0, EXPORT.1);
+    assert_eq!(export_menu(&mut ui), items);
     ui.screenshot("menu");
+    ui.click(600., 300.);
+    assert_eq!(export_menu(&mut ui), None);
+    ui.click(EXPORT.0, EXPORT.1);
+    assert_eq!(export_menu(&mut ui), items);
     // Choosing one puts the menu away and asks where, which nothing
     // here can answer.
-    ui.click_context_item(FIRST_TAB, 1, 0);
-    assert_eq!(tab_menu(&mut ui), None);
+    ui.click_context_item(EXPORT, 1, 0);
+    assert_eq!(export_menu(&mut ui), None);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
 
     // The question and the answer, one answer for the turn: not the
@@ -124,7 +122,7 @@ pub fn conversation() {
         fs::read_to_string(&markdown).unwrap(),
         format!(
             "# how does saving work?\n\n---\n\n## You\n\nhow does saving work?\n\n---\n\n\
-             ## Assistant\n\nСпершу подивлюся.\n\n{ANSWER}\n```\n"
+             ## Assistant\n\nFørst ser jeg på det.\n\n{ANSWER}\n```\n"
         )
     );
 

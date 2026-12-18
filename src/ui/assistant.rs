@@ -299,7 +299,7 @@ pub struct AssistantPanel {
     chosen: Option<Model>,
     menu: Option<Menu>,
     /// The menu of a conversation's tab (`export.rs`).
-    tab_menu: Option<export::TabMenu>,
+    export_menu: Option<export::ExportMenu>,
     /// Keyboard focus of the field a message is typed in.
     focus: FocusHandle,
     /// A selection is being dragged out in the message.
@@ -365,7 +365,7 @@ impl AssistantPanel {
             ollama: Offers::Unknown,
             chosen: None,
             menu: None,
-            tab_menu: None,
+            export_menu: None,
             focus: cx.focus_handle(),
             selecting: false,
             selecting_text: false,
@@ -1230,13 +1230,14 @@ impl AssistantPanel {
         cx.notify();
     }
 
-    /// Whether the menu of models is open, or the menu of a tab.
+    /// Whether the menu of models is open, or the one of the formats a
+    /// conversation is exported in.
     pub fn menu_is_open(&self) -> bool {
-        self.menu.is_some() || self.open_tab_menu_of().is_some()
+        self.menu.is_some() || self.open_export_menu().is_some()
     }
 
     pub fn close_menu(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() | self.tab_menu.take().is_some() {
+        if self.menu.take().is_some() | self.export_menu.take().is_some() {
             cx.notify();
         }
     }
@@ -1614,13 +1615,6 @@ impl AssistantPanel {
                         this.show(index, window, cx);
                     }
                 }))
-                // A right click opens its menu (`export.rs`).
-                .on_mouse_down(
-                    MouseButton::Right,
-                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                        this.open_tab_menu(id, event.position, cx);
-                    }),
-                )
                 // A dot while its model is answering.
                 .children(chat.busy.then(|| {
                     div()
@@ -1679,7 +1673,7 @@ impl AssistantPanel {
                     .children(history),
             )
             // Drawn over the window, taking no room in the row.
-            .children(self.render_tab_menu(cx))
+            .children(self.render_export_menu(cx))
             .child(
                 div()
                     .flex_none()
@@ -1687,6 +1681,7 @@ impl AssistantPanel {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .child(self.render_export_button(cx))
                     .child(
                         header_button("chat-history", self.history_open)
                             .tooltip(|_, cx| cx.new(|_| Hint("Chat History")).into())
@@ -1712,6 +1707,33 @@ impl AssistantPanel {
                             .child("+"),
                     ),
             )
+    }
+
+    /// The button that exports the conversation being shown: it opens
+    /// the menu of formats under it. Always there; greyed out, and a
+    /// click does nothing, where there is nothing to export.
+    fn render_export_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let open = self.open_export_menu().is_some();
+        if !self.can_export() {
+            return div()
+                .id("chat-export")
+                .w(px(22.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(icons::EXPORT, theme.text_muted.opacity(0.4)));
+        }
+        header_button("chat-export", open)
+            .tooltip(|_, cx| cx.new(|_| Hint("Export Chat")).into())
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                this.toggle_export_menu(event.position(), cx)
+            }))
+            .child(icon(
+                icons::EXPORT,
+                if open { theme.text } else { theme.text_muted },
+            ))
     }
 
     /// What is over the message in a conversation in which nothing was

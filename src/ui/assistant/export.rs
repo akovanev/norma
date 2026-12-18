@@ -1,7 +1,7 @@
 //! A conversation written out to a file, as Markdown or as a PDF: what
 //! was asked and what was answered, not the tools used on the way
-//! (`model::chat_export`). Asked for from the menu of a conversation's
-//! tab, which a right click opens.
+//! (`model::chat_export`). Asked for from the menu of the button beside
+//! the one of the kept chats, at the end of the row of tabs.
 
 use std::path::PathBuf;
 
@@ -45,8 +45,9 @@ impl Format {
     }
 }
 
-/// The menu of a conversation's tab, open at a place in the window.
-pub(super) struct TabMenu {
+/// The menu of the button that exports, open at a place in the window
+/// for the conversation that was shown.
+pub(super) struct ExportMenu {
     chat: ChatId,
     position: Point<Pixels>,
 }
@@ -64,37 +65,38 @@ impl Chat {
 }
 
 impl AssistantPanel {
-    /// Opens the menu of the tab of the conversation `chat`, at
-    /// `position`.
-    pub(super) fn open_tab_menu(
-        &mut self,
-        chat: ChatId,
-        position: Point<Pixels>,
-        cx: &mut Context<Self>,
-    ) {
+    /// Whether there is anything to export: a conversation is shown,
+    /// not the list of the kept ones, and something was said in it.
+    pub fn can_export(&self) -> bool {
+        !self.history_open && self.shown().is_some_and(|chat| self.has_turns(chat.id))
+    }
+
+    /// Opens the menu of the formats for the conversation being shown,
+    /// at `position`, or puts it away if it is open. Nothing where
+    /// there is nothing to export.
+    pub(super) fn toggle_export_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
         self.menu = None;
-        self.tab_menu = Some(TabMenu { chat, position });
+        self.export_menu = match self.shown() {
+            Some(chat) if self.export_menu.is_none() && self.can_export() => Some(ExportMenu {
+                chat: chat.id,
+                position,
+            }),
+            _ => None,
+        };
         cx.notify();
     }
 
-    /// The items of the open menu of a tab, and whether each can be
-    /// chosen: not where nothing was said.
-    pub fn tab_menu(&self) -> Option<Vec<(&'static str, bool)>> {
-        let menu = self.open_tab_menu_of()?;
-        let able = self.has_turns(menu.chat);
-        Some(
-            Format::ALL
-                .into_iter()
-                .map(|format| (format.label(), able))
-                .collect(),
-        )
+    /// The items of the open menu of formats.
+    pub fn export_menu(&self) -> Option<Vec<&'static str>> {
+        self.open_export_menu()?;
+        Some(Format::ALL.into_iter().map(Format::label).collect())
     }
 
-    /// The menu of a tab, if it is open and its conversation is still
-    /// there: a tab can close under its menu (a key, another folder),
+    /// The menu of formats, if it is open and its conversation is still
+    /// there: a tab can close under the menu (a key, another folder),
     /// and a menu of nothing would only swallow the next click.
-    pub(super) fn open_tab_menu_of(&self) -> Option<&TabMenu> {
-        self.tab_menu
+    pub(super) fn open_export_menu(&self) -> Option<&ExportMenu> {
+        self.export_menu
             .as_ref()
             .filter(|menu| self.index_of(menu.chat).is_some())
     }
@@ -111,27 +113,25 @@ impl AssistantPanel {
         })
     }
 
-    /// The menu of a tab, opening downwards from where it was asked for.
-    pub(super) fn render_tab_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
-        let menu = self.open_tab_menu_of()?;
+    /// The menu of formats, opening downwards from where it was asked
+    /// for.
+    pub(super) fn render_export_menu(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let menu = self.open_export_menu()?;
         let theme = theme();
         let id = menu.chat;
-        let able = self.has_turns(id);
         let items = Format::ALL.into_iter().enumerate().map(|(index, format)| {
-            let item = div().id(("chat-tab-menu", index)).px_3().py_1();
-            let item = if able {
-                item.cursor_pointer()
-                    .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        this.tab_menu = None;
-                        this.ask_export(id, format, window, cx);
-                        cx.notify();
-                    }))
-            } else {
-                // Nothing to write out: there, but not to be chosen.
-                item.text_color(theme.text_muted)
-            };
-            item.child(format.label())
+            div()
+                .id(("chat-export-menu", index))
+                .px_3()
+                .py_1()
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    this.export_menu = None;
+                    this.ask_export(id, format, window, cx);
+                    cx.notify();
+                }))
+                .child(format.label())
         });
         let list = div()
             .min_w(px(160.))

@@ -28,6 +28,8 @@ pub(crate) const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
 /// window is filled in while it is shown, and only outlined (`_OFF`)
 /// while it is hidden.
 pub(crate) const HISTORY: &str = "icons/history.svg";
+/// What writes a conversation out to a file.
+pub(crate) const EXPORT: &str = "icons/export.svg";
 pub(crate) const PANEL_LEFT: &str = "icons/panel-left.svg";
 pub(crate) const PANEL_LEFT_OFF: &str = "icons/panel-left-off.svg";
 pub(crate) const PANEL_BOTTOM: &str = "icons/panel-bottom.svg";
@@ -61,6 +63,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "chevron-down",
     "chevron-right",
     "history",
+    "export",
     "panel-left",
     "panel-left-off",
     "panel-bottom",
@@ -153,7 +156,7 @@ mod tests {
             .map(icon_path)
             .chain([FOLDER_OPEN, NEW_FILE, NEW_FOLDER])
             .chain([SPARKLE, SEND, STOP, COPY, CHEVRON_DOWN, CHEVRON_RIGHT])
-            .chain([HISTORY, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
+            .chain([HISTORY, EXPORT, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
             .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF, PANEL_RIGHT_OFF]);
         for path in paths {
             let bytes = Assets.load(path).unwrap();

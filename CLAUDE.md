@@ -216,8 +216,8 @@ both (`default-members`).
     where the texts were painted, what is copied,
     `assistant/pictures.rs` is what a paste into the message is taken
     as, and a pasted picture made ready to send and to show,
-    `assistant/export.rs` is the menu of a conversation's tab (a right
-    click) and writing the conversation out as Markdown or as a PDF.
+    `assistant/export.rs` is the menu of the button that exports and
+    writing the conversation out as Markdown or as a PDF.
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -780,21 +780,26 @@ both (`default-members`).
   `Layout` stay. The tests find its buttons through `place` and
   `click_at` in `tests/ui/assistant.rs` (`box_bottom`: a message of two
   rows), which ask whether anything was said.
-- **A conversation is exported from the menu of its tab** (a right
-  click: Export as Markdown…, Export as PDF…), which is the panel's
-  (`tab_menu`, named by `ChatId`, drawn `deferred` from the row of tabs,
-  so it takes no room there); the workspace's cover closes it through
+- **A conversation is exported from a button at the end of the
+  assistant's row of tabs**, left of the one of the kept chats, so that
+  one and + stay where they are clicked (`render_export_button`): a
+  click opens a menu under it (Export as Markdown…, Export as PDF…), a
+  second click puts it away. The button is always there; where nothing
+  was said, or the list of kept chats is shown, it is greyed out, with
+  no hover, and a click does nothing (`can_export`). The menu is the
+  panel's (`export_menu`, named by `ChatId`, drawn `deferred`, so it
+  takes no room in the row); the workspace's cover closes it through
   `menu_is_open` and `close_menu`, as it does the menu of models. Only
   what was asked and answered is written (`Chat::said`, which
   `said_before` shares): no tools, no notes; the answers of a turn are
-  one. Where nothing was said the items are there, greyed. The turns are
+  one. The turns are
   taken on the main thread; the file is made and written on a background
   thread (`export_to`, by `file_ops::write_file`), at the path the
   system's panel gave. `ask_export` is the thin wrapper the UI test
   can't answer; it calls `export_shown`. The colours of a PDF are
   written in `chat_export/layout.rs`: it is paper, not the window, and
-  has no theme. The items of the menu are clicked by position in
-  `tests/ui/exporting.rs`; a suggested file name has no dot but the last
+  has no theme. The button and the items of its menu are clicked by
+  position in `tests/ui/exporting.rs` (`EXPORT`); a suggested file name has no dot but the last
   (`chat_export::file_name`), since GPUI's save panel on macOS 15 drops
   the end of `a.md.m`.
 - **Every start of a conversation is exported**:

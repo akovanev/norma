@@ -11,11 +11,11 @@ fn turn(mine: bool, text: &str) -> Turn {
 
 /// An answer with every kind of block in it, and letters of two, three
 /// and four bytes.
-const ANSWER: &str = "## Як це працює\n\nЗміни зберігаються **самі** через секунду, у `saving.rs`: \
-див. [документацію](https://example.com/довідка) і ~~старе~~ *нове* — 中文, ž, 🙂.\n\n\
-1. Перше\n2. Друге\n   - вкладене\n   - [x] зроблено\n\n> Цитата\n> у два рядки\n\n\
-```rust\nfn main() {\n\tprintln!(\"Привіт, світе\");\n}\n```\n\n---\n\n\
-| Назва | Що |\n|---|---|\n| `a` | перше |\n| b | друге |\n";
+const ANSWER: &str = "## Sådan virker det\n\nÆndringer gemmes af sig **selv** efter et sekund, i `saving.rs`: \
+se [vejledningen](https://example.com/hjælp) og ~~gammelt~~ *nyt* — 中文, ž, 🙂.\n\n\
+1. Første\n2. Anden\n   - indlejret\n   - [x] færdig\n\n> Et citat\n> på to linjer\n\n\
+```rust\nfn main() {\n\tprintln!(\"Hej, verden: æøå\");\n}\n```\n\n---\n\n\
+| Navn | Hvad |\n|---|---|\n| `a` | første |\n| b | anden |\n";
 
 /// Where each object of a PDF is said to start, it does; and the
 /// count of them.
@@ -105,10 +105,10 @@ fn a_file_is_named_after_the_conversation() {
     );
     assert_eq!(file_name("", "pdf"), "Conversation.pdf");
     assert_eq!(
-        file_name("Як це працює?\nдалі", "md"),
-        "Як це працює далі.md"
+        file_name("Hvordan virker det på Ærø?\nvidere", "md"),
+        "Hvordan virker det på Ærø videre.md"
     );
-    let long = file_name(&"ж".repeat(500), "md");
+    let long = file_name(&"å".repeat(500), "md");
     assert_eq!(long.chars().count(), 63);
 }
 
@@ -123,7 +123,7 @@ fn a_pdf_without_fonts_is_whole() {
     // "YOU" over what the user said, in the encoding of the font.
     assert!(has(&pdf, "<594F55> Tj"));
     // A link that leads somewhere, its letters as an address has them.
-    assert!(has(&pdf, "/URI (https://example.com/%D0%B4%D0%BE"));
+    assert!(has(&pdf, "/URI (https://example.com/hj%C3%A6lp"));
     // Packed, it is still whole, and smaller.
     let packed = pdf_with("Title (one)", &turns, &Fonts::none());
     objects(&packed);
@@ -132,20 +132,21 @@ fn a_pdf_without_fonts_is_whole() {
 
 #[test]
 fn a_pdf_in_the_systems_fonts_has_the_letters_used() {
-    let turns = [turn(true, "Що в main.rs?"), turn(false, ANSWER)];
-    let fonts = Fonts::for_text("Розмова", &turns);
+    let turns = [turn(true, "Hvad står der i main.rs?"), turn(false, ANSWER)];
+    let fonts = Fonts::for_text("Samtale", &turns);
     if cfg!(target_os = "macos") {
         assert!(fonts.found(), "macOS has Arial");
     }
     if !fonts.found() {
         return;
     }
-    let pdf = document("Розмова", &turns, &fonts, false);
+    let pdf = document("Samtale", &turns, &fonts, false);
     objects(&pdf);
     assert!(has(&pdf, "/Subtype /CIDFontType2"));
     assert!(has(&pdf, "/FontFile2"));
-    // Which letter a glyph is: Cyrillic, and Latin of two bytes.
-    for letter in ["0429", "0456", "017E"] {
+    // Which letter a glyph is: the Danish ones, and another of two
+    // bytes.
+    for letter in ["00E6", "00F8", "00E5", "017E"] {
         assert!(has(&pdf, &format!("> <{letter}>\n")), "{letter}");
     }
     if cfg!(target_os = "macos") {
@@ -156,7 +157,7 @@ fn a_pdf_in_the_systems_fonts_has_the_letters_used() {
     }
     // Only what is used of each font is in the file.
     assert!(pdf.len() < 600_000, "{} bytes", pdf.len());
-    let packed = pdf_with("Розмова", &turns, &fonts);
+    let packed = pdf_with("Samtale", &turns, &fonts);
     objects(&packed);
     assert!(packed.len() < 200_000, "{} bytes", packed.len());
 }
@@ -165,11 +166,11 @@ fn a_pdf_in_the_systems_fonts_has_the_letters_used() {
 fn a_long_conversation_takes_several_pages() {
     let mut turns = Vec::new();
     for index in 0..40 {
-        turns.push(turn(true, &format!("Питання {index}?")));
+        turns.push(turn(true, &format!("Spørgsmål {index}?")));
         turns.push(turn(false, ANSWER));
     }
     for fonts in [Fonts::none(), Fonts::system()] {
-        let pdf = document("Довга", &turns, &fonts, false);
+        let pdf = document("En lang samtale", &turns, &fonts, false);
         objects(&pdf);
         assert!(pages(&pdf) > 5, "{} pages", pages(&pdf));
         assert!(has(&pdf, &format!("/Count {}", pages(&pdf))));
@@ -202,12 +203,12 @@ fn text_of_any_shape_is_laid_out() {
         String::new(),
         "\n\n\n".to_string(),
         "x".repeat(20_000),
-        "слово ".repeat(5_000),
+        "blåbærgrød ".repeat(5_000),
         ">".repeat(200) + " deep",
         deep_list,
         format!("|{}\n|{}\n", "a|".repeat(300), "-|".repeat(300)),
         format!("```\n{}\n", "\t".repeat(500)),
-        "# ".to_string() + &"заголовок ".repeat(400),
+        "# ".to_string() + &"overskrift på ".repeat(400),
     ];
     for fonts in [Fonts::none(), Fonts::system()] {
         for text in &texts {
@@ -223,7 +224,7 @@ fn what_is_kept_of_a_font_is_still_a_font() {
     if !fonts.found() {
         return;
     }
-    let pdf = document("t", &[turn(false, "Жук é `код`")], &fonts, false);
+    let pdf = document("t", &[turn(false, "Æble é `kød`")], &fonts, false);
     // The font's file, as it is in the PDF: not packed here.
     let mut at = 0;
     let mut seen = 0;
@@ -303,8 +304,8 @@ fn a_sample_is_written_where_asked() {
     let mut turns = vec![
         turn(
             true,
-            "Що в main.rs?\n    і як це\tпрацює, якщо рядок дуже довгий і його треба перенести \
-             на наступний рядок сторінки, бо він не вміщується?",
+            "Hvad står der i main.rs?\n    og hvordan\tvirker det, når linjen er meget lang og skal brydes \
+             over på den næste linje på siden, fordi der ikke er plads til den?",
         ),
         turn(false, ANSWER),
     ];
@@ -322,7 +323,7 @@ fn a_sample_is_written_where_asked() {
          argument_four, argument_five);\n```\n\n- [ ] todo\n- [x] done\n\n10. ten\n11. eleven\n\n\
          > quote **bold** *italic* ***both*** `code`\n>\n> second",
     ));
-    let title = "Розмова про збереження";
+    let title = "En samtale om at gemme";
     std::fs::write(folder.join("sample.pdf"), pdf(title, &turns)).unwrap();
     std::fs::write(
         folder.join("plain.pdf"),

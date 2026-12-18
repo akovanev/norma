@@ -3,9 +3,11 @@
 pub mod actions;
 mod icon;
 pub mod menus;
+mod shell_path;
 mod system_menu;
 
 pub use icon::show_in_dock;
+pub use shell_path::take_shell_path;
 pub use system_menu::keep_edit_menu_plain;
 
 use crate::model::symbols::Query;

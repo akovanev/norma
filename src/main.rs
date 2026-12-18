@@ -9,6 +9,10 @@ use norma::{
 };
 
 fn main() {
+    // Started as an app, the path of the user's own shell, for what
+    // Claude Code and git run. First, while there is one thread.
+    norma::app::take_shell_path();
+
     // Before the system reads what it puts in the menus.
     norma::app::keep_edit_menu_plain();
 

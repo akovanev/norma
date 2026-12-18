@@ -128,6 +128,64 @@ pub fn typing() {
     assert_eq!(ui.lines()[3], "\t\tmore");
 }
 
+/// The shortcuts that delete a word back and on: Alt on macOS, Ctrl
+/// elsewhere, with Backspace and Delete.
+fn delete_word(back: bool) -> &'static str {
+    match (cfg!(target_os = "macos"), back) {
+        (true, true) => "alt-backspace",
+        (true, false) => "alt-delete",
+        (false, true) => "ctrl-backspace",
+        (false, false) => "ctrl-delete",
+    }
+}
+
+pub fn deleting_words() {
+    let (mut ui, _) = editing_readme("deleting-words");
+
+    // Back over a word, then over the marks before it and the space.
+    ui.type_text("let foo_bar = baz();");
+    assert_eq!(ui.lines()[0], "let foo_bar = baz();# Norma");
+    ui.key(delete_word(true));
+    assert_eq!(ui.lines()[0], "let foo_bar = baz# Norma");
+    ui.key(delete_word(true));
+    assert_eq!(ui.lines()[0], "let foo_bar = # Norma");
+    assert_eq!(ui.caret(), (0, 14));
+    // Each is a step of undo of its own.
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[0], "let foo_bar = baz# Norma");
+    ui.key(shortcut('z'));
+    assert_eq!(ui.lines()[0], "let foo_bar = baz();# Norma");
+
+    // On over the marks and the word after the caret.
+    ui.key("home");
+    ui.key(delete_word(false));
+    assert_eq!(ui.lines()[0], " foo_bar = baz();# Norma");
+    ui.key(delete_word(false));
+    assert_eq!(ui.lines()[0], " = baz();# Norma");
+    assert_eq!(ui.caret(), (0, 0));
+
+    // At the start of a line, back joins it to the line before; at the
+    // end, on joins the line after.
+    ui.key("down");
+    ui.key("home");
+    ui.key(delete_word(true));
+    assert_eq!(ui.lines()[0], " = baz();# Norma");
+    assert_eq!(ui.lines()[1], "\tindented with a tab");
+    ui.key(delete_word(false));
+    assert_eq!(ui.lines()[0], " = baz();# Norma\tindented with a tab");
+
+    // With text selected, either deletes the selection alone.
+    ui.key("home");
+    ui.key("shift-right");
+    ui.key("shift-right");
+    ui.key(delete_word(true));
+    assert_eq!(ui.lines()[0], " baz();# Norma\tindented with a tab");
+    ui.key("shift-right");
+    ui.key(delete_word(false));
+    assert_eq!(ui.lines()[0], "baz();# Norma\tindented with a tab");
+    ui.screenshot("deleted-words");
+}
+
 pub fn undo_and_clipboard() {
     let (mut ui, root) = editing_readme("undo");
     let readme = root.join("README.md");

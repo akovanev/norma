@@ -95,6 +95,12 @@ impl Editor {
             )
             .on_action(cx.listener(|this, _: &Backspace, window, cx| this.backspace(window, cx)))
             .on_action(cx.listener(|this, _: &Delete, window, cx| this.delete(window, cx)))
+            .on_action(cx.listener(|this, _: &DeleteWordLeft, window, cx| {
+                this.edit(window, cx, Buffer::delete_word_left)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWordRight, window, cx| {
+                this.edit(window, cx, Buffer::delete_word_right)
+            }))
             .on_action(cx.listener(|this, _: &Newline, window, cx| this.newline(window, cx)))
             .on_action(cx.listener(|this, _: &Indent, window, cx| this.indent(window, cx)));
 

@@ -84,6 +84,10 @@ fn main() {
             "editing: undo, redo and the clipboard",
             editing::undo_and_clipboard,
         ),
+        (
+            "editing: deleting a word back and on",
+            editing::deleting_words,
+        ),
         ("editing: saving", editing::saving),
         (
             "editing: unsaved changes are kept and guarded",

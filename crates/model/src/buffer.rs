@@ -445,6 +445,42 @@ impl Buffer {
         inserted_end
     }
 
+    /// Deletes what `selection` selects, or with nothing selected, back to
+    /// where [`Buffer::word_left`] would take the caret: the start of the
+    /// word before it, over any space, or at the start of a line the line
+    /// break before it. Returns where the caret goes. One undo step of its
+    /// own, never joined to the edits before or after it.
+    pub fn delete_word_left(&mut self, selection: Selection) -> Position {
+        let start = if selection.is_empty() {
+            self.word_left(selection.head)
+        } else {
+            selection.start()
+        };
+        self.delete_alone(start, selection.end())
+    }
+
+    /// Deletes what `selection` selects, or with nothing selected, on to
+    /// where [`Buffer::word_right`] would take the caret: the end of the
+    /// word after it, over any space, or at the end of a line the line
+    /// break after it. Returns where the caret goes. One undo step of its
+    /// own, as [`Buffer::delete_word_left`].
+    pub fn delete_word_right(&mut self, selection: Selection) -> Position {
+        let end = if selection.is_empty() {
+            self.word_right(selection.head)
+        } else {
+            selection.end()
+        };
+        self.delete_alone(selection.start(), end)
+    }
+
+    /// Deletes from `start` to `end` as an undo step of its own.
+    fn delete_alone(&mut self, start: Position, end: Position) -> Position {
+        self.close_undo_group();
+        let caret = self.replace(start, end, "");
+        self.close_undo_group();
+        caret
+    }
+
     /// Makes the next edit a new undo step. Call it when the caret is moved
     /// between edits.
     pub fn close_undo_group(&mut self) {
@@ -1268,6 +1304,120 @@ mod tests {
         assert_eq!(buffer.word_left(at(0, 14)), at(0, 12));
         assert_eq!(buffer.word_left(at(0, 12)), at(0, 4));
         assert_eq!(buffer.word_left(at(1, 0)), at(0, 20));
+    }
+
+    #[test]
+    fn words_are_deleted_as_the_caret_steps_over_them() {
+        let caret = |position| Selection::caret(position);
+        let mut buffer = Buffer::new("let foo_bar = baz();");
+        // Back: the marks, the word, the space and a mark, the space and
+        // a word.
+        assert_eq!(buffer.delete_word_left(caret(at(0, 20))), at(0, 17));
+        assert_eq!(buffer.line(0), "let foo_bar = baz");
+        assert_eq!(buffer.delete_word_left(caret(at(0, 17))), at(0, 14));
+        assert_eq!(buffer.delete_word_left(caret(at(0, 14))), at(0, 12));
+        assert_eq!(buffer.line(0), "let foo_bar ");
+        assert_eq!(buffer.delete_word_left(caret(at(0, 12))), at(0, 4));
+        assert_eq!(buffer.line(0), "let ");
+
+        let mut buffer = Buffer::new("let foo_bar = baz();");
+        assert_eq!(buffer.delete_word_right(caret(at(0, 0))), at(0, 0));
+        assert_eq!(buffer.line(0), " foo_bar = baz();");
+        buffer.delete_word_right(caret(at(0, 0)));
+        assert_eq!(buffer.line(0), " = baz();");
+        buffer.delete_word_right(caret(at(0, 0)));
+        assert_eq!(buffer.line(0), " baz();");
+        buffer.delete_word_right(caret(at(0, 4)));
+        assert_eq!(buffer.line(0), " baz");
+    }
+
+    #[test]
+    fn deleting_a_word_at_the_end_of_a_line_joins_it() {
+        let mut buffer = Buffer::new("ab\ncd\n");
+        assert_eq!(
+            buffer.delete_word_left(Selection::caret(at(1, 0))),
+            at(0, 2)
+        );
+        assert_eq!(buffer.to_file_contents(), "abcd\n");
+        assert_eq!(
+            buffer.delete_word_right(Selection::caret(at(0, 4))),
+            at(0, 4)
+        );
+        assert_eq!(buffer.to_file_contents(), "abcd");
+        // At the start and the end of the file there is nothing to delete.
+        assert_eq!(
+            buffer.delete_word_left(Selection::caret(at(0, 0))),
+            at(0, 0)
+        );
+        assert_eq!(
+            buffer.delete_word_right(Selection::caret(at(0, 4))),
+            at(0, 4)
+        );
+        assert_eq!(buffer.to_file_contents(), "abcd");
+    }
+
+    #[test]
+    fn words_of_several_bytes_are_deleted_whole() {
+        let mut buffer = Buffer::new("héllo wörld ✓✓ añb");
+        let end = buffer.end();
+        assert_eq!(buffer.delete_word_left(Selection::caret(end)), at(0, 21));
+        assert_eq!(buffer.line(0), "héllo wörld ✓✓ ");
+        assert_eq!(
+            buffer.delete_word_left(Selection::caret(at(0, 21))),
+            at(0, 14)
+        );
+        assert_eq!(buffer.line(0), "héllo wörld ");
+        assert_eq!(
+            buffer.delete_word_right(Selection::caret(at(0, 0))),
+            at(0, 0)
+        );
+        assert_eq!(buffer.line(0), " wörld ");
+        buffer.delete_word_right(Selection::caret(at(0, 0)));
+        assert_eq!(buffer.line(0), " ");
+    }
+
+    #[test]
+    fn deleting_a_word_with_a_selection_deletes_the_selection() {
+        let selection = Selection {
+            anchor: at(0, 6),
+            head: at(0, 1),
+        };
+        let mut buffer = Buffer::new("héllo wörld");
+        assert_eq!(buffer.delete_word_left(selection), at(0, 1));
+        assert_eq!(buffer.line(0), "h wörld");
+        let mut buffer = Buffer::new("héllo wörld");
+        assert_eq!(buffer.delete_word_right(selection), at(0, 1));
+        assert_eq!(buffer.line(0), "h wörld");
+    }
+
+    #[test]
+    fn deleting_a_word_is_one_undo_step_of_its_own() {
+        let mut buffer = Buffer::new("");
+        let caret = type_at(&mut buffer, at(0, 0), "one two");
+        // Backspace once, then a word: two steps, not one.
+        let caret = buffer.replace(buffer.left(caret), caret, "");
+        let caret = buffer.delete_word_left(Selection::caret(caret));
+        assert_eq!(buffer.to_file_contents(), "one ");
+        // And Backspace after it is a step of its own too.
+        buffer.replace(buffer.left(caret), caret, "");
+        assert_eq!(buffer.to_file_contents(), "one");
+
+        buffer.undo();
+        assert_eq!(buffer.to_file_contents(), "one ");
+        let selection = buffer.undo().expect("the word comes back");
+        assert_eq!(buffer.to_file_contents(), "one tw");
+        assert_eq!(selection.start(), at(0, 4));
+        assert_eq!(selection.end(), at(0, 6));
+        buffer.redo();
+        assert_eq!(buffer.to_file_contents(), "one ");
+
+        // Two words deleted one after the other are two steps.
+        let mut buffer = Buffer::new("a b c");
+        let caret = buffer.delete_word_left(Selection::caret(at(0, 5)));
+        buffer.delete_word_left(Selection::caret(caret));
+        assert_eq!(buffer.to_file_contents(), "a ");
+        buffer.undo();
+        assert_eq!(buffer.to_file_contents(), "a b ");
     }
 
     #[test]

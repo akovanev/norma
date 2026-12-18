@@ -59,11 +59,11 @@ use super::{
 use crate::{
     app::actions::{
         AcceptCommand, Backspace, CloseCommands, CloseFile, Copy, Cut, Delete, DeleteWordLeft,
-        Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations, GoToReferences,
-        MoveDown, MoveLeft, MoveRight, MoveToEnd, MoveToLineEnd, MoveToLineStart, MoveToStart,
-        MoveUp, MoveWordLeft, MoveWordRight, Newline, NextCommand, Paste, PreviousCommand, Redo,
-        Replace, RunCommand, SelectAll, SelectDown, SelectLeft, SelectRight, SelectToEnd,
-        SelectToLineEnd, SelectToLineStart, SelectToStart, SelectUp, SelectWordLeft,
+        DeleteWordRight, Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations,
+        GoToReferences, MoveDown, MoveLeft, MoveRight, MoveToEnd, MoveToLineEnd, MoveToLineStart,
+        MoveToStart, MoveUp, MoveWordLeft, MoveWordRight, Newline, NextCommand, Paste,
+        PreviousCommand, Redo, Replace, RunCommand, SelectAll, SelectDown, SelectLeft, SelectRight,
+        SelectToEnd, SelectToLineEnd, SelectToLineStart, SelectToStart, SelectUp, SelectWordLeft,
         SelectWordRight, SendMessage, StopAgent, Undo,
     },
     model::{
@@ -2807,6 +2807,9 @@ impl AssistantPanel {
             .on_action(cx.listener(|this, _: &Delete, _, cx| this.edit(cx, TextArea::delete)))
             .on_action(cx.listener(|this, _: &DeleteWordLeft, _, cx| {
                 this.edit(cx, TextArea::delete_word_left)
+            }))
+            .on_action(cx.listener(|this, _: &DeleteWordRight, _, cx| {
+                this.edit(cx, TextArea::delete_word_right)
             }))
             .on_action(
                 cx.listener(|this, _: &Newline, _, cx| {

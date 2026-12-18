@@ -20,6 +20,7 @@ cargo test --test ui              # the UI test only
 NORMA_UI_ONLY=assistant cargo test --test ui   # only scenarios named so
 cargo clippy --all-targets        # must be clean
 cargo fmt
+scripts/bundle.sh [--install]     # macOS: target/release/Norma.app
 ```
 
 Run `cargo fmt`, `cargo clippy --all-targets`, `cargo test` and
@@ -335,7 +336,9 @@ both (`default-members`).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
   `system_menu.rs` keeps macOS from adding AutoFill and Start Dictation to
   the Edit menu; `icon.rs` shows the app's icon in the Dock (the two uses
-  of `objc2`).
+  of `objc2`); `shell_path.rs` takes the path of the user's login shell
+  when started from a `.app` (Finder gives only `/usr/bin:/bin:…`), first
+  thing in `main`, while there is one thread.
 - `assets/` — `icons/` (the SVGs of the tree) and `icon/` (the app's icon:
   `draw.swift` draws it, `make.sh` makes `norma-512.png` for the Dock and
   `norma.ico`, which `build.rs` puts into the Windows executable as icon 1,
@@ -1628,8 +1631,14 @@ follows the link. The model chosen, the panel's width,
 - The mouse cursor over the fold marks was never seen (the headless test
   can't read it). Neither was the app's icon in the Dock. The icon in the
   Windows executable is untried, and its small sizes are PNG inside the
-  `.ico`, which an old resource compiler may refuse. There is no `.app`
-  bundle, so Finder shows no icon for the program itself.
+  `.ico`, which an old resource compiler may refuse. `scripts/bundle.sh`
+  makes `Norma.app` (Info.plist, `.icns` from `assets/icon/norma.png`, an
+  ad-hoc signature: it opens on the Mac it was made on, not given to
+  others, which needs a Developer ID and notarization). Started from it,
+  Norma waits for the login shell to say its path before the window
+  opens (about 1.7 s with a heavy `.zshrc`, at most 3 s, then the path
+  stays Finder's). That the path is taken was checked by running the
+  shell's command alone, not inside the app; no file type opens in it.
 - Dock → Quit and logout save through GPUI's quit hook (macOS
   `applicationWillTerminate`; read in the source, not tried by hand), but
   can't ask or wait: a file that can't be saved there (changed on disk,

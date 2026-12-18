@@ -463,5 +463,19 @@ pub fn the_menu_of_a_tab() {
     ui.right_click(at.0, at.1);
     ui.click_context_item(at, 0, 0);
     assert_eq!(ui.tabs(), ["notes.txt"]);
+
+    // Copy Path, under a line after the items that close, puts the whole
+    // path of the tab's file on the clipboard and closes nothing.
+    let (left, _, tab_y) = ui.pane_tab(0, 0);
+    let at = (left + 16., tab_y);
+    ui.right_click(at.0, at.1);
+    ui.screenshot("menu-copy-path");
+    ui.click_context_item(at, 3, 1);
+    assert!(!menu_open(&mut ui));
+    assert_eq!(
+        ui.clipboard().as_deref(),
+        Some(notes.to_string_lossy().as_ref())
+    );
+    assert_eq!(ui.tabs(), ["notes.txt"]);
     fs::remove_dir_all(&kept).ok();
 }

@@ -1,8 +1,8 @@
 //! The row of tabs above the text, one for each open file.
 
 use gpui::{
-    AnyElement, Bounds, ClickEvent, Context, Div, MouseButton, MouseDownEvent, Pixels, Point,
-    SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
+    AnyElement, Bounds, ClickEvent, ClipboardItem, Context, Div, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use super::{Editor, FileId, PaneId, display::HEADER_HEIGHT};
@@ -56,14 +56,19 @@ pub enum TabCommand {
     CloseOthers,
     /// Every tab of every pane.
     CloseAll,
+    /// The whole path of the tab's file, to the clipboard. Not in the menu
+    /// of a tab that shows a view.
+    CopyPath,
 }
 
 impl TabCommand {
-    /// The items of the menu, top to bottom.
-    pub const ALL: [TabCommand; 3] = [
+    /// The items of the menu, top to bottom. A line is drawn above
+    /// Copy Path.
+    pub const ALL: [TabCommand; 4] = [
         TabCommand::Close,
         TabCommand::CloseOthers,
         TabCommand::CloseAll,
+        TabCommand::CopyPath,
     ];
 
     pub fn label(self) -> &'static str {
@@ -71,6 +76,7 @@ impl TabCommand {
             TabCommand::Close => "Close",
             TabCommand::CloseOthers => "Close Others",
             TabCommand::CloseAll => "Close All",
+            TabCommand::CopyPath => "Copy Path",
         }
     }
 }
@@ -250,6 +256,13 @@ impl Editor {
                 }
             }
             TabCommand::CloseAll => self.close_all(window, cx),
+            TabCommand::CopyPath => {
+                // A view has no file of its own; its menu has no such item.
+                if let Some(open) = self.file_by_id(file) {
+                    let path = open.path.to_string_lossy().into_owned();
+                    cx.write_to_clipboard(ClipboardItem::new_string(path));
+                }
+            }
         }
         cx.notify();
     }
@@ -263,11 +276,17 @@ impl Editor {
             return None;
         }
         let theme = theme();
+        let view = self.is_view(menu.file);
         let items = TabCommand::ALL
             .into_iter()
             .enumerate()
-            .map(|(index, command)| {
-                div()
+            .filter(|(_, command)| !(view && *command == TabCommand::CopyPath))
+            .flat_map(|(index, command)| {
+                // A line between the items that close and Copy Path, as
+                // the tree's menu draws its lines.
+                let line = (command == TabCommand::CopyPath)
+                    .then(|| div().my_1().h(px(1.)).bg(theme.border).into_any_element());
+                let item = div()
                     .id(SharedString::from(format!("tab-menu-{}-{index}", pane.0)))
                     .px_3()
                     .py_1()
@@ -278,6 +297,8 @@ impl Editor {
                         this.run_tab_command(command, menu.pane, menu.file, window, cx);
                     }))
                     .child(command.label())
+                    .into_any_element();
+                line.into_iter().chain([item])
             });
         let list = div()
             .min_w(px(160.))

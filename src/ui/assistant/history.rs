@@ -1,6 +1,7 @@
-//! The conversations kept for what is open: saved as they go, listed in
-//! a tab of their own (never more than one), opened again in a tab each,
-//! and forgotten.
+//! The conversations kept for what is open: saved as they go, listed
+//! as the sessions at the left of the window (the workspace draws the
+//! list there, `render_sessions`), opened again in a tab each, and
+//! forgotten.
 //!
 //! How they are kept is in the model (`model::chats`). Reading and
 //! writing are done on background threads; what is written last wins
@@ -11,6 +12,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use gpui::{
     ClickEvent, Context, Div, FontWeight, PromptLevel, SharedString, Window, div, prelude::*, px,
+    relative,
 };
 
 use super::{
@@ -22,7 +24,11 @@ use crate::{
         chats::{self, Summary},
         session::Key,
     },
-    ui::theme::theme,
+    ui::{
+        icons::{self, icon},
+        layout::PANEL_HEADER_HEIGHT,
+        theme::theme,
+    },
 };
 
 /// What is known of the conversations kept for what is open.
@@ -105,9 +111,6 @@ impl AssistantPanel {
             self.listed = Listing::Unknown;
             for index in 0..self.chats.len() {
                 self.save(index, cx);
-            }
-            if self.history_open {
-                self.read_history(cx);
             }
         }
         cx.notify();
@@ -199,10 +202,12 @@ impl AssistantPanel {
         };
         self.saving_turn += 1;
         let turn = self.saving_turn;
-        // The list shows it as it is now, first.
+        // The list shows it as it is now, where its time puts it: the
+        // list is always in view, and is not read again for this.
         if let Listing::Known(listed) = &mut self.listed {
             listed.retain(|summary| summary.id != kept.id);
-            listed.insert(0, kept.summary());
+            listed.push(kept.summary());
+            sort_newest_first(listed);
         }
         // Not being able to keep it is no reason to bother the user.
         cx.background_spawn(async move {
@@ -228,11 +233,6 @@ impl AssistantPanel {
 
     // ---- The list ----
 
-    /// Whether the list of kept conversations is shown.
-    pub fn history_is_open(&self) -> bool {
-        self.history_open
-    }
-
     /// The titles of the conversations kept for what is open, the newest
     /// first, once they have been read. For tests.
     pub fn history(&self) -> Option<Vec<String>> {
@@ -248,51 +248,6 @@ impl AssistantPanel {
             Listing::Known(listed) => Some(listed.iter().map(|chat| chat.id.clone()).collect()),
             _ => None,
         }
-    }
-
-    /// Whether the list of kept conversations has a tab, shown or not.
-    pub fn has_history_tab(&self) -> bool {
-        self.history_tab
-    }
-
-    /// Shows the tab of the list of kept conversations, or closes it if
-    /// it is the one shown.
-    pub fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.history_open {
-            self.close_history(window, cx);
-        } else {
-            self.show_history(window, cx);
-        }
-    }
-
-    /// Shows the panel with the list of kept conversations, in its tab:
-    /// the one it has, or a new one after the others. The keyboard comes
-    /// to the panel, away from the file beside it.
-    pub fn show_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.open = true;
-        self.history_tab = true;
-        self.history_open = true;
-        self.history_error = None;
-        self.menu = None;
-        self.selecting = false;
-        window.focus(&self.focus, cx);
-        self.read_history(cx);
-        cx.notify();
-    }
-
-    /// Closes the tab of the list of kept conversations. The conversation
-    /// that was shown before it is shown again.
-    pub fn close_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if !self.history_tab {
-            return;
-        }
-        let shown = std::mem::take(&mut self.history_open);
-        self.history_tab = false;
-        self.history_error = None;
-        if shown {
-            window.focus(&self.focus, cx);
-        }
-        cx.notify();
     }
 
     /// Reads the list again, on a background thread.
@@ -329,7 +284,7 @@ impl AssistantPanel {
                 listed.push(kept.summary());
             }
         }
-        listed.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
+        sort_newest_first(&mut listed);
         listed
     }
 
@@ -343,7 +298,6 @@ impl AssistantPanel {
     /// or a new one, which the next message goes on with.
     pub fn open_saved(&mut self, id: &str, window: &mut Window, cx: &mut Context<Self>) {
         if let Some(index) = self.chats.iter().position(|chat| chat.saved_id == id) {
-            self.history_open = false;
             self.show(index, window, cx);
             return;
         }
@@ -379,7 +333,6 @@ impl AssistantPanel {
     fn restore(&mut self, kept: chats::Chat, window: &mut Window, cx: &mut Context<Self>) {
         // It may have been opened by another click meanwhile.
         if let Some(index) = self.chats.iter().position(|chat| chat.saved_id == kept.id) {
-            self.history_open = false;
             self.show(index, window, cx);
             return;
         }
@@ -434,7 +387,6 @@ impl AssistantPanel {
             self.chats.push(chat);
             self.active = self.chats.len() - 1;
         }
-        self.history_open = false;
         self.selecting = false;
         window.focus(&self.focus, cx);
         cx.notify();
@@ -508,10 +460,131 @@ impl AssistantPanel {
         cx.notify();
     }
 
+    /// The kept conversations that are not open in a tab, the newest
+    /// first: what History lists.
+    fn closed(&self) -> Vec<&Summary> {
+        match &self.listed {
+            Listing::Known(listed) => listed
+                .iter()
+                .filter(|kept| !self.chats.iter().any(|open| open.saved_id == kept.id))
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// The titles History lists, the newest first. For tests.
+    pub fn closed_history(&self) -> Vec<String> {
+        self.closed()
+            .iter()
+            .map(|chat| chat.title.clone())
+            .collect()
+    }
+
+    /// The names of the sessions as they are listed: those open in a
+    /// tab, then those History lists. For tests, which click their rows.
+    pub fn session_rows(&self) -> (Vec<String>, Vec<String>) {
+        let Listing::Known(listed) = &self.listed else {
+            return Default::default();
+        };
+        let is_open = |id: &str| self.chats.iter().any(|open| open.saved_id == id);
+        let (open, closed): (Vec<_>, Vec<_>) = listed.iter().partition(|chat| is_open(&chat.id));
+        let ids = |chats: Vec<&Summary>| chats.iter().map(|chat| chat.id.clone()).collect();
+        (ids(open), ids(closed))
+    }
+
+    /// Whether History shows what it lists.
+    pub fn history_is_open(&self) -> bool {
+        self.history_open
+    }
+
+    /// Shows what History lists, or only its heading again.
+    pub fn toggle_history(&mut self, cx: &mut Context<Self>) {
+        self.history_open = !self.history_open;
+        cx.notify();
+    }
+
+    /// Asks whether to forget every conversation History lists, and
+    /// forgets them if so: those listed when it was asked, not one kept
+    /// or closed meanwhile. The question is the system's, so a test
+    /// calls [`Self::clear_history`] instead.
+    pub fn confirm_clear_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let ids: Vec<String> = self.closed().iter().map(|chat| chat.id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let answer = window.prompt(
+            PromptLevel::Warning,
+            &match ids.len() {
+                1 => "Delete the chat in History?".to_string(),
+                count => format!("Delete all {count} chats in History?"),
+            },
+            Some(
+                "They are removed from the history of this workspace. The chats that are open \
+                 stay. This can't be undone.",
+            ),
+            &["Delete", "Cancel"],
+            cx,
+        );
+        cx.spawn(async move |this, cx| {
+            if answer.await == Ok(0) {
+                this.update(cx, |this, cx| this.forget(ids, cx)).ok();
+            }
+        })
+        .detach();
+    }
+
+    /// Forgets every conversation History lists. Those open in a tab
+    /// stay, and go on.
+    pub fn clear_history(&mut self, cx: &mut Context<Self>) {
+        let ids = self.closed().iter().map(|chat| chat.id.clone()).collect();
+        self.forget(ids, cx);
+    }
+
+    /// Forgets the kept conversations `ids`, but for one opened since.
+    fn forget(&mut self, mut ids: Vec<String>, cx: &mut Context<Self>) {
+        ids.retain(|id| !self.chats.iter().any(|open| open.saved_id == *id));
+        if ids.is_empty() {
+            return;
+        }
+        self.forgotten.extend(ids.iter().cloned());
+        if let Listing::Known(listed) = &mut self.listed {
+            listed.retain(|chat| !ids.contains(&chat.id));
+        }
+        if let (Some(store), Some(key)) = (self.store.clone(), self.key.clone()) {
+            cx.spawn(async move |this, cx| {
+                let failed = cx
+                    .background_spawn(async move {
+                        ids.iter()
+                            .filter_map(|id| store.delete(&key, id).err())
+                            .next_back()
+                    })
+                    .await;
+                if let Some(error) = failed {
+                    this.update(cx, |this, cx| {
+                        this.history_error =
+                            Some(format!("A chat could not be deleted: {error}").into());
+                        cx.notify();
+                    })
+                    .ok();
+                }
+            })
+            .detach();
+        }
+        cx.notify();
+    }
+
     // ---- Drawing ----
 
-    /// The list of kept conversations, the newest first.
-    pub(super) fn render_history(&self, cx: &mut Context<Self>) -> Div {
+    /// The sessions, which the workspace draws at the left of the window:
+    /// the conversations open in a tab in which something was said, the
+    /// newest first, and under them History, the kept ones that are not
+    /// open, shown when its heading is clicked. The list is read, on a
+    /// background thread, when it is drawn and not known: at first, and
+    /// after something else was opened.
+    pub fn render_sessions(&mut self, cx: &mut Context<Self>) -> Div {
+        if self.listed == Listing::Unknown {
+            self.read_history(cx);
+        }
         let theme = theme();
         let note = |text: &'static str| {
             div()
@@ -521,25 +594,45 @@ impl AssistantPanel {
                 .text_color(theme.text_muted)
                 .child(text)
         };
+        let listed = match &self.listed {
+            Listing::Known(listed) => Some(listed),
+            Listing::Unknown | Listing::Reading => None,
+        };
+        let is_open = |id: &str| self.chats.iter().any(|open| open.saved_id == id);
+        let open_count =
+            listed.map(|listed| listed.iter().filter(|chat| is_open(&chat.id)).count());
+        // As tall as the rows of tabs beside it.
         let heading = div()
-            .h(px(32.))
+            .h(px(PANEL_HEADER_HEIGHT))
+            .flex_none()
             .px_4()
             .flex()
             .items_center()
             .justify_between()
+            .border_b_1()
+            .border_color(theme.border)
             .text_size(px(11.))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
-            .child("CHATS IN THIS WORKSPACE")
-            .children(match &self.listed {
-                Listing::Known(listed) if !listed.is_empty() => Some(listed.len().to_string()),
-                _ => None,
-            });
-        let list = div().size_full().flex().flex_col().child(heading);
+            .child("SESSIONS")
+            .children(
+                open_count
+                    .filter(|count| *count > 0)
+                    .map(|count| count.to_string()),
+            );
+        let list = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .border_r_1()
+            .border_color(theme.border)
+            .line_height(relative(1.5))
+            .child(heading);
         let list = list.children(self.history_error.as_ref().map(|error| {
             div()
                 .px_4()
-                .pb_2()
+                .pt_2()
                 .text_size(px(12.))
                 .text_color(theme.error)
                 .child(error.clone())
@@ -550,18 +643,14 @@ impl AssistantPanel {
         if self.key.is_none() {
             return list.child(note("Open a folder: its chats are kept with it."));
         }
-        let listed = match &self.listed {
-            Listing::Known(listed) => listed,
-            Listing::Unknown | Listing::Reading => return list.child(note("Reading…")),
+        let Some(listed) = listed else {
+            return list.child(note("Reading…"));
         };
-        if listed.is_empty() {
-            return list.child(note(
-                "No chats yet. What you say here is kept with the workspace.",
-            ));
-        }
         let now = chats::now();
-        let rows = listed.iter().enumerate().map(|(index, chat)| {
-            let open = self.chats.iter().any(|open| open.saved_id == chat.id);
+        let shown = self.shown().map(|chat| chat.saved_id.as_str());
+        let row = |index: usize, chat: &Summary| {
+            // The one whose conversation is in view stands out.
+            let shown = shown == Some(chat.id.as_str());
             let who = chat
                 .model
                 .clone()
@@ -589,14 +678,15 @@ impl AssistantPanel {
             div()
                 .id(("history-row", index))
                 .group(group)
+                .h(px(SESSION_ROW_HEIGHT))
                 .mx_2()
                 .px_2()
-                .py_1p5()
                 .flex()
                 .items_center()
                 .gap_2()
                 .rounded_md()
                 .cursor_pointer()
+                .when(shown, |row| row.bg(theme.selected))
                 .hover(|style| style.bg(theme.hover))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.open_saved(&opened, window, cx);
@@ -619,24 +709,106 @@ impl AssistantPanel {
                                 .text_size(px(11.))
                                 .text_color(theme.text_muted)
                                 .child(SharedString::from(format!(
-                                    "{who} · {}{}",
-                                    chats::ago(chat.updated, now),
-                                    if open { " · open" } else { "" }
+                                    "{who} · {}",
+                                    chats::ago(chat.updated, now)
                                 ))),
                         ),
                 )
                 .child(delete)
+        };
+        // The rows are numbered through both lists, the open ones first.
+        let (open, closed): (Vec<_>, Vec<_>) = listed.iter().partition(|chat| is_open(&chat.id));
+        let open_rows: Vec<_> = open
+            .iter()
+            .enumerate()
+            .map(|(index, chat)| row(index, chat))
+            .collect();
+        let closed_rows: Vec<_> = if self.history_open {
+            closed
+                .iter()
+                .enumerate()
+                .map(|(index, chat)| row(open.len() + index, chat))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        let clear = (self.history_open && !closed.is_empty()).then(|| {
+            div()
+                .id("clear-history")
+                .flex_none()
+                .whitespace_nowrap()
+                .h(px(20.))
+                .px_1p5()
+                .flex()
+                .items_center()
+                .rounded_sm()
+                .font_weight(FontWeight::NORMAL)
+                .hover(|style| style.bg(theme.selected).text_color(theme.text))
+                .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                    cx.stop_propagation();
+                    this.confirm_clear_history(window, cx);
+                }))
+                .child("Clear all")
         });
+        let history = div()
+            .id("history-heading")
+            .h(px(HISTORY_HEADING_HEIGHT))
+            .mx_2()
+            .px_2()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded_md()
+            .cursor_pointer()
+            .text_size(px(11.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.text_muted)
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| this.toggle_history(cx)))
+            .child(icon(
+                if self.history_open {
+                    icons::CHEVRON_DOWN
+                } else {
+                    icons::CHEVRON_RIGHT
+                },
+                theme.text_muted,
+            ))
+            .child("HISTORY")
+            .children((!closed.is_empty()).then(|| {
+                div()
+                    .font_weight(FontWeight::NORMAL)
+                    .child(closed.len().to_string())
+            }))
+            .child(div().flex_1())
+            .children(clear);
+        let nothing = open.is_empty() && closed.is_empty();
         list.child(
             div()
                 .id("chat-history-list")
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scroll()
-                .pb_2()
-                .children(rows),
+                .py_2()
+                .children(open_rows)
+                .child(history)
+                .children(closed_rows)
+                .children(nothing.then(|| {
+                    note(
+                        "No sessions yet. What you say to the assistant is kept with the workspace.",
+                    )
+                })),
         )
     }
+}
+
+/// How tall a row of the list of sessions is, and the heading of
+/// History under the open ones.
+pub const SESSION_ROW_HEIGHT: f32 = 48.;
+pub const HISTORY_HEADING_HEIGHT: f32 = 28.;
+
+/// The one said in last first.
+fn sort_newest_first(listed: &mut [Summary]) {
+    listed.sort_by(|a, b| b.updated.cmp(&a.updated).then_with(|| b.id.cmp(&a.id)));
 }
 
 /// The tool of a card as it is kept: what it was given, as far as it is

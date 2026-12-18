@@ -26,8 +26,11 @@ pub fn dragging_the_lines() {
     ui.drag((line(260.) + 2., 300.), (WINDOW_WIDTH - 5., 300.));
     assert_eq!(width(&mut ui), 140.);
     ui.drag((line(140.) + 2., 300.), (10., 300.));
-    assert_eq!(width(&mut ui), 700.);
-    ui.drag((line(700.) + 2., 300.), (line(260.) + 2., 300.));
+    // The text keeps 220, which the buttons at the end of its row of
+    // tabs fit in.
+    assert_eq!(width(&mut ui), 680.);
+    ui.screenshot("widest-sidebar");
+    ui.drag((line(680.) + 2., 300.), (line(260.) + 2., 300.));
     assert_eq!(width(&mut ui), 260.);
 
     // The text was not clicked on or selected through all that.

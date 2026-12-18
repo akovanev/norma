@@ -35,6 +35,7 @@ use gpui::{
 };
 
 pub use self::commands::COMMAND_ROWS;
+pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 use self::{
     commands::Suggesting,
     composer::{Input, Layout},
@@ -48,6 +49,7 @@ use super::{
     icons::{self, ICON_SIZE, icon},
     layout::PANEL_HEADER_HEIGHT,
     resize::follow,
+    sides::{Sides, side_buttons},
     theme::theme,
     zoom::{WheelSteps, ZoomedList, at_zoom, scaled, wheel_zooms},
 };
@@ -174,6 +176,14 @@ struct ToolCard {
     open: bool,
 }
 
+/// What is drawn of a tool, where it is in the conversation.
+struct ToolView {
+    /// The names of its run, which it is the first of.
+    line: Option<Range<usize>>,
+    /// Its card.
+    card: bool,
+}
+
 /// A part of a conversation, in the order they came.
 enum Part {
     /// What the user said, and the pictures said with it.
@@ -244,6 +254,9 @@ struct Chat {
     /// How long each turn that ended here took, by the part it starts
     /// at. Not kept with the conversation.
     took: HashMap<usize, Duration>,
+    /// The runs of tools drawn as their cards though words came after
+    /// them, by the part each starts at. Not kept with the conversation.
+    open_runs: HashSet<usize>,
     /// It was asked to stop and has not said that it has.
     stopping: bool,
     /// The message being typed.
@@ -342,13 +355,15 @@ pub struct AssistantPanel {
     /// Counts what was handed over to be kept, so that what was handed
     /// over last is what stays.
     saving_turn: u64,
-    /// The list of the workspace's conversations has a tab, the last of
-    /// the row. There is never more than the one.
-    history_tab: bool,
-    /// That tab is the one shown, and not a conversation. Never without
-    /// `history_tab`.
-    history_open: bool,
+    /// The buttons that hide and show the parts of the window, drawn at
+    /// the end of the row of tabs while the editor, which has them
+    /// otherwise, is hidden.
+    side_buttons: Option<Sides>,
+    /// The conversations kept for what is open, as far as they are known:
+    /// drawn in the list of sessions, beside the panel.
     listed: Listing,
+    /// History, under the open sessions, shows what it lists.
+    history_open: bool,
     /// What went wrong the last time a kept conversation was opened or
     /// forgotten.
     history_error: Option<SharedString>,
@@ -404,9 +419,9 @@ impl AssistantPanel {
             key: None,
             next_attached: 0,
             saving_turn: 0,
-            history_tab: false,
-            history_open: false,
+            side_buttons: None,
             listed: Listing::Unknown,
+            history_open: false,
             history_error: None,
             forgotten: HashSet::new(),
             wheel: WheelSteps::default(),
@@ -449,6 +464,7 @@ impl AssistantPanel {
             busy: false,
             began: None,
             took: HashMap::new(),
+            open_runs: HashSet::new(),
             stopping: false,
             message: TextArea::default(),
             attached: Vec::new(),
@@ -631,6 +647,36 @@ impl AssistantPanel {
             .collect()
     }
 
+    /// How the tools of the conversation being shown are drawn, a line
+    /// for each thing drawn: `card: Read` for a card, `line: Read Edit`
+    /// for the names a run of them was made into. For tests.
+    pub fn drawn_tools(&self) -> Vec<String> {
+        let Some(chat) = self.shown() else {
+            return Vec::new();
+        };
+        let mut drawn = Vec::new();
+        for (index, part) in chat.parts.iter().enumerate() {
+            let Part::Tool(card) = part else {
+                continue;
+            };
+            let view = chat.tool_view(index);
+            if let Some(run) = view.line {
+                let names: Vec<&str> = chat.parts[run]
+                    .iter()
+                    .filter_map(|part| match part {
+                        Part::Tool(card) => Some(card.tool.name.as_str()),
+                        _ => None,
+                    })
+                    .collect();
+                drawn.push(format!("line: {}", names.join(" ")));
+            }
+            if view.card {
+                drawn.push(format!("card: {}", card.tool.name));
+            }
+        }
+        drawn
+    }
+
     /// What the button that opens the menu of models says.
     pub fn model_label(&self) -> String {
         self.shown()
@@ -718,8 +764,25 @@ impl AssistantPanel {
 
     // ---- Showing, opening and closing ----
 
+    /// Gives the message the keyboard.
+    pub fn focus_message(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// Which buttons that hide and show the parts of the window are
+    /// drawn at the end of the row of tabs: those of the editor while it
+    /// is hidden, and none while it has them itself.
+    pub fn set_side_buttons(&mut self, sides: Option<Sides>, cx: &mut Context<Self>) {
+        if self.side_buttons != sides {
+            self.side_buttons = sides;
+            cx.notify();
+        }
+    }
+
     /// Shows the panel if it is hidden, with the keyboard in the message;
-    /// hides it if it is shown.
+    /// hides it if it is shown. The app has nothing that hides it: only
+    /// the UI test's harness does, for the scenarios written for the text
+    /// alone.
     pub fn toggle(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.open {
             self.hide(window, cx);
@@ -735,7 +798,8 @@ impl AssistantPanel {
         self.focus.is_focused(window)
     }
 
-    /// Hides the panel. The conversations go on.
+    /// Hides the panel. The conversations go on. For the UI test's
+    /// harness only.
     pub fn hide(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             return;
@@ -761,8 +825,6 @@ impl AssistantPanel {
             self.active = self.chats.len() - 1;
         }
         self.open = true;
-        // The conversation, not the list of them, if that was shown.
-        self.history_open = false;
         self.selecting = false;
         self.selecting_text = false;
         window.focus(&self.focus, cx);
@@ -776,8 +838,6 @@ impl AssistantPanel {
             return;
         }
         self.active = index;
-        // Its tab, not the one of the list of conversations.
-        self.history_open = false;
         self.menu = None;
         self.selecting = false;
         self.selecting_text = false;
@@ -874,7 +934,6 @@ impl AssistantPanel {
         chat.updated = chats::now();
         // What was just said is seen, wherever the list was scrolled to.
         chat.list.set_follow_mode(FollowMode::Tail);
-        self.history_open = false;
         self.save(index, cx);
         cx.notify();
         if self.chats[index].session.is_none()
@@ -1037,9 +1096,15 @@ impl AssistantPanel {
                         } = &mut chat.parts[at]
                             && *shown != text
                         {
+                            let was_blank = shown.trim().is_empty();
                             *prepared = markdown::prepare(&text);
                             *shown = text;
                             chat.list.remeasure_items(at..at + 1);
+                            // Its first words: the tools before it are
+                            // drawn as their names from now on.
+                            if was_blank {
+                                chat.turn_changed();
+                            }
                         }
                     }
                     None => {
@@ -1802,8 +1867,7 @@ impl AssistantPanel {
         };
         let tabs =
             self.chats.iter().enumerate().map(|(index, chat)| {
-                // None of them while the list of conversations is.
-                let shown = index == self.active && !self.history_open;
+                let shown = index == self.active;
                 let id = chat.id;
                 let group = SharedString::from(format!("chat-tab-{}", id.0));
                 let close = close_button(("close-chat", id.0).into(), shown, group.clone())
@@ -1832,31 +1896,6 @@ impl AssistantPanel {
                     .child(div().max_w(px(150.)).truncate().child(chat.name()))
                     .child(close)
             });
-        // The list of conversations has one tab, after the others, so
-        // that theirs stay where they are.
-        let history = self.history_tab.then(|| {
-            let shown = self.history_open;
-            let group = SharedString::from("history-tab");
-            let close = close_button("close-history".into(), shown, group.clone()).on_click(
-                cx.listener(|this, _: &ClickEvent, window, cx| {
-                    cx.stop_propagation();
-                    this.close_history(window, cx);
-                }),
-            );
-            tab("history-tab".into(), shown, group)
-                .on_click(
-                    cx.listener(|this, _: &ClickEvent, window, cx| this.show_history(window, cx)),
-                )
-                .child(
-                    icon(
-                        icons::HISTORY,
-                        if shown { theme.text } else { theme.text_muted },
-                    )
-                    .size(px(12.)),
-                )
-                .child("History")
-                .child(close)
-        });
         div()
             .h(px(PANEL_HEADER_HEIGHT))
             .flex_none()
@@ -1874,8 +1913,7 @@ impl AssistantPanel {
                     .h_full()
                     .flex()
                     .overflow_x_scroll()
-                    .children(tabs)
-                    .children(history),
+                    .children(tabs),
             )
             // Drawn over the window, taking no room in the row.
             .children(self.render_export_menu(cx))
@@ -1888,21 +1926,6 @@ impl AssistantPanel {
                     .gap_1()
                     .child(self.render_export_button(cx))
                     .child(
-                        header_button("chat-history", self.history_open)
-                            .tooltip(|_, cx| cx.new(|_| Hint("Chat History")).into())
-                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                                this.toggle_history(window, cx)
-                            }))
-                            .child(icon(
-                                icons::HISTORY,
-                                if self.history_open {
-                                    theme.text
-                                } else {
-                                    theme.text_muted
-                                },
-                            )),
-                    )
-                    .child(
                         header_button("new-chat", false)
                             .text_size(px(15.))
                             .tooltip(|_, cx| cx.new(|_| Hint("New Chat")).into())
@@ -1912,6 +1935,9 @@ impl AssistantPanel {
                             .child("+"),
                     ),
             )
+            // The editor's, while it is hidden: this row then ends where
+            // the editor's did.
+            .children(self.side_buttons.map(side_buttons))
     }
 
     /// The button that exports the conversation being shown: it opens
@@ -2042,6 +2068,10 @@ impl AssistantPanel {
                         }),
                 )
                 .into_any_element(),
+            // Blanks, with no words yet: nothing, and no room taken.
+            Part::Answer { text, .. } if text.trim().is_empty() && !chat.closes_turn(index) => {
+                div().into_any_element()
+            }
             Part::Answer { prepared, .. } => {
                 // Under the last words of a turn that is over, a button
                 // that copies all the turn said, and beside it how long
@@ -2088,9 +2118,30 @@ impl AssistantPanel {
                     .children(copy)
                     .into_any_element()
             }
-            Part::Tool(card) => row
-                .child(self.render_tool(id, index, card, &marker, cx))
-                .into_any_element(),
+            Part::Tool(card) => {
+                let view = chat.tool_view(index);
+                // One of a run of which another is drawn: nothing, and
+                // no room taken.
+                if view.line.is_none() && !view.card {
+                    return div().into_any_element();
+                }
+                // The names stand for the whole run, to the end of the
+                // conversation if it goes that far.
+                let ends = view
+                    .line
+                    .as_ref()
+                    .is_some_and(|run| run.end == chat.parts.len());
+                row.when(ends && !last && !view.card, |row| row.pb(scaled(14.)))
+                    .flex()
+                    .flex_col()
+                    .gap(scaled(8.))
+                    .children(view.line.map(|run| self.render_run(id, chat, run, cx)))
+                    .children(
+                        view.card
+                            .then(|| self.render_tool(id, index, card, &marker, cx)),
+                    )
+                    .into_any_element()
+            }
             Part::Note { text, error } => row
                 .text_size(scaled(12.))
                 .text_color(if *error {
@@ -2101,6 +2152,74 @@ impl AssistantPanel {
                 .child(marker.plain(0, text, Vec::new()))
                 .into_any_element(),
         }
+    }
+
+    /// A run of tools that words came after: the name of each with a
+    /// small mark of how it ended, on a line that a click makes into
+    /// their cards and back.
+    fn render_run(
+        &self,
+        id: ChatId,
+        chat: &Chat,
+        run: Range<usize>,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let theme = theme();
+        let open = chat.open_runs.contains(&run.start);
+        let start = run.start;
+        let names = chat.parts[run].iter().filter_map(|part| {
+            let Part::Tool(card) = part else {
+                return None;
+            };
+            // Done, not done, or still at it, which has no mark yet.
+            let mark = match card.state {
+                ToolState::Done => Some((icons::CHECK, theme.working)),
+                ToolState::Failed | ToolState::Denied => Some((icons::CROSS, theme.error)),
+                ToolState::Unanswered | ToolState::Stopped => {
+                    Some((icons::CROSS, theme.text_muted))
+                }
+                ToolState::Running | ToolState::Allowed | ToolState::Asking(_) => None,
+            };
+            Some(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(scaled(3.))
+                    .child(SharedString::from(card.tool.name.clone()))
+                    .children(mark.map(|(mark, color)| icon(mark, color).size(scaled(11.)))),
+            )
+        });
+        div()
+            .id("tool-run")
+            .min_h(scaled(22.))
+            .px_1()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_x(scaled(10.))
+            .rounded_sm()
+            .cursor_pointer()
+            .text_size(scaled(12.))
+            .text_color(theme.text_muted)
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                if let Some(chat) = this.index_of(id).map(|at| &mut this.chats[at]) {
+                    chat.toggle_run(start);
+                    cx.notify();
+                }
+            }))
+            .child(
+                icon(
+                    if open {
+                        icons::CHEVRON_DOWN
+                    } else {
+                        icons::CHEVRON_RIGHT
+                    },
+                    theme.text_muted,
+                )
+                .size(scaled(ICON_SIZE)),
+            )
+            .children(names)
     }
 
     /// The card of a tool: what it is and what it works on; under it,
@@ -2881,40 +3000,6 @@ impl Render for AssistantPanel {
             .border_r_1()
             .border_color(theme.border)
             .child(self.render_header(cx));
-        if self.history_open {
-            // A tab of its own: no conversation, and no message to type.
-            // The keys stay in the panel, and what they would do to a
-            // text is not done to the file beside it.
-            return panel.child(
-                div()
-                    .id("chat-history")
-                    .flex_1()
-                    .min_h_0()
-                    .line_height(relative(1.5))
-                    .track_focus(&self.focus)
-                    .key_context("AssistantHistory")
-                    .on_action(|_: &Undo, _, _| {})
-                    .on_action(|_: &Redo, _, _| {})
-                    .on_action(|_: &Cut, _, _| {})
-                    .on_action(|_: &Copy, _, _| {})
-                    .on_action(|_: &Paste, _, _| {})
-                    .on_action(|_: &SelectAll, _, _| {})
-                    .on_action(|_: &Find, _, _| {})
-                    .on_action(|_: &Replace, _, _| {})
-                    .on_action(|_: &FindNext, _, _| {})
-                    .on_action(|_: &FindPrevious, _, _| {})
-                    .on_action(|_: &GoToDefinition, _, _| {})
-                    .on_action(|_: &GoToImplementations, _, _| {})
-                    .on_action(|_: &GoToReferences, _, _| {})
-                    // The key that closes a file closes this tab.
-                    .on_action(
-                        cx.listener(|this, _: &CloseFile, window, cx| {
-                            this.close_history(window, cx)
-                        }),
-                    )
-                    .child(self.render_history(cx)),
-            );
-        }
         let Some(chat) = self.shown() else {
             return panel;
         };
@@ -3018,6 +3103,10 @@ impl Chat {
                 vec![Piece::new(text.clone(), "")]
             }
             Some(Part::Answer { prepared, .. }) => prepared.pieces().to_vec(),
+            // One that is not drawn as a card has no texts.
+            Some(Part::Tool(_)) if !self.tool_view(part).card => {
+                vec![Piece::new("", ""), Piece::new("", "\n")]
+            }
             Some(Part::Tool(card)) => {
                 let (first, second) = match &card.asked {
                     Some(asked) => {
@@ -3036,6 +3125,95 @@ impl Chat {
                 vec![Piece::new(first, ""), Piece::new(second, "\n")]
             }
             None => Vec::new(),
+        }
+    }
+
+    /// The tools that came one after another with nothing said between
+    /// them, of which the part at `index` is one: a run.
+    fn run_of(&self, index: usize) -> Range<usize> {
+        // An answer with no words in it (a model may say blanks between
+        // two tools) does not part them.
+        let apart = |part: &Part| match part {
+            Part::Tool(_) => false,
+            Part::Answer { text, .. } => !text.trim().is_empty(),
+            _ => true,
+        };
+        let is_tool = |part: &Part| matches!(part, Part::Tool(_));
+        let start = self.parts[..index]
+            .iter()
+            .rposition(apart)
+            .map_or(0, |at| at + 1);
+        let end = self.parts[index..]
+            .iter()
+            .position(apart)
+            .map_or(self.parts.len(), |at| index + at);
+        // From its first tool to its last.
+        let first = self.parts[start..end]
+            .iter()
+            .position(is_tool)
+            .map_or(index, |at| start + at);
+        let last = self.parts[start..end]
+            .iter()
+            .rposition(is_tool)
+            .map_or(index, |at| start + at);
+        first..last + 1
+    }
+
+    /// How the tool at `index` is drawn. While its run is the last thing
+    /// of a turn under way, only the latest of the run is, as its card:
+    /// each new one takes the place of the one before. Once words came
+    /// after the run, or its turn is over, the run is one line of names,
+    /// drawn by its first part, and the cards only if it was opened. One
+    /// that asks is always drawn: what is allowed is what is shown.
+    fn tool_view(&self, index: usize) -> ToolView {
+        let run = self.run_of(index);
+        let asks = matches!(
+            &self.parts[index],
+            Part::Tool(card) if matches!(card.state, ToolState::Asking(_))
+        );
+        // Words that have not come yet are no words.
+        let live = self.busy
+            && self.parts[run.end..]
+                .iter()
+                .all(|part| matches!(part, Part::Answer { text, .. } if text.trim().is_empty()));
+        if live {
+            return ToolView {
+                line: None,
+                card: asks || index + 1 == run.end,
+            };
+        }
+        ToolView {
+            card: asks || self.open_runs.contains(&run.start),
+            line: (index == run.start).then_some(run),
+        }
+    }
+
+    /// Shows the cards of the run the part at `index` is in, or only
+    /// their names again.
+    fn toggle_run(&mut self, index: usize) {
+        if !matches!(self.parts.get(index), Some(Part::Tool(_))) {
+            return;
+        }
+        let run = self.run_of(index);
+        if !self.open_runs.remove(&run.start) {
+            self.open_runs.insert(run.start);
+        }
+        self.list.remeasure_items(run);
+    }
+
+    /// The run of tools that ends just before the part at `at` is drawn
+    /// otherwise from now on.
+    fn remeasure_run_before(&mut self, at: usize) {
+        // Words that have not come yet are no words.
+        let blank =
+            |part: &Part| matches!(part, Part::Answer { text, .. } if text.trim().is_empty());
+        let mut at = at;
+        while at > 0 && blank(&self.parts[at - 1]) {
+            at -= 1;
+        }
+        if at > 0 && matches!(self.parts[at - 1], Part::Tool(_)) {
+            let run = self.run_of(at - 1);
+            self.list.remeasure_items(run);
         }
     }
 
@@ -3113,13 +3291,19 @@ impl Chat {
 
     /// A turn is under way, from `now` if it was not already.
     fn begin(&mut self, now: Instant) {
-        self.busy = true;
+        // The tools at its end are drawn as those of a turn under way.
+        if !self.busy {
+            self.busy = true;
+            self.turn_changed();
+        }
         self.began.get_or_insert(now);
     }
 
     /// The turn under way is over: how long it took is kept for it.
     fn end(&mut self, now: Instant) {
         self.busy = false;
+        // The tools at its end are drawn as those of a turn that is over.
+        self.turn_changed();
         if let Some(began) = self.began.take() {
             let start = self.turn_of(self.parts.len()).start;
             self.took
@@ -3152,6 +3336,9 @@ impl Chat {
         let at = self.parts.len();
         self.parts.push(part);
         self.list.splice(at..at, 1);
+        // The tools before it give way to it: to a newer tool, or to
+        // words.
+        self.remeasure_run_before(at);
         at
     }
 

@@ -69,7 +69,6 @@ use self::preview::Preview;
 pub use self::restore::LayoutMark;
 pub(crate) use self::saving::writes_settled;
 pub use self::saving::{AUTO_SAVE_DELAY, SaveProblem};
-pub use self::tabs::Sides;
 pub use self::zoom::{ZOOM_LABEL_MARGIN, ZOOM_NOTE_TIME};
 use self::{
     display::{
@@ -95,6 +94,7 @@ use crate::model::{
     watch::DiskChange,
     wrap,
 };
+pub use crate::ui::sides::Sides;
 
 /// Names an open file for as long as it is open. Its place among the tabs
 /// shifts when another is closed and its path changes when it is renamed,
@@ -318,6 +318,11 @@ pub struct Editor {
     /// the buttons at the ends of the rows of tabs that hide and show
     /// them.
     sides: Sides,
+    /// Counts the times something was asked to be shown here (a file, a
+    /// place in one, a comparison), so that the workspace
+    /// shows the editor when it is hidden. Not what is brought back
+    /// with a workspace.
+    asked: u64,
     /// The tab whose menu is open, and where it was right-clicked.
     tab_menu: Option<tabs::TabMenu>,
     /// A selection is being dragged out with the mouse.
@@ -398,11 +403,12 @@ impl Editor {
             word_wrap: false,
             wrap_tabs: false,
             sides: Sides {
-                sidebar: true,
+                sessions: true,
+                editor: true,
                 terminal: false,
-                // The assistant is shown from the start.
-                assistant: true,
+                sidebar: true,
             },
+            asked: 0,
             tab_menu: None,
             selecting: false,
             selecting_whole: None,
@@ -508,6 +514,12 @@ impl Editor {
         paths
     }
 
+    /// How many times something was asked to be shown: a change means
+    /// the editor is wanted in view.
+    pub fn asked(&self) -> u64 {
+        self.asked
+    }
+
     /// Shows the file at `path` in the active pane: in the tab it already
     /// has there, or else in a new one. A file that is not open yet is read
     /// on a background thread. Where the caret was in the file shown
@@ -522,6 +534,7 @@ impl Editor {
     /// Shows the file at `path` in the active pane, as `open` does, without
     /// remembering where the caret was.
     fn open_here(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        self.asked += 1;
         let pane = self.active_pane;
         let known = self
             .files

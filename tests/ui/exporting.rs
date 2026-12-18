@@ -1,22 +1,20 @@
 //! A conversation with the assistant written out as Markdown and as a
-//! PDF, from the menu of the button beside the one of the kept chats.
+//! PDF, from the menu of the button beside the one of a new chat.
 //!
 //! The system's panel that asks where can't be answered here, so the
 //! files are written by the method behind it.
 
 use std::{cell::RefCell, fs, path::PathBuf, rc::Rc};
 
-use norma::app::actions::ToggleAssistant;
 use norma::model::agent::{Event, Tool};
 use norma::ui::assistant::export::Format;
 
 use crate::harness::Ui;
 
 /// The button that exports, in the assistant's row of tabs under the
-/// in-window menu bar: left of the one of the kept chats, which is left
-/// of the one of a new chat, each 22 wide and 4 apart, 8 from the
-/// panel's right edge (440 from the window's left).
-const EXPORT: (f32, f32) = (440. - 8. - 11. - 2. * (22. + 4.), 28. + 15.);
+/// in-window menu bar: left of the one of a new chat, each 22 wide and
+/// 4 apart, 8 from the panel's right edge (420 from the window's left).
+const EXPORT: (f32, f32) = (420. - 8. - 11. - (22. + 4.), 28. + 15.);
 
 const ANSWER: &str = "## At gemme\n\nÆndringer gemmes af sig **selv**, i `saving.rs`:\n\n```rust\nconst DELAY: u64 = 1;";
 
@@ -50,7 +48,7 @@ pub fn conversation() {
     let mut ui = Ui::new("exporting");
     let root = ui.project();
     ui.open_folders(&[&root]);
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     assert_eq!(export_menu(&mut ui), None);
 
     // Nothing was said yet, so the button is greyed out: a click opens

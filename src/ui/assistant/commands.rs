@@ -63,7 +63,7 @@ impl AssistantPanel {
     /// What the menu of commands shows over the message of `chat`, if it
     /// is open.
     pub(super) fn suggestions(&self, chat: &Chat) -> Option<Suggestions> {
-        if chat.provider != Provider::Claude || self.history_open {
+        if chat.provider != Provider::Claude {
             return None;
         }
         let message = &chat.message;
@@ -157,7 +157,6 @@ impl AssistantPanel {
         }
         let typing = self.shown().is_some_and(|chat| {
             chat.provider == Provider::Claude
-                && !self.history_open
                 && slash::typed(chat.message.text(), chat.message.head()).is_some()
         });
         if typing {

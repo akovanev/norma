@@ -116,8 +116,12 @@ pub fn side_by_side() {
 
     // Closing one of the two tabs of a file closes just the tab; the file
     // stays open in the other pane.
+    // (The row of the last pane, with the buttons at its end, has room
+    // for both tabs only while the sidebar is hidden.)
+    ui.action(norma::app::actions::ToggleSidebar);
     let (_, right, y) = ui.pane_tab(1, 0);
     ui.click(right - 14., y);
+    ui.action(norma::app::actions::ToggleSidebar);
     assert_eq!(ui.panes(), [vec!["README.md"], vec!["unicode.txt"]]);
     // A pane goes with its last tab, and the one left takes the keyboard.
     ui.key(shortcut('w'));

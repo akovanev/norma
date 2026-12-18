@@ -173,6 +173,7 @@ impl Editor {
     /// they have there, or in a new one. The same changes are open once,
     /// however often they are asked for.
     pub fn open_diff(&mut self, source: DiffSource, cx: &mut Context<Self>) {
+        self.asked += 1;
         let pane = self.active_pane;
         let known = self.diffs.iter().position(|diff| {
             diff.source.path == source.path && diff.source.staged == source.staged

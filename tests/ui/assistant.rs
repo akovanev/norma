@@ -12,7 +12,7 @@ use std::{
 };
 
 use norma::app::actions::{
-    NewChat, Paste, SelectAll, ShowChatHistory, ToggleAssistant, ToggleSidebar, Undo,
+    NewChat, Paste, SelectAll, ToggleEditor, ToggleSessions, ToggleSidebar, Undo,
 };
 use norma::model::agent::{Asks, Command, Event, Model, Provider, Tool};
 use norma::ui::assistant::COMMAND_ROWS;
@@ -20,24 +20,23 @@ use norma::ui::assistant::{
     ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow, WELCOME_SHARE,
 };
 
+use norma::ui::assistant::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 use norma::ui::layout::{ASSISTANT_WIDTH, RowButton, row_button_x};
 
 use crate::harness::{EDITOR_RIGHT, SIDEBAR_LEFT, Ui, shortcut};
 
 /// The window, and the panel in it until it is dragged: as wide as it
-/// starts, but no wider than the text's 200 leave beside the sidebar's
+/// starts, but no wider than the text's 220 leave beside the sidebar's
 /// 260.
 const WINDOW: (f32, f32) = (900., 560.);
-const PANEL_WIDTH: f32 = 440.;
+const PANEL_WIDTH: f32 = 420.;
 const PANEL_LEFT: f32 = 0.;
 const PANEL_RIGHT: f32 = PANEL_LEFT + PANEL_WIDTH;
 /// The row of tabs: under the menu bar.
 const TABS_Y: f32 = 28. + 15.;
 const FIRST_TAB: (f32, f32) = (PANEL_LEFT + 30., TABS_Y);
-/// The buttons at the right end of the row of tabs: the history, and a
-/// new chat.
+/// The button at the right end of the row of tabs: a new chat.
 const NEW_CHAT: (f32, f32) = (PANEL_RIGHT - 8. - 11., TABS_Y);
-const HISTORY: (f32, f32) = (NEW_CHAT.0 - 22. - 4., TABS_Y);
 /// The button that sends and stops, and the one of the models, in the
 /// row under the message.
 const SEND: (f32, f32) = (PANEL_RIGHT - 12. - 1. - 6. - 14., WINDOW.1 - 12. - 1. - 16.);
@@ -260,6 +259,11 @@ fn titles(ui: &mut Ui) -> Vec<String> {
     ui.assistant(|assistant, _, _| assistant.titles())
 }
 
+/// How tall the line of names a run of tools is made into is, and the
+/// gap between it and a card under it.
+const RUN_LINE: f32 = 22.;
+const RUN_GAP: f32 = 8.;
+
 /// Where to click a button at the right of the bottom row of the card in
 /// the part at `index`: `from_right` from the card's right edge.
 fn card_button(ui: &mut Ui, index: usize, from_right: f32) -> (f32, f32) {
@@ -285,7 +289,7 @@ pub fn drawing() {
     assert!(!ui.assistant(|assistant, _, _| assistant.is_open()));
 
     // View → Assistant shows it, with the keyboard in the message.
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
     assert_eq!(titles(&mut ui), ["New chat"]);
     ui.screenshot("empty");
@@ -342,7 +346,7 @@ pub fn drawing() {
     // What a card shows is selected like the rest: of the one that asks,
     // where and what it would do; of one that is open, what it was given
     // and what it answered.
-    let across = |ui: &mut Ui, index: usize| {
+    let across = |ui: &mut Ui, index: usize, under: f32| {
         let bounds = ui
             .assistant(|assistant, _, _| assistant.part_bounds(index))
             .expect("the part is in view");
@@ -350,37 +354,24 @@ pub fn drawing() {
         let (top, bottom) = (f32::from(bounds.top()), f32::from(bounds.bottom()));
         // From the row under the card's head, before its text.
         ui.drag(
-            (left + 16., top + 12. + 28. + 12.),
+            (left + 16., top + 12. + under + 28. + 12.),
             (right - 16., bottom - 2.),
         );
         ui.assistant(|assistant, _, _| assistant.selected_said())
     };
-    let asked = across(&mut ui, 2);
+    let asked = across(&mut ui, 2, 0.);
     assert_eq!(
         asked,
         "src/ui/editor/saving.rs\n- const DELAY: u64 = 1;\n+ const DELAY: u64 = 2;"
     );
-    // A closed one has no text to select; opened by a click on its head.
-    assert_eq!(across(&mut ui, 1), "");
-    let head = |ui: &mut Ui| {
-        let bounds = ui
-            .assistant(|assistant, _, _| assistant.part_bounds(1))
-            .unwrap();
-        (
-            f32::from(bounds.left()) + 60.,
-            f32::from(bounds.top()) + 12. + 14.,
-        )
-    };
-    let at = head(&mut ui);
-    ui.click(at.0, at.1);
-    assert_eq!(
-        across(&mut ui, 1),
-        "{\n  \"file_path\": \"src/ui/editor/saving.rs\"\n}\n\
-         //! Auto-save, Save, closing, quitting.\n\nuse std::time::Duration;"
-    );
-    ui.screenshot("card-selected");
-    let at = head(&mut ui);
-    ui.click(at.0, at.1);
+    // The two are a run of tools with nothing said after them: only the
+    // latest is drawn, and the one before it takes no room.
+    let drawn = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.drawn_tools());
+    assert_eq!(drawn(&mut ui), ["card: Edit"]);
+    let hidden = ui
+        .assistant(|assistant, _, _| assistant.part_bounds(1))
+        .unwrap();
+    assert_eq!(f32::from(hidden.size.height), 0.);
 
     // The card that asks has two buttons. Deny is the left one.
     let deny = card_button(&mut ui, 2, 53. + 8. + 28.);
@@ -469,8 +460,9 @@ pub fn drawing() {
 
     // A click on the head of a card shows what the tool was given and
     // what it answered.
+    assert_eq!(drawn(&mut ui), ["card: Write"]);
     let read = ui
-        .assistant(|assistant, _, _| assistant.part_bounds(1))
+        .assistant(|assistant, _, _| assistant.part_bounds(3))
         .unwrap();
     let height = f32::from(read.size.height);
     ui.click(
@@ -478,7 +470,7 @@ pub fn drawing() {
         f32::from(read.top()) + 12. + 15.,
     );
     let opened = ui
-        .assistant(|assistant, _, _| assistant.part_bounds(1))
+        .assistant(|assistant, _, _| assistant.part_bounds(3))
         .unwrap();
     assert!(f32::from(opened.size.height) > height + 60., "{opened:?}");
     ui.screenshot("card-open");
@@ -526,10 +518,49 @@ pub fn drawing() {
         .assistant(|assistant, _, _| assistant.part_bounds(4))
         .unwrap();
     assert!(
-        f32::from(scrolled.top()) > f32::from(last.top()) + 300.,
+        f32::from(scrolled.top()) > f32::from(last.top()) + 200.,
         "{scrolled:?} {last:?}"
     );
     ui.screenshot("answer-top");
+
+    // Now that words came after them the tools are their names on a
+    // line, where the first was.
+    assert_eq!(drawn(&mut ui), ["line: Read Edit Write"]);
+    ui.screenshot("tools-line");
+    // A click on the line shows the cards under it, the first closed;
+    // that one is opened by a click on its head.
+    let in_part = |ui: &mut Ui, down: f32| {
+        let bounds = ui
+            .assistant(|assistant, _, _| assistant.part_bounds(1))
+            .unwrap();
+        (
+            f32::from(bounds.left()) + 60.,
+            f32::from(bounds.top()) + 12. + down,
+        )
+    };
+    let line = in_part(&mut ui, RUN_LINE / 2.);
+    ui.click(line.0, line.1);
+    assert_eq!(
+        drawn(&mut ui),
+        [
+            "line: Read Edit Write",
+            "card: Read",
+            "card: Edit",
+            "card: Write"
+        ]
+    );
+    let head = in_part(&mut ui, RUN_LINE + RUN_GAP + 14.);
+    ui.click(head.0, head.1);
+    assert_eq!(
+        across(&mut ui, 1, RUN_LINE + RUN_GAP),
+        "{\n  \"file_path\": \"src/ui/editor/saving.rs\"\n}\n\
+         //! Auto-save, Save, closing, quitting.\n\nuse std::time::Duration;"
+    );
+    ui.screenshot("card-selected");
+    ui.click(head.0, head.1);
+    // And the line alone again.
+    ui.click(line.0, line.1);
+    assert_eq!(drawn(&mut ui), ["line: Read Edit Write"]);
 
     // A link to a file opens it beside the conversation.
     ui.assistant(|assistant, _, cx| assistant.follow_link("src/main.rs#L3", cx));
@@ -585,6 +616,23 @@ pub fn drawing() {
     ui.click(100., 300.);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
 
+    // Blanks a model says between two tools do not part them: the
+    // newer still takes the place of the older, and once the turn is
+    // over the two are one line.
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(
+            vec![
+                Event::ToolUsed(tool("t5", "Grep", "DELAY", "DELAY", false)),
+                said("m3/0", "\n\n"),
+                Event::ToolUsed(tool("t6", "Bash", "cargo test", "cargo test", false)),
+            ],
+            cx,
+        )
+    });
+    assert_eq!(drawn(&mut ui), ["line: Read Edit Write", "card: Bash"]);
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![Event::TurnEnded { failure: None }], cx));
+    assert_eq!(drawn(&mut ui), ["line: Read Edit Write", "line: Grep Bash"]);
+
     // In the light colours.
     ui.workspace(|workspace, _, cx| {
         workspace.set_theme(norma::model::settings::ThemeChoice::Light, cx)
@@ -599,7 +647,7 @@ pub fn typing() {
     let root = ui.project();
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     let caret = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.caret());
     let selected = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.selected_message());
 
@@ -707,17 +755,14 @@ pub fn typing() {
     });
     assert_eq!(message(&mut ui), "ét😀");
 
-    // With the panel hidden the keys are the file's again.
-    ui.action(ToggleAssistant);
+    // With the panel hidden (which only the harness does) the keys are
+    // the file's again.
+    ui.toggle_assistant();
     assert!(!ui.assistant(|assistant, _, _| assistant.is_open()));
     ui.type_text("y");
     assert_eq!(ui.lines()[0], "y# Norma");
     // Shown again, the message is as it was left.
-    ui.key(if cfg!(target_os = "macos") {
-        "cmd-alt-b"
-    } else {
-        "ctrl-alt-b"
-    });
+    ui.toggle_assistant();
     assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
     assert_eq!(message(&mut ui), "ét😀");
     ui.type_text("z");
@@ -768,21 +813,21 @@ pub fn layout() {
     // as wide as there is, and dragged from there.
     assert_eq!(width(&mut ui), ASSISTANT_WIDTH);
     ui.drag((PANEL_RIGHT - 1., 300.), (PANEL_RIGHT - 41., 300.));
-    assert_eq!(width(&mut ui), 400.);
-    // The text keeps some room (200 beside the sidebar's 260).
-    ui.drag((400. + 1., 300.), (600., 300.));
-    assert_eq!(width(&mut ui), 440.);
-    ui.drag((440. - 1., 300.), (50., 300.));
+    assert_eq!(width(&mut ui), 380.);
+    // The text keeps some room (220 beside the sidebar's 260).
+    ui.drag((380. + 1., 300.), (600., 300.));
+    assert_eq!(width(&mut ui), 420.);
+    ui.drag((420. - 1., 300.), (50., 300.));
     assert_eq!(width(&mut ui), 280.);
     // And so does the panel, when the sidebar is dragged wider.
     ui.drag((SIDEBAR_LEFT - 1., 300.), (200., 300.));
-    assert_eq!(sidebar(&mut ui), 900. - 200. - 280.);
-    ui.drag((WINDOW.0 - 420. - 1., 300.), (SIDEBAR_LEFT - 1., 300.));
+    assert_eq!(sidebar(&mut ui), 900. - 220. - 280.);
+    ui.drag((WINDOW.0 - 400. - 1., 300.), (SIDEBAR_LEFT - 1., 300.));
     assert_eq!(sidebar(&mut ui), 260.);
     ui.drag((280. + 1., 300.), (PANEL_RIGHT + 1., 300.));
     assert_eq!(width(&mut ui), PANEL_WIDTH);
 
-    // The terminals are under the text, beside the panel.
+    // The terminals are under the panel, the text and the sidebar.
     ui.terminals(|terminals, window, cx| terminals.show_output(b"$ cargo test", window, cx));
     ui.screenshot("with-terminal");
     ui.terminals(|terminals, window, cx| terminals.close(0, window, cx));
@@ -807,7 +852,7 @@ pub fn talking() {
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
     ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", CLAUDE]));
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
 
     // Enter sends; the tab is named by what was first said.
     ui.type_text("say hello");
@@ -966,7 +1011,7 @@ pub fn models() {
         assistant.set_claude_program("/bin/sh", &["-c", CLAUDE]);
         assistant.set_ollama_host(&server);
     });
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     assert_eq!(label(&mut ui), "Claude Code");
 
     // The button under the message opens the menu, which asks each
@@ -1091,7 +1136,7 @@ pub fn no_providers() {
         assistant.set_claude_program("/no/such/claude", &[]);
         assistant.set_ollama_host(&nobody);
     });
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     open_menu(&mut ui);
     let rows = menu(&mut ui);
     assert_eq!(rows.len(), 4, "{rows:#?}");
@@ -1144,7 +1189,7 @@ pub fn allowing_all() {
         assistant.set_claude_program("/bin/sh", &["-c", CLAUDE]);
         assistant.set_ollama_host(&address);
     });
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     let allows_all = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.allows_all());
     let asking = |ui: &mut Ui| {
         transcript(ui)
@@ -1290,7 +1335,7 @@ pub fn reading() {
     ui.open_folders(&[&root]);
     let address = ollama();
     ui.assistant(|assistant, _, _| assistant.set_ollama_host(&address));
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     let choose = |ui: &mut Ui| {
         ui.assistant(|assistant, window, cx| {
             assistant.choose_model(
@@ -1465,7 +1510,7 @@ pub fn pictures() {
     });
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     let lines_before = ui.lines();
 
     // A picture on the clipboard is pasted over the message, not into
@@ -1563,10 +1608,8 @@ pub fn pictures() {
     // A chat that was kept and is opened again says what the pictures
     // were: they are not kept themselves.
     ui.assistant(|assistant, _, cx| assistant.close(0, cx));
-    ui.click(HISTORY.0, HISTORY.1);
     ui.wait_until("the list of chats", |ui| !history(ui).is_empty());
-    let first = history_row(0);
-    ui.click(first.0, first.1);
+    open_session(&mut ui, 0);
     ui.wait_until("the chat to be opened", |ui| !transcript(ui).is_empty());
     assert_eq!(
         transcript(&mut ui)[..3],
@@ -1646,20 +1689,79 @@ pub fn pictures() {
     assert_eq!(ui.lines(), lines_before);
 }
 
-fn history_row(index: usize) -> (f32, f32) {
-    // Under the menu bar, the row of tabs and the heading of the list.
+/// How wide the list of sessions is in this window: what the sidebar's
+/// 260, the assistant's least (280) and the text's (220) leave of 900,
+/// which is its own least.
+const SESSIONS_WIDTH: f32 = 140.;
+
+/// Where the list of sessions starts: under the menu bar, the heading
+/// of the list and its padding.
+const SESSIONS_TOP: f32 = 28. + 30. + 8.;
+
+/// The heading of History, under the rows of the open sessions.
+fn history_heading(ui: &mut Ui) -> (f32, f32) {
+    let (open, _) = ui.assistant(|assistant, _, _| assistant.session_rows());
     (
-        PANEL_LEFT + 100.,
-        28. + 30. + 32. + 24. + 48. * index as f32,
+        60.,
+        SESSIONS_TOP + SESSION_ROW_HEIGHT * open.len() as f32 + HISTORY_HEADING_HEIGHT / 2.,
     )
 }
 
-fn history(ui: &mut Ui) -> Vec<String> {
-    ui.wait_until("the list of chats", |ui| {
+/// The row of the session at `index` of the list of all of them, the
+/// newest first, at the left of the window: among the open ones, or
+/// under the heading of History, which is opened for it.
+fn session_row(ui: &mut Ui, index: usize) -> (f32, f32) {
+    let id = ui
+        .assistant(|assistant, _, _| assistant.history_ids())
+        .unwrap()[index]
+        .clone();
+    let (open, closed) = ui.assistant(|assistant, _, _| assistant.session_rows());
+    if let Some(at) = open.iter().position(|open| *open == id) {
+        return (60., SESSIONS_TOP + SESSION_ROW_HEIGHT * (at as f32 + 0.5));
+    }
+    if !ui.assistant(|assistant, _, _| assistant.history_is_open()) {
+        let heading = history_heading(ui);
+        ui.click(heading.0, heading.1);
+        assert!(ui.assistant(|assistant, _, _| assistant.history_is_open()));
+    }
+    let at = closed.iter().position(|closed| *closed == id).unwrap();
+    (
+        60.,
+        SESSIONS_TOP
+            + SESSION_ROW_HEIGHT * (open.len() + at) as f32
+            + HISTORY_HEADING_HEIGHT
+            + SESSION_ROW_HEIGHT / 2.,
+    )
+}
+
+/// Shows the list of sessions, which the harness hides, for `look`,
+/// once it has been read, and hides it again: the scenarios click in an
+/// assistant that starts at the window's left edge.
+fn with_sessions<R>(ui: &mut Ui, look: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.action(ToggleSessions);
+    assert!(ui.workspace(|workspace, _, _| workspace.sessions_are_open()));
+    ui.wait_until("the list of sessions", |ui| {
         ui.assistant(|assistant, _, _| assistant.history_is_settled())
     });
-    ui.assistant(|assistant, _, _| assistant.history())
-        .unwrap_or_default()
+    let seen = look(ui);
+    ui.action(ToggleSessions);
+    seen
+}
+
+/// The titles of the sessions listed, the newest first.
+fn history(ui: &mut Ui) -> Vec<String> {
+    with_sessions(ui, |ui| {
+        ui.assistant(|assistant, _, _| assistant.history())
+            .unwrap_or_default()
+    })
+}
+
+/// Clicks the session at `index` of the list.
+fn open_session(ui: &mut Ui, index: usize) {
+    with_sessions(ui, |ui| {
+        let row = session_row(ui, index);
+        ui.click(row.0, row.1);
+    });
 }
 
 /// The chats of a workspace are kept with it: listed, opened again and
@@ -1678,15 +1780,11 @@ pub fn history_kept() {
     });
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
 
     // Nothing said, nothing kept.
-    ui.click(HISTORY.0, HISTORY.1);
-    assert!(ui.assistant(|assistant, _, _| assistant.history_is_open()));
     assert_eq!(history(&mut ui), Vec::<String>::new());
-    ui.screenshot("empty");
-    ui.click(HISTORY.0, HISTORY.1);
-    assert!(!ui.assistant(|assistant, _, _| assistant.history_is_open()));
+    with_sessions(&mut ui, |ui| ui.screenshot("empty"));
 
     ui.type_text("say hello");
     ui.key("enter");
@@ -1701,10 +1799,9 @@ pub fn history_kept() {
     assert_eq!(transcript(&mut ui)[1], "answer: Hi from `qwen`, told 1.");
     assert_eq!(titles(&mut ui), ["say hello", "hello"]);
 
-    // Chat History lists them, the newest first.
-    ui.action(ShowChatHistory);
+    // The sessions list them, the newest first.
     assert_eq!(history(&mut ui), ["hello", "say hello"]);
-    ui.screenshot("listed");
+    with_sessions(&mut ui, |ui| ui.screenshot("listed"));
     // Each is a file of its own, in a folder for what is open.
     ui.wait_until("the chats to be written", |_| {
         let folders: Vec<_> = std::fs::read_dir(&kept).unwrap().collect();
@@ -1718,18 +1815,14 @@ pub fn history_kept() {
     // Another folder has chats of its own: none yet. What was open ends.
     ui.open_folders(&[&docs]);
     assert_eq!(titles(&mut ui), ["New chat"]);
-    ui.click(HISTORY.0, HISTORY.1);
     assert_eq!(history(&mut ui), Vec::<String>::new());
 
     // Back in the first, they are there, and one is opened by a click,
     // in place of the chat in which nothing was said.
     ui.open_folders(&[&root]);
-    ui.click(HISTORY.0, HISTORY.1);
     assert_eq!(history(&mut ui), ["hello", "say hello"]);
-    let second = history_row(1);
-    ui.click(second.0, second.1);
+    open_session(&mut ui, 1);
     ui.wait_until("the chat to be opened", |ui| !transcript(ui).is_empty());
-    assert!(!ui.assistant(|assistant, _, _| assistant.history_is_open()));
     assert_eq!(titles(&mut ui), ["say hello"]);
     assert_eq!(
         transcript(&mut ui),
@@ -1768,11 +1861,9 @@ pub fn history_kept() {
     click_at(&mut ui, SEND);
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     // It was said last: it is first now.
-    ui.click(HISTORY.0, HISTORY.1);
     assert_eq!(history(&mut ui), ["say hello", "hello"]);
     // A click on one that is open shows its tab.
-    let first = history_row(0);
-    ui.click(first.0, first.1);
+    open_session(&mut ui, 0);
     assert_eq!(titles(&mut ui), ["say hello"]);
     assert_eq!(transcript(&mut ui).len(), 7);
 
@@ -1780,10 +1871,8 @@ pub fn history_kept() {
     // in a new one, with what was said last said again.
     std::fs::write(root.join(".forget"), "").unwrap();
     ui.assistant(|assistant, _, cx| assistant.close(0, cx));
-    ui.click(HISTORY.0, HISTORY.1);
     assert_eq!(history(&mut ui)[0], "say hello");
-    let first = history_row(0);
-    ui.click(first.0, first.1);
+    open_session(&mut ui, 0);
     ui.wait_until("the chat to be opened", |ui| !transcript(ui).is_empty());
     let before = transcript(&mut ui).len();
     click_at(&mut ui, MESSAGE);
@@ -1807,9 +1896,7 @@ pub fn history_kept() {
     ui.screenshot("gone-on-anew");
 
     // The chat with Ollama goes on with all that was said in it.
-    ui.click(HISTORY.0, HISTORY.1);
-    let second = history_row(1);
-    ui.click(second.0, second.1);
+    open_session(&mut ui, 1);
     ui.wait_until("the chat to be opened", |ui| titles(ui).len() == 2);
     assert_eq!(
         ui.assistant(|assistant, _, _| assistant.model_label()),
@@ -1825,7 +1912,6 @@ pub fn history_kept() {
     // its tab.
     ui.assistant(|assistant, _, cx| assistant.close(0, cx));
     assert_eq!(titles(&mut ui), ["hello"]);
-    ui.click(HISTORY.0, HISTORY.1);
     assert_eq!(history(&mut ui), ["hello", "say hello"]);
     let ids = ui
         .assistant(|assistant, _, _| assistant.history_ids())
@@ -1836,12 +1922,12 @@ pub fn history_kept() {
     ui.screenshot("deleted");
     ui.open_folders(&[&docs]);
     ui.open_folders(&[&root]);
-    ui.click(HISTORY.0, HISTORY.1);
     assert_eq!(history(&mut ui), ["say hello"]);
 }
 
-/// The sidebar and the assistant are hidden and shown by buttons, by the
-/// menu and by keys.
+/// The sidebar, the list of sessions, the editor and the panel under
+/// them are hidden and shown by buttons, by the menu and by keys; the
+/// assistant by nothing.
 pub fn hiding_sides() {
     let mut ui = Ui::new("assistant-sides");
     let root = ui.project();
@@ -1881,19 +1967,22 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.action(norma::app::actions::ShowExplorer);
 
-    // The first button after the line shows the assistant, at the
-    // other side of the text, and, where it was, hides it.
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Assistant), 28. + 15.);
-    assert!(assistant(&mut ui));
-    ui.screenshot("assistant");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Assistant), 28. + 15.);
-    assert!(!assistant(&mut ui));
-    // The keys go back to the text.
+    // The first button after the line shows the list of sessions, at
+    // the other side of the window, and hides it; the text is narrower
+    // for it, and keeps the keyboard.
+    let sessions = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.sessions_are_open());
+    assert!(!sessions(&mut ui));
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    assert!(sessions(&mut ui));
+    assert!(ui.editor(|editor, _, _| editor.sides().sessions));
+    ui.screenshot("sessions");
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    assert!(!sessions(&mut ui));
     ui.type_text("y");
     assert_eq!(ui.lines()[0], "xy# Norma");
 
-    // The button between the two shows and hides the panel under the
-    // text, with a first terminal in it.
+    // The button before the sidebar's shows and hides the panel under
+    // the text, with a first terminal in it.
     let terminal = |ui: &mut Ui| ui.terminals(|terminals, _, _| terminals.is_open());
     // A plain shell, never the one of whoever runs the test.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
@@ -1916,17 +2005,17 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.click(shown_button.0, shown_button.1);
     assert!(!sidebar(&mut ui));
-    ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
-    assert!(assistant(&mut ui));
+    ui.click(row_button_x(WINDOW.0, RowButton::Sessions), 28. + 15.);
+    assert!(sessions(&mut ui));
     // The row still ends at the window's edge.
-    ui.click(row_button_x(WINDOW.0, RowButton::Assistant), 28. + 15.);
-    assert!(!assistant(&mut ui));
+    ui.click(row_button_x(WINDOW.0, RowButton::Sessions), 28. + 15.);
+    assert!(!sessions(&mut ui));
     ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(terminal(&mut ui));
     ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
     assert!(!terminal(&mut ui));
     ui.click_row("README.md");
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     assert!(assistant(&mut ui));
     // The assistant is no wider for the sidebar being hidden.
     assert_eq!(
@@ -1934,6 +2023,124 @@ pub fn hiding_sides() {
         ASSISTANT_WIDTH
     );
     ui.screenshot("sidebar-hidden");
+    ui.action(ToggleSidebar);
+    ui.click_row("README.md");
+
+    // The editor is hidden by its button, the second after the line:
+    // the assistant takes its room, and the keyboard, and has the
+    // buttons at the end of its own row of tabs, which ends where the
+    // editor's did.
+    let editor = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.editor_is_open());
+    let lines = ui.lines();
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Editor), 28. + 15.);
+    assert!(!editor(&mut ui) && assistant(&mut ui));
+    assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
+    ui.type_text("to the assistant");
+    assert_eq!(message(&mut ui), "to the assistant");
+    assert_eq!(ui.lines(), lines);
+    ui.screenshot("editor-hidden");
+    // What would be done to the text is not done to one out of view.
+    ui.action(SelectAll);
+    ui.action(norma::app::actions::Cut);
+    assert_eq!(ui.lines(), lines);
+    // It stays hidden while the files change by themselves: a save, a
+    // change made by something else.
+    ui.wait_for_auto_save();
+    std::fs::write(root.join("README.md"), "# Changed\n").unwrap();
+    ui.disk_changed(&[root.join("README.md")]);
+    ui.wait_until("the file to be read again", |ui| {
+        ui.lines()[0] == "# Changed"
+    });
+    assert!(!editor(&mut ui));
+    // Escape in Find in Files gives the keyboard to the message.
+    ui.action(norma::app::actions::FindInFiles);
+    assert!(!ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
+    ui.key("escape");
+    assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
+    assert!(!editor(&mut ui));
+    ui.action(norma::app::actions::ShowExplorer);
+    // The other buttons are there too.
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    assert!(sessions(&mut ui));
+    ui.screenshot("editor-hidden-sessions");
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    assert!(!sessions(&mut ui));
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    assert!(terminal(&mut ui));
+    ui.screenshot("editor-hidden-terminal");
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    assert!(!terminal(&mut ui));
+    // The same button shows the editor again, as it was.
+    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Editor), 28. + 15.);
+    assert!(editor(&mut ui));
+    assert_eq!(ui.tabs(), ["README.md"]);
+    // So do the menu and the keys.
+    ui.action(ToggleEditor);
+    assert!(!editor(&mut ui));
+    let toggle = if cfg!(target_os = "macos") {
+        "cmd-shift-b"
+    } else {
+        "ctrl-shift-b"
+    };
+    ui.key(toggle);
+    assert!(editor(&mut ui));
+    ui.key(toggle);
+    assert!(!editor(&mut ui));
+
+    // A file clicked in the tree is shown: the editor comes back for
+    // it.
+    ui.click_row("notes.txt");
+    assert!(editor(&mut ui));
+    assert_eq!(ui.tabs(), ["README.md", "notes.txt"]);
+    // So it does for Go to File.
+    ui.action(ToggleEditor);
+    assert!(!editor(&mut ui));
+    ui.action(norma::app::actions::GoToFile);
+    assert!(editor(&mut ui));
+    ui.key("escape");
+    ui.screenshot("editor-back");
+}
+
+/// In a window with room for them, the parts are as wide as they start:
+/// the sessions, the assistant, the text with what is left, the sidebar;
+/// and the panel under the last three.
+pub fn parts() {
+    use norma::ui::layout::{SESSIONS_WIDTH, SIDEBAR_WIDTH};
+    let (width, height) = (1700., 900.);
+    let mut ui = Ui::as_started_in("assistant-parts", width, height);
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    let row = ui.row_y("README.md");
+    ui.click(width - SIDEBAR_WIDTH + 60., row);
+    let editor_left = SESSIONS_WIDTH + ASSISTANT_WIDTH;
+    let editor_right = width - SIDEBAR_WIDTH;
+    ui.screenshot("all");
+    // A click in the text, where it is now, puts the caret there.
+    ui.click(editor_left + 36. + 8. * 3., crate::harness::line_y(0));
+    ui.type_text("x");
+    assert_eq!(ui.lines()[0], "# Nxorma");
+    // The line between the assistant and the text drags the assistant,
+    // whose left edge is where the sessions end.
+    ui.drag((editor_left - 1., 300.), (editor_left - 101., 300.));
+    assert_eq!(
+        ui.workspace(|workspace, _, _| workspace.assistant_width()),
+        ASSISTANT_WIDTH - 100.
+    );
+    // The panel starts where the sessions end.
+    ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
+    ui.click(row_button_x(editor_right, RowButton::Terminal), 28. + 15.);
+    assert!(ui.terminals(|terminals, _, _| terminals.is_open()));
+    ui.screenshot("terminal");
+    // With the editor hidden the assistant has its room.
+    ui.click(row_button_x(editor_right, RowButton::Editor), 28. + 15.);
+    assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
+    ui.screenshot("editor-hidden");
+    ui.click(row_button_x(editor_right, RowButton::Editor), 28. + 15.);
+    assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
+    assert_eq!(
+        ui.workspace(|workspace, _, _| workspace.assistant_width()),
+        ASSISTANT_WIDTH - 100.
+    );
 }
 
 /// What was said is selected with the mouse and copied.
@@ -1942,7 +2149,7 @@ pub fn selecting() {
     let root = ui.project();
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     ui.assistant(|assistant, _, cx| {
         assistant.hear(
             vec![
@@ -2038,63 +2245,140 @@ pub fn selecting() {
     assert_eq!(ui.lines()[0], "# Norma");
 }
 
-/// The list of chats has one tab of its own, which any other tab and a
-/// new chat leave.
-pub fn history_tab() {
-    let mut ui = Ui::new("assistant-history-tab");
+/// The list of sessions is at the left of the window, the whole height
+/// of it: the panel under the text does not run under it. A click on
+/// one shows it in the assistant; the one shown stands out.
+#[cfg(unix)]
+pub fn sessions() {
+    let mut ui = Ui::new("assistant-sessions");
     let root = ui.project();
     let kept = ui.temp.join("chats");
     ui.workspace(|workspace, _, cx| workspace.use_chats(Some(kept.clone()), cx));
+    ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", CLAUDE]));
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
-    ui.action(ToggleAssistant);
-    let open = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.history_is_open());
-    let tab = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.has_history_tab());
+    ui.toggle_assistant();
     let active = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.active());
-    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m1/0", "First.")], cx));
-
-    // The button opens the tab, after the others; asked for again, it is
-    // the same one.
-    ui.click(HISTORY.0, HISTORY.1);
-    assert!(open(&mut ui) && tab(&mut ui));
-    ui.action(ShowChatHistory);
-    assert!(open(&mut ui) && tab(&mut ui));
-    assert_eq!(titles(&mut ui), ["New chat"]);
-    ui.screenshot("shown");
-    // No message is typed there, and nothing typed reaches the file.
-    ui.type_text("zzz");
-    assert_eq!(message(&mut ui), "");
-    assert_eq!(ui.lines()[0], "# Norma");
-
-    // A new chat is shown in its own tab, and the list no longer; its
-    // tab stays in the row.
+    ui.type_text("say hello");
+    ui.key("enter");
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 2 && !is_busy(ui));
     ui.click(NEW_CHAT.0, NEW_CHAT.1);
-    assert!(!open(&mut ui) && tab(&mut ui));
-    assert_eq!(titles(&mut ui), ["New chat", "New chat"]);
+    ui.type_text("say hello again");
+    ui.key("enter");
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 2 && !is_busy(ui));
+    assert_eq!(titles(&mut ui), ["say hello", "say hello again"]);
     assert_eq!(active(&mut ui), 1);
-    ui.type_text("typed here");
-    assert_eq!(message(&mut ui), "typed here");
-    ui.screenshot("new-chat");
 
-    // The button goes back to the one tab of the list; a click on a chat's
-    // tab leaves it again.
-    ui.click(HISTORY.0, HISTORY.1);
-    assert!(open(&mut ui) && tab(&mut ui));
-    ui.click(FIRST_TAB.0, FIRST_TAB.1);
-    assert!(!open(&mut ui) && tab(&mut ui));
+    // Shown, the list is read and drawn at the left, and the assistant
+    // starts where it ends. Nothing typed goes to it.
+    ui.action(ToggleSessions);
+    ui.wait_until("the list of sessions", |ui| {
+        ui.assistant(|assistant, _, _| {
+            assistant.history()
+                == Some(vec!["say hello again".to_string(), "say hello".to_string()])
+        })
+    });
+    ui.type_text(" typed");
+    assert_eq!(message(&mut ui), " typed");
+    ui.screenshot("listed");
+    // A click on the older one shows its tab.
+    let older = session_row(&mut ui, 1);
+    ui.click(older.0, older.1);
     assert_eq!(active(&mut ui), 0);
-    assert_eq!(transcript(&mut ui), ["answer: First."]);
+    assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
+    ui.screenshot("older-shown");
 
-    // The key that closes a file closes the tab while it is shown, not
-    // the file; so does the button, clicked on the tab that is shown.
-    ui.action(ShowChatHistory);
-    ui.key(shortcut('w'));
-    assert!(!open(&mut ui) && !tab(&mut ui));
-    assert_eq!(ui.tabs(), ["README.md"]);
-    ui.click(HISTORY.0, HISTORY.1);
-    ui.click(HISTORY.0, HISTORY.1);
-    assert!(!open(&mut ui) && !tab(&mut ui));
-    assert_eq!(active(&mut ui), 0);
+    // The panel under the text runs under the assistant, the text and
+    // the sidebar, not under the sessions: a click low in the list
+    // still reaches the list, and one beside it the terminal.
+    ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
+    ui.action(norma::app::actions::ToggleTerminal);
+    assert!(ui.terminals(|terminals, window, _| terminals.has_keyboard(window)));
+    ui.screenshot("with-terminal");
+    let newer = session_row(&mut ui, 0);
+    ui.click(newer.0, newer.1);
+    assert_eq!(active(&mut ui), 1);
+    ui.click(SESSIONS_WIDTH + 40., WINDOW.1 - 40.);
+    assert!(ui.terminals(|terminals, window, _| terminals.has_keyboard(window)));
+    ui.click(WINDOW.0 - 40., WINDOW.1 - 40.);
+    assert!(ui.terminals(|terminals, window, _| terminals.has_keyboard(window)));
+    ui.action(norma::app::actions::ToggleTerminal);
+
+    // A session whose tab is closed goes under History, which shows
+    // only its heading until that is clicked.
+    let closed = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.closed_history());
+    let history_open = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.history_is_open());
+    assert_eq!(closed(&mut ui), Vec::<String>::new());
+    ui.assistant(|assistant, _, cx| assistant.close(0, cx));
+    assert_eq!(titles(&mut ui), ["say hello again"]);
+    assert_eq!(closed(&mut ui), ["say hello"]);
+    assert!(!history_open(&mut ui));
+    ui.screenshot("history-closed");
+    let heading = history_heading(&mut ui);
+    ui.click(heading.0, heading.1);
+    assert!(history_open(&mut ui));
+    ui.screenshot("history-open");
+    // A click on one there opens it in a tab again: it is a session.
+    let row = session_row(&mut ui, 1);
+    ui.click(row.0, row.1);
+    ui.wait_until("the chat to be opened", |ui| titles(ui).len() == 2);
+    assert_eq!(closed(&mut ui), Vec::<String>::new());
+    assert_eq!(active(&mut ui), 1);
+    // Clear all forgets what History lists, never one that is open. (It
+    // asks first, in a dialog of the system's; this is what it then
+    // does.)
+    ui.assistant(|assistant, _, cx| assistant.close(0, cx));
+    assert_eq!(closed(&mut ui), ["say hello again"]);
+    ui.assistant(|assistant, _, cx| assistant.clear_history(cx));
+    assert_eq!(closed(&mut ui), Vec::<String>::new());
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.history()),
+        Some(vec!["say hello".to_string()])
+    );
+    assert_eq!(titles(&mut ui), ["say hello"]);
+    ui.wait_until("the chat to be deleted", |_| {
+        std::fs::read_dir(&kept)
+            .unwrap()
+            .flat_map(|folder| std::fs::read_dir(folder.unwrap().path()).unwrap())
+            .count()
+            == 1
+    });
+    ui.screenshot("history-cleared");
+    let heading = history_heading(&mut ui);
+    ui.click(heading.0, heading.1);
+    assert!(!history_open(&mut ui));
+
+    // The line along the list drags it, never narrower than its least,
+    // nor wider than leaves the others their least.
+    ui.drag((SESSIONS_WIDTH - 1., 300.), (40., 300.));
+    assert_eq!(
+        ui.workspace(|workspace, _, _| workspace.sessions_width()),
+        140.
+    );
+    ui.action(ToggleSidebar);
+    ui.drag((SESSIONS_WIDTH - 1., 300.), (300., 300.));
+    assert_eq!(
+        ui.workspace(|workspace, _, _| workspace.sessions_width()),
+        301.
+    );
+    ui.screenshot("wider");
+    ui.drag((300., 300.), (WINDOW.0 - 10., 300.));
+    assert_eq!(
+        ui.workspace(|workspace, _, _| workspace.sessions_width()),
+        WINDOW.0 - 280. - 220.
+    );
+    ui.action(ToggleSidebar);
+    // The menu and the keys hide it and show it.
+    let shown = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.sessions_are_open());
+    let toggle = if cfg!(target_os = "macos") {
+        "cmd-alt-b"
+    } else {
+        "ctrl-alt-b"
+    };
+    ui.key(toggle);
+    assert!(!shown(&mut ui));
+    ui.key(toggle);
+    assert!(shown(&mut ui));
 }
 
 /// Code in an answer that names a file, a line or a name is a link to
@@ -2115,7 +2399,7 @@ pub fn links() {
     .unwrap();
     ui.open_folders(&[&root, &code]);
     ui.click_row("README.md");
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     // Each in an answer of its own, so that each starts a part.
     let links = [
         "`notes.txt:3` has the third note.",
@@ -2289,7 +2573,7 @@ pub fn commands() {
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
     ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", CLAUDE]));
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
 
     // A slash at the start asks Claude Code what it takes, and lists it
     // all, by name: not what it keeps for itself.
@@ -2486,7 +2770,7 @@ pub fn timing() {
     let mut ui = Ui::new("assistant-timing");
     let root = ui.project();
     ui.open_folders(&[&root]);
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     assert_eq!(working(&mut ui), None);
     assert!(!ticking(&mut ui));
 
@@ -2557,7 +2841,7 @@ pub fn working_dot() {
     let mut ui = Ui::new("assistant-working-dot");
     let root = ui.project();
     ui.open_folders(&[&root]);
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     let dots = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.working_dots());
     // Not started.
     assert_eq!(dots(&mut ui), [false]);

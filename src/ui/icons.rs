@@ -23,15 +23,19 @@ pub(crate) const STOP: &str = "icons/stop.svg";
 pub(crate) const COPY: &str = "icons/copy.svg";
 pub(crate) const CHEVRON_DOWN: &str = "icons/chevron-down.svg";
 pub(crate) const CHEVRON_RIGHT: &str = "icons/chevron-right.svg";
+/// Beside the name of a tool that is done, and of one that is not.
+pub(crate) const CHECK: &str = "icons/check.svg";
+pub(crate) const CROSS: &str = "icons/cross.svg";
 /// What shows the conversations kept, and what hides or shows the
 /// sidebar, the panel under the text and the assistant: the part of the
 /// window is filled in while it is shown, and only outlined (`_OFF`)
 /// while it is hidden.
-pub(crate) const HISTORY: &str = "icons/history.svg";
 /// What writes a conversation out to a file.
 pub(crate) const EXPORT: &str = "icons/export.svg";
 pub(crate) const PANEL_LEFT: &str = "icons/panel-left.svg";
 pub(crate) const PANEL_LEFT_OFF: &str = "icons/panel-left-off.svg";
+pub(crate) const PANEL_CENTER: &str = "icons/panel-center.svg";
+pub(crate) const PANEL_CENTER_OFF: &str = "icons/panel-center-off.svg";
 pub(crate) const PANEL_BOTTOM: &str = "icons/panel-bottom.svg";
 pub(crate) const PANEL_BOTTOM_OFF: &str = "icons/panel-bottom-off.svg";
 pub(crate) const PANEL_RIGHT: &str = "icons/panel-right.svg";
@@ -62,10 +66,13 @@ const ICONS: &[(&str, &[u8])] = icons![
     "copy",
     "chevron-down",
     "chevron-right",
-    "history",
+    "check",
+    "cross",
     "export",
     "panel-left",
     "panel-left-off",
+    "panel-center",
+    "panel-center-off",
     "panel-bottom",
     "panel-bottom-off",
     "panel-right",
@@ -156,8 +163,10 @@ mod tests {
             .map(icon_path)
             .chain([FOLDER_OPEN, NEW_FILE, NEW_FOLDER])
             .chain([SPARKLE, SEND, STOP, COPY, CHEVRON_DOWN, CHEVRON_RIGHT])
-            .chain([HISTORY, EXPORT, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
-            .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF, PANEL_RIGHT_OFF]);
+            .chain([EXPORT, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
+            .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF, PANEL_RIGHT_OFF])
+            .chain([PANEL_CENTER, PANEL_CENTER_OFF])
+            .chain([CHECK, CROSS]);
         for path in paths {
             let bytes = Assets.load(path).unwrap();
             let bytes = bytes.unwrap_or_else(|| panic!("no icon called {path}"));

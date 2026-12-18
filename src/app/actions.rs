@@ -38,9 +38,9 @@ actions!(
         ShowExplorer,
         ShowGit,
         FindInFiles,
-        ToggleAssistant,
+        ToggleSessions,
+        ToggleEditor,
         NewChat,
-        ShowChatHistory,
         ToggleSidebar
     ]
 );

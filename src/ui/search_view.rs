@@ -358,12 +358,7 @@ impl Sidebar {
         cx.notify();
     }
 
-    fn search_key_down(
-        &mut self,
-        event: &KeyDownEvent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
+    fn search_key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
         let keystroke = &event.keystroke;
         let modifiers = keystroke.modifiers;
         // Ctrl+Alt is how some keyboards type characters; plain Ctrl or the
@@ -373,9 +368,7 @@ impl Sidebar {
         match keystroke.key.as_str() {
             "escape" => {
                 // The keys go back to the text.
-                self.editor.update(cx, |editor, cx| {
-                    editor.focus_pane_at(editor.active_pane(), window, cx)
-                });
+                cx.emit(super::sidebar::SidebarEvent::KeyboardLeft);
             }
             // At once, without waiting.
             "enter" => self.search_soon(false, cx),

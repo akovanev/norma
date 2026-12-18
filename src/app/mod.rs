@@ -180,19 +180,18 @@ pub fn init(cx: &mut App) {
         })
     });
 
-    // The assistant, to the left of the text.
-    cx.on_action(|_: &ToggleAssistant, cx| {
+    // The parts of the window that are hidden and shown, and the
+    // assistant, which is always there.
+    cx.on_action(|_: &ToggleSessions, cx| {
+        in_workspace(cx, |workspace, _, cx| workspace.toggle_sessions(cx))
+    });
+    cx.on_action(|_: &ToggleEditor, cx| {
         in_workspace(cx, |workspace, window, cx| {
-            workspace.toggle_assistant(window, cx)
+            workspace.toggle_editor(window, cx)
         })
     });
     cx.on_action(|_: &NewChat, cx| {
         in_workspace(cx, |workspace, window, cx| workspace.new_chat(window, cx))
-    });
-    cx.on_action(|_: &ShowChatHistory, cx| {
-        in_workspace(cx, |workspace, window, cx| {
-            workspace.show_chat_history(window, cx)
-        })
     });
     cx.on_action(|_: &ToggleSidebar, cx| {
         in_workspace(cx, |workspace, window, cx| {
@@ -256,7 +255,8 @@ fn in_zoom(cx: &mut App, update: impl FnOnce(&mut Editor, &mut Context<Editor>) 
 /// Runs `update` on the editor of the workspace window, once the current
 /// event is over. Not while the Settings window is the one in front:
 /// Undo chosen from the menu bar there is not meant for the file behind
-/// it. (The shortcuts are stopped earlier, by the key bindings.)
+/// it. (The shortcuts are stopped earlier, by the key bindings.) And not
+/// while the editor is hidden: nothing is done to a text out of view.
 fn in_editor(
     cx: &mut App,
     update: impl FnOnce(&mut Editor, &mut Window, &mut Context<Editor>) + 'static,
@@ -269,6 +269,9 @@ fn in_editor(
         return;
     }
     in_workspace(cx, |workspace, window, cx| {
+        if !workspace.editor_is_open() {
+            return;
+        }
         workspace
             .editor()
             .clone()

@@ -39,20 +39,28 @@ pub struct Ui {
 
 impl Ui {
     /// A window with nothing open, as the app starts, for the scenario
-    /// called `name`, but with the assistant hidden: most scenarios were
-    /// written for the text as wide as that leaves it, and those of the
-    /// assistant show it.
+    /// called `name`, but with the assistant and the list of sessions
+    /// hidden: most scenarios were written for the text as wide as that
+    /// leaves it, and those of the assistant show it
+    /// ([`Ui::toggle_assistant`]). The app itself has nothing that hides
+    /// the assistant.
     pub fn new(name: &'static str) -> Self {
-        Self::open(name, false)
+        Self::open(name, false, (WINDOW_WIDTH, 560.))
     }
 
     /// A window with nothing open, exactly as the app starts: the
-    /// assistant shown.
+    /// sessions and the assistant shown.
     pub fn as_started(name: &'static str) -> Self {
-        Self::open(name, true)
+        Self::open(name, true, (WINDOW_WIDTH, 560.))
     }
 
-    fn open(name: &'static str, with_assistant: bool) -> Self {
+    /// The same in a window `width` by `height`: one with room for every
+    /// part at the width it starts with.
+    pub fn as_started_in(name: &'static str, width: f32, height: f32) -> Self {
+        Self::open(name, true, (width, height))
+    }
+
+    fn open(name: &'static str, with_assistant: bool, window_size: (f32, f32)) -> Self {
         let temp = std::env::temp_dir().join(format!("norma-ui-{name}-{}", std::process::id()));
         fs::create_dir_all(&temp).unwrap();
         // Symbolic links in the path would make it differ from what the app
@@ -67,7 +75,7 @@ impl Ui {
         );
         cx.update(norma::init);
         let window = cx
-            .open_window(size(px(900.), px(560.)), |window, cx| {
+            .open_window(size(px(window_size.0), px(window_size.1)), |window, cx| {
                 cx.new(|cx| {
                     let mut workspace = Workspace::new(window, cx);
                     // Test the in-window menu on every platform.
@@ -78,6 +86,7 @@ impl Ui {
                         workspace
                             .assistant()
                             .update(cx, |assistant, cx| assistant.hide(window, cx));
+                        workspace.toggle_sessions(cx);
                     }
                     // Delete for real instead of filling the Trash with test
                     // files.
@@ -813,6 +822,13 @@ impl Ui {
                 .clone()
                 .update(cx, |terminals, cx| update(terminals, window, cx))
         })
+    }
+
+    /// Shows the assistant, which the harness hid, with the keyboard in
+    /// its message; or hides it again.
+    pub fn toggle_assistant(&mut self) {
+        self.assistant(|assistant, window, cx| assistant.toggle(window, cx));
+        self.cx.run_until_parked();
     }
 
     /// Calls a method of the assistant.

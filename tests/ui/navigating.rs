@@ -6,7 +6,6 @@ use std::{fs, path::PathBuf};
 
 use norma::app::actions::{
     GoBack, GoForward, GoToDefinition, GoToFile, GoToImplementations, GoToLine, GoToReferences,
-    ToggleAssistant,
 };
 
 use norma::ui::layout::{MENU_BAR_CENTER_Y, PALETTE_ROW_HEIGHT, PALETTE_TOP};
@@ -166,13 +165,13 @@ pub fn files_and_lines() {
     assert_eq!(ui.caret(), (1, 3));
 
     // With the assistant shown it is no wider than the text.
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     ui.action(GoToFile);
     ui.screenshot("narrow");
     let wide = ui.workspace(|workspace, _, cx| workspace.palette().read(cx).is_open());
     assert!(wide);
     ui.key("escape");
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
 
     // A click beside it puts it away, and opens nothing.
     ui.action(GoToFile);

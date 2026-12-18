@@ -59,7 +59,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-shift-g", ShowGit, None),
         KeyBinding::new(main("cmd-shift-f", "ctrl-shift-f"), FindInFiles, None),
         KeyBinding::new(main("cmd-,", "ctrl-,"), OpenSettings, None),
-        KeyBinding::new(main("cmd-alt-b", "ctrl-alt-b"), ToggleAssistant, None),
+        KeyBinding::new(main("cmd-alt-b", "ctrl-alt-b"), ToggleSessions, None),
+        KeyBinding::new(main("cmd-shift-b", "ctrl-shift-b"), ToggleEditor, None),
         KeyBinding::new(main("cmd-b", "ctrl-b"), ToggleSidebar, None),
         // As VS Code has them. On macOS Ctrl+Shift+- comes as Ctrl+_.
         KeyBinding::new(main("ctrl--", "alt-left"), GoBack, None),
@@ -270,7 +271,8 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::action("Explorer", ShowExplorer),
         MenuItem::action("Source Control", ShowGit),
         MenuItem::action("Terminal", ToggleTerminal),
-        MenuItem::action("Assistant", ToggleAssistant),
+        MenuItem::action("Sessions", ToggleSessions),
+        MenuItem::action("Editor", ToggleEditor),
         // Last, so that the items above stay where they are.
         MenuItem::separator(),
         MenuItem::action("Zoom In", ZoomIn),

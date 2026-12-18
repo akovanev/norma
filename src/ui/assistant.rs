@@ -3018,22 +3018,22 @@ mod tests {
             detail: String::new(),
             is_diff: false,
         };
-        let folder = Path::new("/work/orion");
+        let folder = Path::new("/work/norma");
         let said = |summary: &str, is_path: bool, folder: Option<&Path>| {
             summary_of(&tool(summary, is_path), folder)
         };
         assert_eq!(
-            said("/work/orion/src/ui/a.rs", true, Some(folder)),
+            said("/work/norma/src/ui/a.rs", true, Some(folder)),
             "src/ui/a.rs"
         );
         // Outside it, and with no folder, in full.
         assert_eq!(said("/etc/hosts", true, Some(folder)), "/etc/hosts");
-        assert_eq!(said("/work/orion/a.rs", true, None), "/work/orion/a.rs");
-        assert_eq!(said("/work/orion", true, Some(folder)), "/work/orion");
+        assert_eq!(said("/work/norma/a.rs", true, None), "/work/norma/a.rs");
+        assert_eq!(said("/work/norma", true, Some(folder)), "/work/norma");
         // A command is not a path, whatever it starts with.
         assert_eq!(
-            said("/work/orion/run.sh --all", false, Some(folder)),
-            "/work/orion/run.sh --all"
+            said("/work/norma/run.sh --all", false, Some(folder)),
+            "/work/norma/run.sh --all"
         );
     }
 

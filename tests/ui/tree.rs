@@ -1,7 +1,7 @@
 //! The tree of folders in the sidebar.
 
 use crate::harness::{SIDEBAR_LEFT, WINDOW_WIDTH};
-use orion::{
+use norma::{
     model::{file_icon::FileIcon, settings::ThemeChoice},
     ui::{layout, tree_actions::NameFor},
 };
@@ -115,7 +115,7 @@ pub fn changes_on_disk() {
     ui.wait_for_auto_save();
     assert_eq!(std::fs::read_to_string(&readme).unwrap(), "theirs\n");
     let problem = ui.editor(|editor, _, _| editor.file().unwrap().problem.clone());
-    assert_eq!(problem, Some(orion::ui::editor::SaveProblem::ChangedOnDisk));
+    assert_eq!(problem, Some(norma::ui::editor::SaveProblem::ChangedOnDisk));
     ui.editor(|editor, _, cx| {
         let id = editor.file().unwrap().id();
         editor.discard(id, cx)
@@ -123,7 +123,7 @@ pub fn changes_on_disk() {
 
     // When changes may have gone unheard, every open folder is read again.
     std::fs::write(root.join("src/ui/late.rs"), "").unwrap();
-    let anything = orion::model::watch::DiskChange {
+    let anything = norma::model::watch::DiskChange {
         paths: Vec::new(),
         anything: true,
     };

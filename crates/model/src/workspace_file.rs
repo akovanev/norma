@@ -19,7 +19,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 
 /// File name extension of workspace files, without the dot.
-pub const EXTENSION: &str = "orion-workspace";
+pub const EXTENSION: &str = "norma-workspace";
 
 const VERSION: u32 = 1;
 
@@ -96,7 +96,7 @@ pub fn load(file: &Path) -> io::Result<Vec<PathBuf>> {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             format!(
-                "this workspace file was saved by a newer version of Orion (format {})",
+                "this workspace file was saved by a newer version of Norma (format {})",
                 workspace.version
             ),
         ));
@@ -140,7 +140,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("orion-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("norma-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -148,7 +148,7 @@ mod tests {
     #[test]
     fn knows_what_the_save_panel_did_not_ask_about() {
         let dir = temp_dir("replaced-unasked");
-        let team = dir.join("team.orion-workspace");
+        let team = dir.join("team.norma-workspace");
         fs::write(&team, "{}").unwrap();
 
         // The panel saw "team", which is not there; the file is.
@@ -165,15 +165,15 @@ mod tests {
     fn adds_the_extension_only_when_missing() {
         assert_eq!(
             with_extension("/w/mine".into()),
-            PathBuf::from("/w/mine.orion-workspace")
+            PathBuf::from("/w/mine.norma-workspace")
         );
         assert_eq!(
             with_extension("/w/v1.2".into()),
-            PathBuf::from("/w/v1.2.orion-workspace")
+            PathBuf::from("/w/v1.2.norma-workspace")
         );
         assert_eq!(
-            with_extension("/w/mine.orion-workspace".into()),
-            PathBuf::from("/w/mine.orion-workspace")
+            with_extension("/w/mine.norma-workspace".into()),
+            PathBuf::from("/w/mine.norma-workspace")
         );
     }
 
@@ -181,7 +181,7 @@ mod tests {
     fn folders_survive_saving_and_loading() {
         let dir = temp_dir("workspace-roundtrip");
         let elsewhere = temp_dir("workspace-elsewhere");
-        let file = dir.join("mine.orion-workspace");
+        let file = dir.join("mine.norma-workspace");
         let folders = vec![dir.join("app").join("core"), dir.clone(), elsewhere.clone()];
 
         save(&file, &folders).unwrap();
@@ -200,10 +200,10 @@ mod tests {
     fn a_moved_workspace_finds_its_relative_folders() {
         let old = temp_dir("workspace-old");
         let new = temp_dir("workspace-new");
-        save(&old.join("w.orion-workspace"), &[old.join("app")]).unwrap();
-        fs::rename(old.join("w.orion-workspace"), new.join("w.orion-workspace")).unwrap();
+        save(&old.join("w.norma-workspace"), &[old.join("app")]).unwrap();
+        fs::rename(old.join("w.norma-workspace"), new.join("w.norma-workspace")).unwrap();
 
-        let loaded = load(&new.join("w.orion-workspace"));
+        let loaded = load(&new.join("w.norma-workspace"));
         fs::remove_dir_all(&old).unwrap();
         fs::remove_dir_all(&new).unwrap();
         assert_eq!(loaded.unwrap(), [new.join("app")]);
@@ -212,18 +212,18 @@ mod tests {
     #[test]
     fn rejects_files_that_are_not_workspaces() {
         let dir = temp_dir("workspace-invalid");
-        fs::write(dir.join("text.orion-workspace"), "hello").unwrap();
-        fs::write(dir.join("other.orion-workspace"), r#"{"name": "x"}"#).unwrap();
+        fs::write(dir.join("text.norma-workspace"), "hello").unwrap();
+        fs::write(dir.join("other.norma-workspace"), r#"{"name": "x"}"#).unwrap();
         fs::write(
-            dir.join("newer.orion-workspace"),
+            dir.join("newer.norma-workspace"),
             r#"{"version": 2, "folders": []}"#,
         )
         .unwrap();
 
-        let text = load(&dir.join("text.orion-workspace"));
-        let other = load(&dir.join("other.orion-workspace"));
-        let newer = load(&dir.join("newer.orion-workspace"));
-        let missing = load(&dir.join("missing.orion-workspace"));
+        let text = load(&dir.join("text.norma-workspace"));
+        let other = load(&dir.join("other.norma-workspace"));
+        let newer = load(&dir.join("newer.norma-workspace"));
+        let missing = load(&dir.join("missing.norma-workspace"));
         fs::remove_dir_all(&dir).unwrap();
 
         assert!(

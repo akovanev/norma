@@ -188,7 +188,7 @@ impl Render for SettingsPanel {
             .text_color(theme.text)
             .text_size(px(13.))
             .child(heading("Theme"))
-            .child(note("The colours Orion is drawn in."))
+            .child(note("The colours Norma is drawn in."))
             .children((0..THEMES.len()).map(|index| self.render_theme(index, chosen, cx)))
             .child(div().h(px(SETTINGS_GROUP_GAP)).flex_none())
             .child(heading("Font size"))

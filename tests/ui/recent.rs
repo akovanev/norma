@@ -4,7 +4,7 @@
 use crate::harness::EDITOR_LEFT;
 use std::{fs, path::Path};
 
-use orion::{
+use norma::{
     app::actions::{ClearRecent, OpenRecent},
     model::recent::{Entry, Recent, Store},
     ui::{
@@ -52,7 +52,7 @@ pub fn opened_again() {
     ui.screenshot("opened");
 
     // Saving the folders as a workspace counts as opening it.
-    let team = temp.join("team.orion-workspace");
+    let team = temp.join("team.norma-workspace");
     ui.workspace(|workspace, window, cx| workspace.save_workspace(team.clone(), window, cx))
         .unwrap();
     assert_eq!(
@@ -67,7 +67,7 @@ pub fn opened_again() {
     // The menu lists them too, under the items that were there before.
     let names = recent_menu(&mut ui);
     assert_eq!(names.len(), 4, "{names:?}");
-    assert!(names[0].ends_with("team.orion-workspace"), "{names:?}");
+    assert!(names[0].ends_with("team.norma-workspace"), "{names:?}");
     assert!(names[2].ends_with("project"), "{names:?}");
     assert_eq!(names[3], "Clear Recently Opened");
 
@@ -111,7 +111,7 @@ pub fn kept_between_runs() {
     let project = ui.project();
     let docs = ui.docs();
     let file = ui.temp.join("app/recent.json");
-    let team = ui.temp.join("team.orion-workspace");
+    let team = ui.temp.join("team.norma-workspace");
     let mut kept = Recent::default();
     kept.add(Entry::Workspace(team.clone()));
     kept.add(folders(&docs));

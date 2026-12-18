@@ -101,7 +101,7 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("orion-file-list-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("norma-file-list-{name}-{}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).unwrap();
         dir
@@ -126,7 +126,7 @@ mod tests {
             ".git/HEAD",
             "node_modules/x/index.js",
             "target/CACHEDIR.TAG",
-            "target/debug/orion",
+            "target/debug/norma",
         ] {
             fs::write(root.join(file), "").unwrap();
         }

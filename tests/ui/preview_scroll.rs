@@ -6,7 +6,7 @@ use crate::harness::EDITOR_RIGHT;
 use std::fs;
 
 use gpui::ClipboardItem;
-use orion::app::actions::OpenPreviewToSide;
+use norma::app::actions::OpenPreviewToSide;
 
 use crate::harness::{TEXT_LEFT, Ui};
 

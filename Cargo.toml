@@ -1,5 +1,5 @@
 [package]
-name = "orion"
+name = "norma"
 version = "0.1.0"
 edition = "2024"
 
@@ -25,7 +25,7 @@ gpui_platform = { version = "0.3", features = ["font-kit"] }
 # no more of it than GPUI asks for.
 image = { version = "0.25", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "pnm", "tiff", "webp"] }
 # The logic and data, which know nothing of the window.
-orion-model = { path = "crates/model" }
+norma-model = { path = "crates/model" }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # For telling macOS to keep its own items out of the Edit menu

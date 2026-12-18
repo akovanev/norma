@@ -24,7 +24,7 @@ pub fn save_and_open() {
     ui.screenshot("two-folders");
 
     // Saving the workspace adds the extension to the name that was chosen.
-    let saved = temp.join("team.orion-workspace");
+    let saved = temp.join("team.norma-workspace");
     ui.workspace(|workspace, window, cx| workspace.save_workspace(temp.join("team"), window, cx))
         .unwrap();
     assert!(saved.is_file());
@@ -58,7 +58,7 @@ pub fn save_and_open() {
 
     // The same goes for one named on the command line: the app says what is
     // wrong and stays as it was.
-    let broken = temp.join("broken.orion-workspace");
+    let broken = temp.join("broken.norma-workspace");
     fs::write(&broken, "not json").unwrap();
     ui.workspace(|workspace, window, cx| workspace.open_paths(vec![broken.clone()], window, cx));
     assert_eq!(ui.rows(), both);

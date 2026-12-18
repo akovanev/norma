@@ -291,13 +291,13 @@ fn bold_and_italic_choose_the_face() {
     assert_eq!(all.len(), 4);
 }
 
-/// `ORION_PDF_SAMPLE=<dir> cargo test -p orion-model chat_export` writes
+/// `NORMA_PDF_SAMPLE=<dir> cargo test -p norma-model chat_export` writes
 /// a conversation there as it is exported, to be looked at: in the
 /// system's fonts (`sample.pdf`), without them (`plain.pdf`), and as
 /// Markdown (`sample.md`).
 #[test]
 fn a_sample_is_written_where_asked() {
-    let Ok(folder) = std::env::var("ORION_PDF_SAMPLE") else {
+    let Ok(folder) = std::env::var("NORMA_PDF_SAMPLE") else {
         return;
     };
     let folder = std::path::Path::new(&folder);

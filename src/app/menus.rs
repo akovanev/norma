@@ -283,10 +283,10 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         vec![
             // On macOS the first menu is the application menu, which is
             // where the settings are looked for.
-            Menu::new("Orion").items([
+            Menu::new("Norma").items([
                 settings,
                 MenuItem::separator(),
-                MenuItem::action("Quit Orion", Quit),
+                MenuItem::action("Quit Norma", Quit),
             ]),
             Menu::new("File").items(file),
             edit,

@@ -864,7 +864,7 @@ mod processes {
     #[cfg(target_os = "macos")]
     #[test]
     fn the_folder_a_shell_is_in_is_known() {
-        let temp = std::env::temp_dir().join(format!("orion-terminal-cwd-{}", std::process::id()));
+        let temp = std::env::temp_dir().join(format!("norma-terminal-cwd-{}", std::process::id()));
         std::fs::create_dir_all(temp.join("inner")).unwrap();
         let temp = std::fs::canonicalize(temp).unwrap();
         let (wake, woken) = channel();

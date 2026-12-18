@@ -4,7 +4,7 @@ use crate::harness::EDITOR_LEFT;
 use crate::harness::EDITOR_RIGHT;
 use std::fs;
 
-use orion::{
+use norma::{
     app::actions::{FocusNextPane, FocusPreviousPane, ToggleWrapTabs},
     ui::layout,
 };
@@ -51,13 +51,13 @@ pub fn side_by_side() {
     assert_eq!(ui.active_pane(), 0);
     assert_eq!(ui.caret(), (3, 9));
     ui.type_text("!");
-    assert_eq!(ui.lines()[0], "Hi # Orion");
+    assert_eq!(ui.lines()[0], "Hi # Norma");
     assert_eq!(ui.lines()[3], "last line!");
     ui.screenshot("typed-in-both");
     ui.wait_for_auto_save();
     assert_eq!(
         fs::read_to_string(&readme).unwrap(),
-        "Hi # Orion\n\n\tindented with a tab\nlast line!"
+        "Hi # Norma\n\n\tindented with a tab\nlast line!"
     );
 
     // Each pane keeps its own caret. Taking away the line the right one
@@ -78,7 +78,7 @@ pub fn side_by_side() {
     // Undo is the file's, whichever pane it is asked in.
     ui.key(shortcut('z'));
     ui.key(shortcut('z'));
-    assert_eq!(ui.lines()[0], "Hi # Orion");
+    assert_eq!(ui.lines()[0], "Hi # Norma");
 
     // The two keys that go to the next pane, one after the other; it goes
     // round at the end.

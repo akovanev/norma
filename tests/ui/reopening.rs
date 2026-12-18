@@ -4,7 +4,7 @@
 
 use std::{fs, path::Path};
 
-use orion::{
+use norma::{
     app::actions::{ZoomIn, ZoomOut},
     model::buffer::Position,
 };
@@ -42,7 +42,7 @@ fn wait_for_files(ui: &mut Ui) {
 pub fn tabs_come_back() {
     // Where the app would keep them for whoever runs this is not touched.
     let kept =
-        std::env::temp_dir().join(format!("orion-ui-reopened-sessions-{}", std::process::id()));
+        std::env::temp_dir().join(format!("norma-ui-reopened-sessions-{}", std::process::id()));
     fs::remove_dir_all(&kept).ok();
     let start = |kept: &Path| {
         let mut ui = Ui::new("reopening");

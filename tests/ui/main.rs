@@ -5,9 +5,9 @@
 //! This is a plain program, not the usual test harness, because the UI
 //! framework has to run on the main thread.
 //!
-//! Set `ORION_SCREENSHOTS=<dir>` to also save what the window shows at
+//! Set `NORMA_SCREENSHOTS=<dir>` to also save what the window shows at
 //! points along the way as PNG files (macOS and Linux only), and
-//! `ORION_UI_ONLY=<words>` to run only the scenarios with those words in
+//! `NORMA_UI_ONLY=<words>` to run only the scenarios with those words in
 //! their name.
 
 mod assistant;
@@ -294,7 +294,7 @@ fn main() {
             reopening::tabs_come_back,
         ),
     ];
-    let only = std::env::var("ORION_UI_ONLY").ok();
+    let only = std::env::var("NORMA_UI_ONLY").ok();
     for (name, scenario) in scenarios {
         if only.as_deref().is_some_and(|only| !name.contains(only)) {
             continue;

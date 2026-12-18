@@ -709,10 +709,10 @@ fn git(folder: &Path) -> Command {
             if cfg!(windows) { "NUL" } else { "/dev/null" },
         )
         .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_AUTHOR_NAME", "Orion Test")
-        .env("GIT_AUTHOR_EMAIL", "test@orion.invalid")
-        .env("GIT_COMMITTER_NAME", "Orion Test")
-        .env("GIT_COMMITTER_EMAIL", "test@orion.invalid");
+        .env("GIT_AUTHOR_NAME", "Norma Test")
+        .env("GIT_AUTHOR_EMAIL", "test@norma.invalid")
+        .env("GIT_COMMITTER_NAME", "Norma Test")
+        .env("GIT_COMMITTER_EMAIL", "test@norma.invalid");
     command
 }
 
@@ -1180,7 +1180,7 @@ mod tests {
 
         assert_eq!(state("/repo/target", true), ignored);
         assert_eq!(state("/repo/target/debug", true), ignored);
-        assert_eq!(state("/repo/target/debug/deep/orion", false), ignored);
+        assert_eq!(state("/repo/target/debug/deep/norma", false), ignored);
         assert_eq!(state("/repo/src/debug.log", false), ignored);
         assert_eq!(state("/repo/docs/out/index.html", false), ignored);
         // An ignored file is not a change to its folder.
@@ -1314,8 +1314,8 @@ mod tests {
     /// Runs git in `folder` as the tests' own user; says whether it worked.
     fn run_git(folder: &Path, args: &[&str]) -> bool {
         let output = git(folder)
-            .args(["-c", "user.name=Orion Test"])
-            .args(["-c", "user.email=test@orion.invalid"])
+            .args(["-c", "user.name=Norma Test"])
+            .args(["-c", "user.email=test@norma.invalid"])
             .args(["-c", "commit.gpgsign=false"])
             .args(args)
             .output()
@@ -1341,7 +1341,7 @@ mod tests {
             eprintln!("git is not installed: `{name}` is not tested");
             return None;
         }
-        let dir = std::env::temp_dir().join(format!("orion-git-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("norma-git-{name}-{}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).unwrap();
         Some(fs::canonicalize(dir).unwrap())
@@ -1607,7 +1607,7 @@ mod tests {
         do_git(&dir, &["add", "--force", "target/kept.txt"]);
         do_git(&dir, &["commit", "--quiet", "--message", "kept"]);
         write(&dir.join("target/kept.txt"), "two\n");
-        write(&dir.join("target/debug/orion"), "built\n");
+        write(&dir.join("target/debug/norma"), "built\n");
         write(&dir.join("src/debug.log"), "said\n");
         write(&dir.join("src/new.rs"), "new\n");
 
@@ -1615,7 +1615,7 @@ mod tests {
         let state = |path: &str, is_dir| status.state_of(&dir.join(path), is_dir);
         let ignored = Some(PathState::Ignored);
         assert_eq!(state("target/debug", true), ignored);
-        assert_eq!(state("target/debug/orion", false), ignored);
+        assert_eq!(state("target/debug/norma", false), ignored);
         assert_eq!(state("src/debug.log", false), ignored);
         assert_eq!(state("src/main.rs", false), None);
         assert_eq!(changed(state("src", true)), Some(Change::Untracked));
@@ -1638,7 +1638,7 @@ mod tests {
         let status = super::status(&dir).unwrap().unwrap();
         assert_eq!(status.state_of(&dir.join("target"), true), ignored);
         assert_eq!(
-            status.state_of(&dir.join("target/debug/orion"), false),
+            status.state_of(&dir.join("target/debug/norma"), false),
             ignored
         );
         fs::remove_dir_all(&dir).unwrap();

@@ -1,11 +1,11 @@
 //! Selecting text and copying it.
 
 use crate::harness::{EDITOR_LEFT, EDITOR_RIGHT};
-use orion::{app::actions::FocusPreviousPane, ui::layout};
+use norma::{app::actions::FocusPreviousPane, ui::layout};
 
 use crate::harness::{CHAR, TEXT_LEFT, Ui, line_y, menu_titles, shortcut};
 
-const README: &str = "# Orion\n\n\tindented with a tab\nlast line";
+const README: &str = "# Norma\n\n\tindented with a tab\nlast line";
 
 pub fn with_the_mouse() {
     let mut ui = Ui::new("selecting");
@@ -42,7 +42,7 @@ pub fn with_the_mouse() {
 
     // Shift+click extends from the last click.
     ui.shift_click(TEXT_LEFT + 1., line_y(1));
-    assert_eq!(ui.copy().as_deref(), Some("# Orion\n"));
+    assert_eq!(ui.copy().as_deref(), Some("# Norma\n"));
 
     // Multi-byte characters and Windows line endings: from after "hé" on the
     // first line to after "second" on the next.
@@ -72,7 +72,7 @@ pub fn with_the_mouse() {
     ui.click_row("tabs.go");
     assert_eq!(ui.copy(), None);
     ui.click_row("README.md");
-    assert_eq!(ui.copy().as_deref(), Some("# Orion\n"));
+    assert_eq!(ui.copy().as_deref(), Some("# Norma\n"));
 }
 
 pub fn words_and_lines() {
@@ -100,7 +100,7 @@ pub fn words_and_lines() {
 
     // A drag that goes on from a double click takes whole words, either
     // way: from "indented" on into "a", from "with" on into "last", and
-    // back into "Orion".
+    // back into "Norma".
     ui.double_click_drag(
         (TEXT_LEFT + 6. * CHAR, line_y(2)),
         (TEXT_LEFT + 18.3 * CHAR, line_y(2)),
@@ -115,7 +115,7 @@ pub fn words_and_lines() {
         (TEXT_LEFT + 15. * CHAR, line_y(2)),
         (TEXT_LEFT + 2. * CHAR, line_y(0)),
     );
-    assert_eq!(ui.copy().as_deref(), Some("Orion\n\n\tindented with"));
+    assert_eq!(ui.copy().as_deref(), Some("Norma\n\n\tindented with"));
 
     // A triple click selects the whole line, with its line break.
     ui.triple_click(TEXT_LEFT + 6. * CHAR, line_y(2));

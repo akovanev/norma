@@ -1,6 +1,7 @@
-// Draws Orion's icon: the constellation on a night sky.
+// Draws Norma's icon: a set square (Latin *norma*) among the stars, with
+// a star on each corner, as the constellation Norma is drawn.
 //
-//     swift assets/icon/draw.swift assets/icon/orion.png
+//     swift assets/icon/draw.swift assets/icon/norma.png
 //
 // The picture is 1024 pixels square with the margins macOS expects around
 // the rounded square. `make.sh` beside this file makes the other sizes.
@@ -48,74 +49,131 @@ let sky = CGGradient(
 ctx.drawLinearGradient(
     sky, start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100), options: [])
 
-// A faint glow behind the belt, as of the nebula.
+// A faint glow in the middle, as of a nebula.
 let glow = CGGradient(
     colorsSpace: space,
-    colors: [color(0x5b7cff, 0.30), color(0x5b7cff, 0)] as CFArray, locations: [0, 1])!
+    colors: [color(0x5b7cff, 0.28), color(0x5b7cff, 0)] as CFArray, locations: [0, 1])!
 ctx.drawRadialGradient(
-    glow, startCenter: CGPoint(x: 512, y: 500), startRadius: 0,
-    endCenter: CGPoint(x: 512, y: 500), endRadius: 420, options: [])
+    glow, startCenter: CGPoint(x: 512, y: 512), startRadius: 0,
+    endCenter: CGPoint(x: 512, y: 512), endRadius: 440, options: [])
 
 // Small stars of the background, always in the same places.
-var seed: UInt64 = 0x4f52494f4e
+var seed: UInt64 = 0x4e4f524d41
 func random() -> CGFloat {
     seed = seed &* 6364136223846793005 &+ 1442695040888963407
     return CGFloat((seed >> 33) % 10000) / 10000
 }
-for _ in 0..<70 {
+for _ in 0..<80 {
     let x = 100 + random() * 824
     let y = 100 + random() * 824
     let r = 1.2 + random() * 2.2
-    ctx.setFillColor(color(0xdfe7ff, 0.18 + random() * 0.35))
+    ctx.setFillColor(color(0xdfe7ff, 0.18 + random() * 0.4))
     ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
 }
 
-// The stars of Orion, with y going up.
+// The set square (a norma), with y going up: the right angle at the
+// bottom left, the legs `leg` long and the band `band` wide.
+let corner = CGPoint(x: 252, y: 232)
+let leg: CGFloat = 540
+let band: CGFloat = 132
+let root2 = CGFloat(2).squareRoot()
+let inner = corner.x + band
+let innerLeg = leg - band * (1 + root2)
+
+let triangle = CGMutablePath()
+triangle.move(to: corner)
+triangle.addLine(to: CGPoint(x: corner.x + leg, y: corner.y))
+triangle.addLine(to: CGPoint(x: corner.x, y: corner.y + leg))
+triangle.closeSubpath()
+let hole = CGMutablePath()
+hole.move(to: CGPoint(x: inner, y: corner.y + band))
+hole.addLine(to: CGPoint(x: inner + innerLeg, y: corner.y + band))
+hole.addLine(to: CGPoint(x: inner, y: corner.y + band + innerLeg))
+hole.closeSubpath()
+let square = CGMutablePath()
+square.addPath(triangle)
+square.addPath(hole)
+
+// Its shadow on the plate.
+ctx.saveGState()
+ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 30, color: color(0x000000, 0.55))
+ctx.addPath(square)
+ctx.setFillColor(color(0xf0a63a))
+ctx.fillPath(using: .evenOdd)
+ctx.restoreGState()
+
+// Brass, lit from the top left.
+ctx.saveGState()
+ctx.addPath(square)
+ctx.clip(using: .evenOdd)
+let brass = CGGradient(
+    colorsSpace: space,
+    colors: [color(0xffd884), color(0xf5aa3c), color(0xd9781c)] as CFArray,
+    locations: [0, 0.5, 1])!
+ctx.drawLinearGradient(
+    brass, start: CGPoint(x: corner.x, y: corner.y + leg),
+    end: CGPoint(x: corner.x + leg, y: corner.y), options: [])
+
+// The marks of a rule along both legs.
+ctx.setLineCap(.butt)
+ctx.setStrokeColor(color(0x5a3108, 0.75))
+let step: CGFloat = 36
+var n = 1
+var along = step
+while along < leg - band * 1.9 {
+    let long: CGFloat = n % 5 == 0 ? 58 : (n % 5 == 2 || n % 5 == 3 ? 30 : 40)
+    ctx.setLineWidth(n % 5 == 0 ? 7 : 5)
+    ctx.move(to: CGPoint(x: corner.x + band + along, y: corner.y))
+    ctx.addLine(to: CGPoint(x: corner.x + band + along, y: corner.y + long))
+    ctx.move(to: CGPoint(x: corner.x, y: corner.y + band + along))
+    ctx.addLine(to: CGPoint(x: corner.x + long, y: corner.y + band + along))
+    ctx.strokePath()
+    along += step
+    n += 1
+}
+
+// A light edge along the hypotenuse and the inside, as of a bevel.
+ctx.setLineWidth(8)
+ctx.setStrokeColor(color(0xffffff, 0.35))
+ctx.move(to: CGPoint(x: corner.x + leg, y: corner.y))
+ctx.addLine(to: CGPoint(x: corner.x, y: corner.y + leg))
+ctx.strokePath()
+ctx.restoreGState()
+
+ctx.addPath(square)
+ctx.setStrokeColor(color(0x7a4210, 0.6))
+ctx.setLineWidth(3)
+ctx.setLineJoin(.round)
+ctx.strokePath()
+
+// The stars of the constellation Norma, one on each corner of the square.
 struct Star {
     let at: CGPoint
     let radius: CGFloat
     let tint: UInt32
 }
-let betelgeuse = Star(at: CGPoint(x: 340, y: 760), radius: 34, tint: 0xff9a5c)
-let bellatrix = Star(at: CGPoint(x: 668, y: 728), radius: 25, tint: 0xcfe0ff)
-let alnitak = Star(at: CGPoint(x: 432, y: 498), radius: 22, tint: 0xdbe6ff)
-let alnilam = Star(at: CGPoint(x: 512, y: 520), radius: 24, tint: 0xe6eeff)
-let mintaka = Star(at: CGPoint(x: 592, y: 546), radius: 22, tint: 0xdbe6ff)
-let saiph = Star(at: CGPoint(x: 372, y: 262), radius: 25, tint: 0xcfe0ff)
-let rigel = Star(at: CGPoint(x: 700, y: 290), radius: 34, tint: 0x9cc4ff)
-let stars = [betelgeuse, bellatrix, alnitak, alnilam, mintaka, saiph, rigel]
-
-// The lines between them.
-let lines: [(Star, Star)] = [
-    (betelgeuse, bellatrix), (betelgeuse, alnitak), (bellatrix, mintaka),
-    (alnitak, alnilam), (alnilam, mintaka), (alnitak, saiph), (mintaka, rigel),
-    (saiph, rigel),
+let stars = [
+    Star(at: corner, radius: 30, tint: 0xdbe6ff),
+    Star(at: CGPoint(x: corner.x + leg, y: corner.y), radius: 26, tint: 0x9cc4ff),
+    Star(at: CGPoint(x: corner.x, y: corner.y + leg), radius: 34, tint: 0xffe2b0),
 ]
-ctx.setLineCap(.round)
-ctx.setLineWidth(9)
-ctx.setStrokeColor(color(0xaec2ff, 0.55))
-for (from, to) in lines {
-    ctx.move(to: from.at)
-    ctx.addLine(to: to.at)
-}
-ctx.strokePath()
-
 for star in stars {
     // The light around the star, then the star itself.
     let halo = CGGradient(
         colorsSpace: space,
-        colors: [color(star.tint, 0.55), color(star.tint, 0)] as CFArray, locations: [0, 1])!
+        colors: [color(star.tint, 0.7), color(star.tint, 0)] as CFArray, locations: [0, 1])!
     ctx.drawRadialGradient(
         halo, startCenter: star.at, startRadius: star.radius * 0.6,
-        endCenter: star.at, endRadius: star.radius * 3.2, options: [])
+        endCenter: star.at, endRadius: star.radius * 3.4, options: [])
     let r = star.radius
     ctx.setFillColor(color(star.tint))
     ctx.fillEllipse(in: CGRect(x: star.at.x - r, y: star.at.y - r, width: 2 * r, height: 2 * r))
     let core = r * 0.55
-    ctx.setFillColor(color(0xffffff, 0.9))
+    ctx.setFillColor(color(0xffffff, 0.95))
     ctx.fillEllipse(
         in: CGRect(x: star.at.x - core, y: star.at.y - core, width: 2 * core, height: 2 * core))
 }
+
 ctx.restoreGState()
 
 // A thin light edge, so the square stands out on a dark Dock.

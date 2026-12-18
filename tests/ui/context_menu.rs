@@ -3,7 +3,7 @@
 use crate::harness::SIDEBAR_LEFT;
 use std::fs;
 
-use orion::ui::{layout, tree_actions::TreeCommand, workspace::Picker};
+use norma::ui::{layout, tree_actions::TreeCommand, workspace::Picker};
 
 use crate::harness::{PROJECT, Ui, menu_titles, shortcut};
 
@@ -58,7 +58,7 @@ pub fn file_operations() {
     assert!(ui.rows().contains(&"éEADME.mdx".to_string()));
     // The file that was open is still open, under its new name, and nothing
     // in it got selected.
-    assert!(ui.file().unwrap().starts_with("éEADME.mdx: # Orion"));
+    assert!(ui.file().unwrap().starts_with("éEADME.mdx: # Norma"));
     assert_eq!(ui.copy(), None);
 
     // A name that is taken is refused, and says so; Escape gives up.
@@ -126,7 +126,7 @@ pub fn file_operations() {
     assert!(!ui.rows().contains(&"src".to_string()));
     // The renamed file is still open in its tab, and is shown instead.
     assert_eq!(ui.tabs(), ["éEADME.mdx"]);
-    assert!(ui.file().unwrap().starts_with("éEADME.mdx: # Orion"));
+    assert!(ui.file().unwrap().starts_with("éEADME.mdx: # Norma"));
 }
 
 pub fn workspace_folders() {
@@ -178,7 +178,7 @@ pub fn workspace_folders() {
         ui.click(file_title_x, layout::MENU_BAR_CENTER_Y);
         ui.click(file_title_x + 20., 206.);
     };
-    let saved = ui.temp.join("team.orion-workspace");
+    let saved = ui.temp.join("team.norma-workspace");
     ui.workspace(|workspace, window, cx| workspace.save_workspace(saved.clone(), window, cx))
         .unwrap();
     ui.workspace(|workspace, window, cx| workspace.add_folders(vec![docs.clone()], window, cx));

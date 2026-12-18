@@ -10,15 +10,15 @@ use std::{
     thread,
 };
 
-use orion::app::actions::{
+use norma::app::actions::{
     NewChat, Paste, SelectAll, ShowChatHistory, ToggleAssistant, ToggleSidebar, Undo,
 };
-use orion::model::agent::{Asks, Event, Model, Provider, Tool};
-use orion::ui::assistant::{
+use norma::model::agent::{Asks, Event, Model, Provider, Tool};
+use norma::ui::assistant::{
     ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow, WELCOME_SHARE,
 };
 
-use orion::ui::layout::{ASSISTANT_WIDTH, RowButton, row_button_x};
+use norma::ui::layout::{ASSISTANT_WIDTH, RowButton, row_button_x};
 
 use crate::harness::{EDITOR_RIGHT, SIDEBAR_LEFT, Ui, shortcut};
 
@@ -96,7 +96,7 @@ done_turn() { echo '{"type":"result","subtype":"success","is_error":false}'; }
 turn=0
 while IFS= read -r line; do
   case "$line" in
-    *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"orion-initialize","response":{"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"haiku","displayName":"Haiku 5.5","description":"Fastest","resolvedModel":"claude-haiku-5-5"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","description":"Older","overflow":true}]}}}' ;;
+    *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"haiku","displayName":"Haiku 5.5","description":"Fastest","resolvedModel":"claude-haiku-5-5"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","description":"Older","overflow":true}]}}}' ;;
     *'"set_model"'*) case "$line" in *'"opus"'*) model=claude-opus-5-5 ;; *'"haiku"'*) model=claude-haiku-5-5 ;; esac ;;
     *'"type":"user"'*)
       turn=$((turn+1)); init
@@ -286,7 +286,7 @@ pub fn drawing() {
     ui.screenshot("empty");
     ui.type_text("how does saving work");
     assert_eq!(message(&mut ui), "how does saving work");
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
 
     let edit = || {
         tool(
@@ -581,7 +581,7 @@ pub fn drawing() {
 
     // In the light colours.
     ui.workspace(|workspace, _, cx| {
-        workspace.set_theme(orion::model::settings::ThemeChoice::Light, cx)
+        workspace.set_theme(norma::model::settings::ThemeChoice::Light, cx)
     });
     ui.screenshot("light");
 }
@@ -649,7 +649,7 @@ pub fn typing() {
     assert_eq!(selected(&mut ui), "Xhello world\nsec");
     ui.action(Paste);
     assert_eq!(message(&mut ui), "Xhello world\nsec");
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
     assert_eq!(ui.selected(), None);
     // The key that closes a file closes nothing from here.
     ui.key(shortcut('w'));
@@ -705,7 +705,7 @@ pub fn typing() {
     ui.action(ToggleAssistant);
     assert!(!ui.assistant(|assistant, _, _| assistant.is_open()));
     ui.type_text("y");
-    assert_eq!(ui.lines()[0], "y# Orion");
+    assert_eq!(ui.lines()[0], "y# Norma");
     // Shown again, the message is as it was left.
     ui.key(if cfg!(target_os = "macos") {
         "cmd-alt-b"
@@ -1117,7 +1117,7 @@ pub fn no_providers() {
 pub fn reading() {
     let mut ui = Ui::new("assistant-reading");
     let root = ui.project();
-    std::fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
+    std::fs::write(root.join(".env"), "KEY=norma-key\n").unwrap();
     ui.open_folders(&[&root]);
     let address = ollama();
     ui.assistant(|assistant, _, _| assistant.set_ollama_host(&address));
@@ -1691,7 +1691,7 @@ pub fn hiding_sides() {
     assert!(!sidebar(&mut ui));
     // The text has the room, and the keyboard.
     ui.type_text("x");
-    assert_eq!(ui.lines()[0], "x# Orion");
+    assert_eq!(ui.lines()[0], "x# Norma");
     ui.screenshot("no-sidebar");
     // The same button, at the end of the longer row, shows it again.
     ui.click(hidden_button.0, hidden_button.1);
@@ -1708,9 +1708,9 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.action(ToggleSidebar);
     assert!(!sidebar(&mut ui));
-    ui.action(orion::app::actions::ShowGit);
+    ui.action(norma::app::actions::ShowGit);
     assert!(sidebar(&mut ui));
-    ui.action(orion::app::actions::ShowExplorer);
+    ui.action(norma::app::actions::ShowExplorer);
 
     // The first button after the line shows the assistant, at the
     // other side of the text, and, where it was, hides it.
@@ -1721,7 +1721,7 @@ pub fn hiding_sides() {
     assert!(!assistant(&mut ui));
     // The keys go back to the text.
     ui.type_text("y");
-    assert_eq!(ui.lines()[0], "xy# Orion");
+    assert_eq!(ui.lines()[0], "xy# Norma");
 
     // The button between the two shows and hides the panel under the
     // text, with a first terminal in it.
@@ -1866,7 +1866,7 @@ pub fn selecting() {
     ui.type_text("mine");
     ui.key(shortcut('a'));
     assert_eq!(ui.copy().as_deref(), Some("mine"));
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
 }
 
 /// The list of chats has one tab of its own, which any other tab and a
@@ -1895,7 +1895,7 @@ pub fn history_tab() {
     // No message is typed there, and nothing typed reaches the file.
     ui.type_text("zzz");
     assert_eq!(message(&mut ui), "");
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
 
     // A new chat is shown in its own tab, and the list no longer; its
     // tab stays in the row.
@@ -2021,7 +2021,7 @@ pub fn links() {
         shown(ui).as_deref() == Some("view.rs") && ui.caret() == (3, 7)
     });
     // And Back goes back to where the caret was.
-    ui.action(orion::app::actions::GoBack);
+    ui.action(norma::app::actions::GoBack);
     assert_eq!(shown(&mut ui).as_deref(), Some("lib.rs"));
     assert_eq!(ui.caret(), (12, 8));
     // A function, declared once.
@@ -2055,7 +2055,7 @@ pub fn links() {
         shown(ui).as_deref() == Some("README.md") && ui.caret() == (2, 1)
     });
     // A folder: selected and opened in the tree, the sidebar shown for it.
-    ui.action(orion::app::actions::ToggleSidebar);
+    ui.action(norma::app::actions::ToggleSidebar);
     let (x, y) = start(&mut ui, 7);
     ui.click(x, y);
     ui.wait_until("src/ui to be opened in the tree", |ui| {
@@ -2078,7 +2078,7 @@ pub fn links() {
     ui.wait_until("draw of other.py", |ui| {
         shown(ui).as_deref() == Some("other.py") && ui.caret() == (1, 8)
     });
-    ui.action(orion::app::actions::GoBack);
+    ui.action(norma::app::actions::GoBack);
 
     // A drag along a link selects it and goes nowhere.
     let (x, y) = start(&mut ui, 0);

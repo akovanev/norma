@@ -4,8 +4,8 @@
 use crate::harness::{SHOW_EXPLORER, SIDEBAR_LEFT, WINDOW_WIDTH, shortcut};
 use std::{fs, path::PathBuf};
 
-use orion::app::actions::{FindInFiles, ToggleSidebar};
-use orion::ui::{
+use norma::app::actions::{FindInFiles, ToggleSidebar};
+use norma::ui::{
     layout::{MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT},
     search_view::{
         SEARCH_DELAY, SEARCH_FIELD_HEIGHT, SEARCH_HEADER_PADDING, SEARCH_ROW_HEIGHT,

@@ -134,7 +134,7 @@ const EXTENSIONS: &[(&str, FileIcon)] = &[
     ("json", FileIcon::Json),
     ("jsonc", FileIcon::Json),
     ("json5", FileIcon::Json),
-    ("orion-workspace", FileIcon::Json),
+    ("norma-workspace", FileIcon::Json),
     ("html", FileIcon::Html),
     ("htm", FileIcon::Html),
     ("xhtml", FileIcon::Html),
@@ -214,7 +214,7 @@ mod tests {
         // Only the last ending counts.
         assert_eq!(icon("archive.tar.gz"), FileIcon::File);
         assert_eq!(icon("types.d.ts"), FileIcon::TypeScript);
-        assert_eq!(icon("team.orion-workspace"), FileIcon::Json);
+        assert_eq!(icon("team.norma-workspace"), FileIcon::Json);
     }
 
     #[test]

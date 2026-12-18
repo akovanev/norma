@@ -305,7 +305,7 @@ mod tests {
 
     fn temp_folder(name: &str) -> PathBuf {
         let folder =
-            std::env::temp_dir().join(format!("orion-chats-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("norma-chats-{name}-{}", std::process::id()));
         fs::remove_dir_all(&folder).ok();
         fs::create_dir_all(&folder).unwrap();
         folder

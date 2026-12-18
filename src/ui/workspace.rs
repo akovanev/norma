@@ -258,10 +258,10 @@ impl Workspace {
             workspace_file: None,
             sidebar,
             editor,
-            // ORION_MENU_BAR=1 forces the in-window menu on macOS, to work on
+            // NORMA_MENU_BAR=1 forces the in-window menu on macOS, to work on
             // it without a Windows machine.
             in_window_menu: !cfg!(target_os = "macos")
-                || std::env::var_os("ORION_MENU_BAR").is_some(),
+                || std::env::var_os("NORMA_MENU_BAR").is_some(),
             open_menu: None,
             pickers_shown: Vec::new(),
             watcher: None,
@@ -1307,9 +1307,9 @@ impl Workspace {
                 .join(", "),
         };
         if name.is_empty() {
-            "Orion".to_string()
+            "Norma".to_string()
         } else {
-            format!("{name} — Orion")
+            format!("{name} — Norma")
         }
     }
 

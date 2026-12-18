@@ -219,7 +219,7 @@ pub(super) fn document(title: &str, turns: &[Turn], fonts: &Fonts, pack: bool) -
         &format!(
             "<< /Title {} /Producer {} >>",
             text_string(title),
-            text_string("Orion")
+            text_string("Norma")
         ),
     );
     doc.finish(root, info)

@@ -1703,10 +1703,10 @@ mod tests {
     fn json_names_differ_from_values() {
         has(
             Language::Json,
-            "{ \"name\": \"orion\", \"n\": -1.5e3, \"ok\": true, // note\n \"list\": [null] }",
+            "{ \"name\": \"norma\", \"n\": -1.5e3, \"ok\": true, // note\n \"list\": [null] }",
             &[
                 ("\"name\"", Variable),
-                ("\"orion\"", String),
+                ("\"norma\"", String),
                 ("\"n\"", Variable),
                 ("-1.5e3", Number),
                 ("true", Keyword),

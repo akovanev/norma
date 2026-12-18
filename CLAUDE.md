@@ -1,4 +1,4 @@
-# Orion
+# Norma
 
 A small code editor in Rust, in the spirit of VS Code, built step by step.
 
@@ -14,10 +14,10 @@ A small code editor in Rust, in the spirit of VS Code, built step by step.
 ```sh
 cargo run                         # empty window
 cargo run -- <folder>...          # open folders
-cargo run -- x.orion-workspace    # open a workspace file
+cargo run -- x.norma-workspace    # open a workspace file
 cargo test                        # unit tests of both crates + the UI test
 cargo test --test ui              # the UI test only
-ORION_UI_ONLY=assistant cargo test --test ui   # only scenarios named so
+NORMA_UI_ONLY=assistant cargo test --test ui   # only scenarios named so
 cargo clippy --all-targets        # must be clean
 cargo fmt
 ```
@@ -32,7 +32,7 @@ The Rust version is pinned in `rust-toolchain.toml`; GPUI needs it.
 Two crates, split by which way dependencies point. Cargo's commands cover
 both (`default-members`).
 
-- `crates/model/` (`orion-model`) — logic and data. **Does not depend on
+- `crates/model/` (`norma-model`) — logic and data. **Does not depend on
   `gpui`** (`grep -rn gpui crates/model` stays empty), so all of it is
   unit-tested without a window. The app reaches it as `crate::model`.
   - `buffer.rs` — text of a file: lines, edits, undo/redo, caret movement,
@@ -84,7 +84,7 @@ both (`default-members`).
     it is listed.
   - `file_ops.rs` — create, rename, trash, safe write, and write only if
     the file is unchanged on disk. Blocking.
-  - `workspace_file.rs` — `.orion-workspace` files (JSON).
+  - `workspace_file.rs` — `.norma-workspace` files (JSON).
   - `settings.rs` — what the user chose for the whole app (the theme and
     the size of the code font, 8 to 32, 13 when unset or out of range),
     kept in a JSON file between runs.
@@ -244,7 +244,7 @@ both (`default-members`).
     draws its answers its own way (`assistant/markdown.rs`), with a
     selection; nothing here is selectable.
   - `settings.rs` — the `SettingsPanel` view, the root of the Settings
-    window (Orion → Settings… on macOS, File → Settings… elsewhere): the
+    window (Norma → Settings… on macOS, File → Settings… elsewhere): the
     list of themes, and under it the font size with − and + buttons.
   - `editor/` — the `Editor` view: `mod.rs` (the open files, the panes
     and their tabs, opening, drawing), `panes.rs` (splitting, going from
@@ -278,8 +278,8 @@ both (`default-members`).
   the Edit menu; `icon.rs` shows the app's icon in the Dock (the two uses
   of `objc2`).
 - `assets/` — `icons/` (the SVGs of the tree) and `icon/` (the app's icon:
-  `draw.swift` draws it, `make.sh` makes `orion-512.png` for the Dock and
-  `orion.ico`, which `build.rs` puts into the Windows executable as icon 1,
+  `draw.swift` draws it, `make.sh` makes `norma-512.png` for the Dock and
+  `norma.ico`, which `build.rs` puts into the Windows executable as icon 1,
   the one GPUI's windows load).
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
 
@@ -608,7 +608,7 @@ both (`default-members`).
   the folder of the selected row, or the only one (`folder_to_remove`);
   with several and nothing selected the item is not there.
 - **The terminals, tabs and zoom of a workspace are remembered in the
-  app's own folder, never in the `.orion-workspace` file.** Only
+  app's own folder, never in the `.norma-workspace` file.** Only
   `main.rs` says where (`use_sessions`), so the UI test never reads or
   writes what is remembered for whoever runs it; without it, terminals
   stay when something else is opened, and so does the zoom (the tabs
@@ -806,7 +806,7 @@ both (`default-members`).
   `every_start_of_a_conversation_is_written` is to be kept passing, as
   the tests that read every start of an answer are. The model's tests
   expect Arial, Arial Unicode and Menlo on macOS.
-  `ORION_PDF_SAMPLE=<dir> cargo test -p orion-model chat_export` writes
+  `NORMA_PDF_SAMPLE=<dir> cargo test -p norma-model chat_export` writes
   a sample PDF and `.md` to look at.
 - **A picture pasted into the message is read once, on a background
   thread** (`pictures::prepare`, started by `attach`): PNG, JPEG, GIF
@@ -831,7 +831,7 @@ both (`default-members`).
   Send is a button that says Stop. Escape in the message does the same
   (`StopAgent`, bound only in `AssistantInput`).
 - **The conversations are kept for what is open (`session::Key`), never
-  in the `.orion-workspace` file.** Only `main.rs` says where
+  in the `.norma-workspace` file.** Only `main.rs` says where
   (`use_chats`), so the UI test never reads or writes what is kept for
   whoever runs it; without it nothing is kept. One is kept when
   something is said, when a turn or its provider ends, when its model
@@ -994,7 +994,7 @@ The live window cannot be seen or clicked from a Claude session on this
 machine (screen capture and accessibility are denied). Instead:
 
 ```sh
-ORION_SCREENSHOTS=<dir> cargo test --test ui
+NORMA_SCREENSHOTS=<dir> cargo test --test ui
 ```
 
 The UI test drives the real UI in a headless window with simulated mouse and
@@ -1014,7 +1014,7 @@ the pinned source: `~/.cargo/registry/src/*/gpui-0.3.0/` (`examples/` and
 platform behaviour.
 
 - macOS draws the menus natively. **Windows has no native menu bar in GPUI**,
-  so the workspace draws one in the window. `ORION_MENU_BAR=1` forces it on
+  so the workspace draws one in the window. `NORMA_MENU_BAR=1` forces it on
   macOS.
 - The `font-kit` feature is required on macOS or no text is drawn.
 - An element takes one `.hover(…)`; a second one panics in debug builds.
@@ -1039,7 +1039,7 @@ platform behaviour.
 
 - **Windows has never been built or run.** Cross-checking from the Mac stops
   in GPUI's build script for want of `llvm-rc`; the model crate alone
-  does check for Windows (`cargo check -p orion-model --target
+  does check for Windows (`cargo check -p norma-model --target
   x86_64-pc-windows-msvc`), git and terminal included. There the terminal
   runs `powershell` under ConPTY, and Ctrl+K is likely to wait for the
   second key of the pane shortcuts before it reaches the shell.
@@ -1085,8 +1085,8 @@ platform behaviour.
   real login shell and Dock → Quit were not tried by hand.
 - Theme: one dark and one light set, after VS Code's; the choice and the
   font size are the only settings, in
-  `~/Library/Application Support/Orion/settings.json`
-  (`%APPDATA%\Orion` on Windows). Following the system while the app
+  `~/Library/Application Support/Norma/settings.json`
+  (`%APPDATA%\Norma` on Windows). Following the system while the app
   runs depends on GPUI's appearance observer, which the headless test
   can't fire; on Windows the frame of the window keeps the system's
   colours whatever is chosen.

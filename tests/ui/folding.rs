@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use orion::app::actions::{Fold, FoldAll, ToggleWordWrap, Unfold, UnfoldAll};
+use norma::app::actions::{Fold, FoldAll, ToggleWordWrap, Unfold, UnfoldAll};
 
 use crate::harness::{EDITOR_LEFT, Ui, line_y, shortcut};
 

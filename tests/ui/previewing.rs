@@ -4,8 +4,8 @@
 use crate::harness::EDITOR_RIGHT;
 use std::{fs, io::Cursor};
 
-use orion::app::actions::OpenPreviewToSide;
-use orion::model::settings::ThemeChoice;
+use norma::app::actions::OpenPreviewToSide;
+use norma::model::settings::ThemeChoice;
 
 use crate::harness::{TEXT_LEFT, Ui, line_y};
 
@@ -234,11 +234,11 @@ pub fn pictures() {
     ui.wait_until("the text to be read again", |ui| {
         ui.file().as_deref() == Some("notes.png: changed|")
     });
-    ui.action(orion::app::actions::CloseFile);
+    ui.action(norma::app::actions::CloseFile);
     ui.click_tab(0);
 
     // Closing it closes it.
-    ui.action(orion::app::actions::CloseFile);
+    ui.action(norma::app::actions::CloseFile);
     assert_eq!(ui.tab_titles(), ["wide.png"]);
 }
 
@@ -298,7 +298,7 @@ pub fn markdown() {
 
     // Closing the file closes its preview too, and the pane it was alone
     // in.
-    ui.action(orion::app::actions::CloseFile);
+    ui.action(norma::app::actions::CloseFile);
     assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 1);
     assert_eq!(ui.tab_titles(), ["other.md"]);
     assert!(
@@ -311,7 +311,7 @@ pub fn markdown() {
 /// The button left of the split button: always there, greyed out and
 /// doing nothing where the file can't be previewed.
 pub fn button() {
-    use orion::ui::layout::{RowButton, row_button_x};
+    use norma::ui::layout::{RowButton, row_button_x};
     let mut ui = Ui::new("preview-button");
     let root = folder(&ui);
     ui.open_folders(&[&root]);

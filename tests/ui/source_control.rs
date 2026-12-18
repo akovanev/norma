@@ -4,7 +4,7 @@
 use crate::harness::{SIDEBAR_LEFT, WINDOW_WIDTH};
 use std::{fs, path::Path};
 
-use orion::{
+use norma::{
     model::git::{Change, PathState},
     ui::{sidebar::SidebarView, tree_actions::TreeCommand},
 };
@@ -49,7 +49,7 @@ pub fn changes() {
 
     // After the commit: one file changed, one changed and staged, one
     // new, one removed, and some that git is told to ignore.
-    fs::write(root.join("README.md"), "# Orion\n\nchanged\n").unwrap();
+    fs::write(root.join("README.md"), "# Norma\n\nchanged\n").unwrap();
     fs::write(root.join("src/main.rs"), "fn main() {}\n").unwrap();
     ui.git(&root, &["add", "src/main.rs"]);
     fs::write(root.join("src/ui/new.rs"), "// new\n").unwrap();
@@ -202,8 +202,8 @@ pub fn committing() {
     // particular, whoever runs the test.
     let no_hooks = root.join(".git/no-hooks");
     for (name, value) in [
-        ("user.name", "Orion"),
-        ("user.email", "orion@example.com"),
+        ("user.name", "Norma"),
+        ("user.email", "norma@example.com"),
         ("commit.gpgsign", "false"),
         ("core.hooksPath", no_hooks.to_str().unwrap()),
     ] {
@@ -225,7 +225,7 @@ pub fn committing() {
     let gone = root.join("tabs.go");
     let readme_was = fs::read_to_string(&readme).unwrap();
     let notes_were = fs::read_to_string(&notes).unwrap();
-    fs::write(&readme, "# Orion\n\nchanged\n").unwrap();
+    fs::write(&readme, "# Norma\n\nchanged\n").unwrap();
     fs::write(&notes, "less\n").unwrap();
     fs::write(&new, "// new\n").unwrap();
     fs::remove_file(&gone).unwrap();
@@ -355,7 +355,7 @@ pub fn committing() {
     // A commit needs a message and something to commit.
     ui.click(COMMIT.0, COMMIT.1);
     assert!(!ui.sidebar(|sidebar, _, _| sidebar.git_is_busy()));
-    fs::write(&readme, "# Orion\n\nchanged\n").unwrap();
+    fs::write(&readme, "# Norma\n\nchanged\n").unwrap();
     fs::write(&notes, "less\n").unwrap();
     ui.disk_changed(&[readme.clone(), notes.clone()]);
     ui.wait_until("the changes to be listed", |ui| ui.git_rows().len() == 4);

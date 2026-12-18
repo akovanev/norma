@@ -5,7 +5,7 @@ use crate::harness::EDITOR_RIGHT;
 use crate::harness::{EDITOR_LEFT, WINDOW_WIDTH};
 use std::fs;
 
-use orion::ui::{
+use norma::ui::{
     editor::SaveProblem,
     layout::{RowButton, row_button_x},
 };
@@ -122,20 +122,20 @@ pub fn auto_saving() {
     // A change is saved by itself, a moment after typing stops.
     ui.type_text("Auto ");
     assert!(ui.is_dirty(&readme));
-    assert!(on_disk(&readme).starts_with("# Orion"));
+    assert!(on_disk(&readme).starts_with("# Norma"));
     ui.wait_for_auto_save();
     assert!(!ui.is_dirty(&readme));
-    assert!(on_disk(&readme).starts_with("Auto # Orion"));
+    assert!(on_disk(&readme).starts_with("Auto # Norma"));
 
     // Undoing is a change too.
     ui.key(shortcut('z'));
     assert!(ui.is_dirty(&readme));
     ui.wait_for_auto_save();
     assert!(!ui.is_dirty(&readme));
-    assert!(on_disk(&readme).starts_with("Auto# Orion"));
+    assert!(on_disk(&readme).starts_with("Auto# Norma"));
     ui.key(shortcut('z'));
     ui.wait_for_auto_save();
-    assert!(on_disk(&readme).starts_with("# Orion"));
+    assert!(on_disk(&readme).starts_with("# Norma"));
 
     // Text still being composed with a dead key is not saved half-way.
     ui.editor(|editor, window, cx| {
@@ -143,13 +143,13 @@ pub fn auto_saving() {
         editor.replace_and_mark_text_in_range(None, "´", Some(1..1), window, cx);
     });
     ui.wait_for_auto_save();
-    assert!(on_disk(&readme).starts_with("# Orion"));
+    assert!(on_disk(&readme).starts_with("# Norma"));
     ui.editor(|editor, window, cx| {
         use gpui::EntityInputHandler;
         editor.replace_text_in_range(None, "é", window, cx);
     });
     ui.wait_for_auto_save();
-    assert!(on_disk(&readme).starts_with("é# Orion"));
+    assert!(on_disk(&readme).starts_with("é# Norma"));
 
     // A file that another program has changed meanwhile is not replaced.
     // The changes stay unsaved, and the tab and a note under the text say so.
@@ -361,7 +361,7 @@ fn remembered(kept: &std::path::Path) -> String {
 pub fn the_menu_of_a_tab() {
     // Where the app would keep the tabs for whoever runs this is not
     // touched.
-    let kept = std::env::temp_dir().join(format!("orion-ui-tab-menu-{}", std::process::id()));
+    let kept = std::env::temp_dir().join(format!("norma-ui-tab-menu-{}", std::process::id()));
     fs::remove_dir_all(&kept).ok();
     let mut ui = Ui::new("tab-menu");
     let folder = kept.clone();

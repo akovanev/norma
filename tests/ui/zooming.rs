@@ -7,7 +7,7 @@ use crate::harness::EDITOR_RIGHT;
 use std::fs;
 
 use gpui::{Modifiers, ScrollDelta, point, px};
-use orion::{
+use norma::{
     app::actions::{
         OpenPreviewToSide, ResetZoom, ShowChatHistory, ToggleAssistant, ZoomIn, ZoomOut,
     },

@@ -7,7 +7,7 @@
 //! ```json
 //! {
 //!   "recent": [
-//!     { "workspace": "/work/team.orion-workspace" },
+//!     { "workspace": "/work/team.norma-workspace" },
 //!     { "folders": ["/work/app", "/work/docs"] }
 //!   ]
 //! }
@@ -297,7 +297,7 @@ mod tests {
 
     fn temp_file(name: &str) -> PathBuf {
         let folder =
-            std::env::temp_dir().join(format!("orion-recent-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("norma-recent-{name}-{}", std::process::id()));
         fs::remove_dir_all(&folder).ok();
         folder.join("nested/recent.json")
     }
@@ -318,8 +318,8 @@ mod tests {
             PathBuf::from("/a"),
         ];
         assert_eq!(
-            Entry::of(Some(Path::new("/w.orion-workspace")), &open),
-            Some(workspace("/w.orion-workspace"))
+            Entry::of(Some(Path::new("/w.norma-workspace")), &open),
+            Some(workspace("/w.norma-workspace"))
         );
         assert_eq!(Entry::of(None, &open), Some(folders(&["/a", "/b"])));
         assert_eq!(Entry::of(None, &[]), None);
@@ -329,7 +329,7 @@ mod tests {
     fn the_newest_is_first_each_once_and_at_most_ten() {
         let mut recent = Recent::default();
         assert!(recent.add(folders(&["/a"])));
-        assert!(recent.add(workspace("/w.orion-workspace")));
+        assert!(recent.add(workspace("/w.norma-workspace")));
         assert!(recent.add(folders(&["/b", "/c"])));
         // Opening the first again moves it to the top.
         assert!(recent.add(folders(&["/a"])));
@@ -338,7 +338,7 @@ mod tests {
             [
                 folders(&["/a"]),
                 folders(&["/b", "/c"]),
-                workspace("/w.orion-workspace"),
+                workspace("/w.norma-workspace"),
             ]
         );
         // What is on top already changes nothing.
@@ -349,7 +349,7 @@ mod tests {
         assert_eq!(recent.entries().len(), 3);
         assert_eq!(recent.entries()[0], folders(&["/c", "/b"]));
         // A folder and a workspace file are never the same.
-        assert!(!folders(&["/w.orion-workspace"]).is_same(&workspace("/w.orion-workspace")));
+        assert!(!folders(&["/w.norma-workspace"]).is_same(&workspace("/w.norma-workspace")));
 
         for index in 0..20 {
             recent.add(folders(&[&format!("/f{index}")]));
@@ -373,11 +373,11 @@ mod tests {
         older.add(folders(&["/b"]));
         let mut newer = Recent::default();
         newer.add(folders(&["/a"]));
-        newer.add(workspace("/w.orion-workspace"));
+        newer.add(workspace("/w.norma-workspace"));
         assert_eq!(
             older.under(&newer).entries(),
             [
-                workspace("/w.orion-workspace"),
+                workspace("/w.norma-workspace"),
                 folders(&["/a"]),
                 folders(&["/b"]),
             ]
@@ -391,9 +391,9 @@ mod tests {
         assert_eq!(both.name(), "app, docs");
         assert_eq!(both.location(Some(home)), "~/work/app, /srv/docs");
         assert_eq!(both.location(None), "/Users/me/work/app, /srv/docs");
-        let team = workspace("/Users/me/team.orion-workspace");
+        let team = workspace("/Users/me/team.norma-workspace");
         assert_eq!(team.name(), "team");
-        assert_eq!(team.location(Some(home)), "~/team.orion-workspace");
+        assert_eq!(team.location(Some(home)), "~/team.norma-workspace");
         assert_eq!(with_tilde(home, Some(home)), "~");
         // Only whole folder names count.
         assert_eq!(
@@ -410,12 +410,12 @@ mod tests {
         assert!(store.load().is_empty());
         let mut recent = Recent::default();
         recent.add(folders(&["/a", "/b"]));
-        recent.add(workspace("/w.orion-workspace"));
+        recent.add(workspace("/w.norma-workspace"));
         store.save(1, &recent).unwrap();
         assert_eq!(store.load(), recent);
         assert_eq!(
             fs::read_to_string(&file).unwrap(),
-            "{\n  \"recent\": [\n    {\n      \"workspace\": \"/w.orion-workspace\"\n    },\n    \
+            "{\n  \"recent\": [\n    {\n      \"workspace\": \"/w.norma-workspace\"\n    },\n    \
              {\n      \"folders\": [\n        \"/a\",\n        \"/b\"\n      ]\n    }\n  ]\n}\n"
         );
         // An older list that arrives late is dropped.
@@ -436,14 +436,14 @@ mod tests {
             assert!(store.load().is_empty(), "{broken}");
         }
         let mut lines = vec![
-            "{\"workspace\": \"/w.orion-workspace\"}".to_string(),
+            "{\"workspace\": \"/w.norma-workspace\"}".to_string(),
             "3".into(),
             "{\"folders\": []}".into(),
             "{\"folders\": [\"\", 4, \"/a\"]}".into(),
             "{\"workspace\": \"\"}".into(),
             "{\"what\": \"/b\"}".into(),
             // Twice: the newer place counts.
-            "{\"workspace\": \"/w.orion-workspace\"}".into(),
+            "{\"workspace\": \"/w.norma-workspace\"}".into(),
         ];
         for index in 0..20 {
             lines.push(format!("{{\"folders\": [\"/f{index}\"]}}"));
@@ -451,7 +451,7 @@ mod tests {
         fs::write(&file, format!("{{\"recent\": [{}]}}", lines.join(","))).unwrap();
         let recent = store.load();
         assert_eq!(recent.entries().len(), MOST);
-        assert_eq!(recent.entries()[0], workspace("/w.orion-workspace"));
+        assert_eq!(recent.entries()[0], workspace("/w.norma-workspace"));
         assert_eq!(recent.entries()[1], folders(&["/a"]));
         assert_eq!(recent.entries()[2], folders(&["/f0"]));
         fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();

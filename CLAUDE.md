@@ -146,6 +146,12 @@ both (`default-members`).
     `agent/files.rs` is the tools such a model is given to look at the
     open folder with (list a folder, read a file, look for text), which
     change nothing and reach nothing outside it. Blocking.
+    `agent/servers.rs` is the MCP servers a provider runs (`Server`: a
+    name, where it is set up, how it is doing, how many tools; never how
+    it is reached), listed under their headings and filtered (`groups`),
+    and what can be done to each (`Change`: Enable and Disable, which
+    the buttons call Connect and Disconnect, Reconnect, SignIn; and
+    `SignIn`, the page a provider names to sign in on).
   - `chats.rs` — the conversations with the assistant, kept for each
     workspace (or set of folders) as `session.rs` keeps the terminals:
     `chats/<hash of the key>/<id>.json` beside the settings, a file each,
@@ -264,7 +270,9 @@ both (`default-members`).
     listed under the sessions, the shown one's in the menu of the
     button that counts them, and an agent's own tab
     (`open_agent_tab`), `assistant/effort.rs` is the button beside the model's that
-    says how hard it is to think, and its menu.
+    says how hard it is to think, and its menu, `assistant/servers.rs`
+    is the sheet of MCP servers over the assistant, the Claude Code it
+    asks, and the row of the list of sessions that opens it.
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -801,7 +809,10 @@ both (`default-members`).
   of its own as Ollama (`set_ollama_host`), or feeds events with no
   provider at all (`hear`).
 - **Claude Code is started by the first message, never by opening a
-  folder, the panel or the menu of models.** It runs with the folder's
+  folder, the panel or the menu of models**; and, the one exception,
+  by opening the sheet of MCP servers, which starts one in the folder
+  with nothing said to it and ends it as it is put away (the owner's
+  choice: the folder's hooks and its own servers run then). It runs with the folder's
   own settings and hooks, as `claude -p` does, with no question about
   trusting the folder. The models and the commands are asked of one
   started in the temp folder and ended at once (`claude::offered`):
@@ -944,7 +955,7 @@ both (`default-members`).
 - **The agents at work are listed in two places**
   (`agent_lines`: for each active conversation, in the order of the
   tabs, its model, then its agents as a tree): Agents, the last thing
-  of the list of sessions, under a line (`render_agents`; shut as the
+  of the list of sessions, under a line and MCP SERVERS (`render_agents`; shut as the
   app starts, its heading says how many are at work), lists every
   conversation; the menu of the button that counts them, the first of
   those at the right of the row under the message, lists only the
@@ -987,6 +998,83 @@ both (`default-members`).
   takes none, nor for Ollama. Kept with the conversation
   (`chats::Chat::effort`), and new conversations start with the one
   chosen last.
+- **The MCP servers are Claude Code's, asked and changed through it,
+  never run or written here.** MCP SERVERS, a row at the bottom of the
+  list of sessions, under the line and over Agents (`render_servers_entry`,
+  drawn by `render_agents`; `SERVERS_ENTRY_HEIGHT`, through
+  `sessions_height`, clicked from the bottom of the window in
+  `tests/ui/servers.rs`), and `/mcp` typed to
+  Claude Code (taken in `send`, before anything else, during a turn
+  too, never sent: `is_servers_command`) open a sheet over the
+  assistant, in place of what was said and of the message
+  (`render_servers`); the row puts it away again. Nothing in the row
+  under the message opens it. It is put away once another conversation
+  is shown (a tab, a new chat, a session opened: `drop_stale_servers`,
+  as the panel is drawn), and by `leave` and a change of folder
+  (`set_place`). Its filter has the keyboard, in the key context
+  `ServersFilter` (raw keys, as the palette's; what edits the message
+  or the file is swallowed); Escape and × put it away and give the
+  keyboard back to the message. At its head a button names the
+  provider and opens a menu of them (`choose_servers_provider`; the
+  menu is the sheet's own, `deferred`, put away by a press anywhere in
+  the sheet, not in `menu_is_open`): Ollama runs none, and the sheet
+  says so, starting nothing.
+- **The sheet has a Claude Code of its own** (`ServersSheet::session`,
+  `start_servers`): started in the open folder as the sheet opens,
+  with nothing said to it (no turn, no tokens), ended as the sheet is
+  put away or another provider chosen, never a conversation's. In the
+  folder because Claude Code keeps a server turned off for the folder
+  it runs in (its own `~/.claude.json`, `disabledMcpServers`); with no
+  folder open it is started in the temp folder and nothing can be
+  changed (a note says so). It is asked with the control request
+  `mcp_status`, keyed `norma-mcp-N` (`claude::SERVERS`); while any
+  server is `pending` it is asked again after `SERVERS_AGAIN`, until
+  `SERVERS_TIMEOUT` after the sheet opened or a server was changed (a
+  connector may stay pending), and one that does not answer by then is
+  said not to have (executor timers, which the UI test advances).
+  **What Claude Code says of how a server is reached (`config`, which
+  may hold a token) is never read**, and claude.ai's connectors never
+  connected to (`neverConnected`) are left out, as its `/mcp` leaves
+  them. A plugin's are under Plugins by `source`, not `scope`.
+- **What can be done to a server is on its row** (`Server::changes`,
+  each button `SERVER_BUTTON_WIDTH` wide, clicked by position in
+  `tests/ui/servers.rs`, `click_row_button`): Connect for one turned
+  off, Reconnect and Disconnect for one that failed, Sign in and
+  Disconnect for one that needs a sign-in, Disconnect for the rest.
+  The requests are `mcp_toggle` (`serverName`, `enabled`) and
+  `mcp_reconnect` (`serverName`), keyed `norma-mcpset-N`
+  (`claude::CHANGE`), answered as `Event::ServerChanged`, and
+  `mcp_authenticate`, keyed `norma-mcpauth-N` (`claude::SIGN_IN`),
+  answered as `Event::ServerSignIn`; neither key may start with
+  `SERVERS`, or an empty answer would be read as an empty list. One
+  change at a time (`change_server`): the row says what is being done
+  until the list asked after the answer is heard, and why it could not
+  be done is said over the list; one not answered in `SERVERS_TIMEOUT`
+  is said so. An answer is taken only by the key of its request
+  (`Event::ServerChanged::request`, which `Session::change_server`
+  gives back): answers come late and out of order, and one to a look
+  given up on is nobody's. A server turned on that Claude Code refuses to reach
+  because it waits for a sign-in ("needs-auth") is on all the same: no
+  failure. **What is done is told to every conversation's own Claude
+  Code too** (`tell_conversations`), which otherwise goes on with the
+  servers as they were when it started; what those answer is passed
+  over (`heard`).
+- **Signing in is reaching the server again first** (`Change::SignIn`
+  is sent as `mcp_reconnect`): Claude Code says "needs-auth" of
+  connectors the user has signed in to on claude.ai until they are
+  reached again, and then no page is needed. Only if that is refused
+  is the page asked for (`Stage::Page`, `heard_sign_in`) and opened in
+  the user's browser (`cx.open_url`; only an `http` or `https`
+  address, whatever the server said); the row says "Waiting for
+  sign-in…" with Cancel (`cancel_sign_in`), nothing else can be
+  changed meanwhile, and the server is reached again every
+  `SIGN_IN_POLL` (`look_at_sign_in`, not while the last look is
+  unanswered) until the list says it is connected, or
+  `SIGN_IN_TIMEOUT`. Reaching it again leaves Claude Code's wait for
+  the page as it is (tried: the port it listens on stays open). For a server of the user's own the
+  page comes back to Claude Code itself (a port on localhost), which
+  is why the sheet's Claude Code must stay while they sign in. The
+  page's address is kept only while waiting, and written nowhere.
 - **A conversation is identified by `ChatId`, not by its tab's place**,
   and what a provider says comes later, on its own threads: only that
   there is news crosses over (a channel), and the events are taken on
@@ -1484,7 +1572,8 @@ platform behaviour.
   Ollama), and before a conversation of Claude Code's has started in
   the folder, only its own and the user's are listed, not the folder's
   (`.claude/commands`, its skills): those come once one has started.
-  A command is sent as a message; what it changes is not followed
+  A command is sent as a message (but `/mcp`, which opens the sheet
+  of MCP servers); what it changes is not followed
   here: after `/clear` what was said stays on screen though Claude
   Code forgot it, and after `/model` the button still names a model
   chosen in the menu (with none chosen, it follows from the next turn).
@@ -1561,6 +1650,39 @@ The first click of a double click follows the link. The model chosen, the panel'
   with qwen3.6, from a probe), in the headless window and from a probe; never by hand in the
   real window, nor an input method in the message, nor on Windows, where
   ending Claude Code relies on closing what it reads from.
+- MCP servers: Claude Code's only; Ollama is in the sheet's menu of
+  providers and has none (Norma is no MCP client, so a model of
+  Ollama's gets no MCP tools). A server can be connected, disconnected,
+  reconnected and signed in to; nothing can be added or removed, and a
+  server's tools or error can't be opened (no chevrons). What is
+  disconnected stays so for that folder in every later Claude Code
+  there, as Claude Code's own `/mcp` keeps it; with no folder open
+  nothing can be changed. Opening the sheet starts a Claude Code in the
+  folder (its hooks and servers run; about 4 s until the list, with the
+  owner's servers) at every opening, nothing kept between; while a
+  conversation is under way that is a second one in the same folder,
+  and the conversation's own is only told what was done in the sheet
+  (a change made by Claude Code's own `/mcp` elsewhere, or a server
+  that failed there, is not seen). A conversation started later starts
+  with the servers as Claude Code has them then. Signing in: the
+  requests and their answers were read from the real Claude Code
+  2.1.348 from a probe (toggle, reconnect and the page asked for, of a
+  server of the user's and of connectors of claude.ai's; a connector
+  said to need a sign-in was connected by reaching it again), but no
+  sign-in was ever finished in a browser: that the server is reached
+  after the page comes back, the wait and its end were only tried
+  against a stand-in. The page is opened without asking; a sign-in
+  given up in the browser is waited for until Cancel or 3 minutes. The
+  buttons were clicked only in the headless window, in the dark
+  colours. A project server Claude Code has not been told to trust is
+  listed as it says. The rows have no keys (no arrows, no Enter) and
+  the filter has the palette's limits (raw keys, no selection). The
+  list is asked when the sheet opens, after a change and while a
+  server connects, not again after. While the sheet is open, the
+  conversation is out of sight under it, a card that asks Allow or
+  Deny too. The menu of providers opens where it was clicked, partly
+  over the ×. In a list of sessions dragged narrow the row's name is
+  cut.
 - Export: only what was asked and answered, with no date and no name
   of the model. Pictures are not exported (a message of pictures alone
   is "(a picture)"; pictures said with words are left out without a

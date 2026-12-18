@@ -18,6 +18,7 @@ pub mod claude;
 mod files;
 mod http;
 pub mod ollama;
+pub mod servers;
 
 use std::{
     collections::HashSet,
@@ -228,6 +229,19 @@ pub enum Event {
     /// What an agent was told, by whoever started it: only ever inside
     /// [`Event::Subagent`].
     Told { text: String },
+    /// The MCP servers the provider runs for the model, as they are now
+    /// ([`Session::ask_servers`]), or why it could not say.
+    Servers(Result<Vec<servers::Server>, String>),
+    /// The provider did what was asked of a server by `request`
+    /// ([`Session::change_server`] gave that), or why not. What the
+    /// server is now is asked apart.
+    ServerChanged {
+        request: String,
+        done: Result<(), String>,
+    },
+    /// What the user is to do to sign in to a server
+    /// ([`Session::sign_in_to_server`]), or why they can't.
+    ServerSignIn(Result<servers::SignIn, String>),
 }
 
 /// How an agent ended.
@@ -454,6 +468,38 @@ impl Session {
     pub fn set_effort(&self, effort: Option<&str>) {
         match &self.backend {
             Backend::Claude(process) => process.set_effort(effort),
+            Backend::Ollama(_) => {}
+        }
+    }
+
+    /// Asks which MCP servers the provider runs for the model, which it
+    /// says as an [`Event::Servers`]. Nothing of a provider that runs
+    /// none (Ollama).
+    pub fn ask_servers(&self) {
+        match &self.backend {
+            Backend::Claude(process) => process.ask_servers(),
+            Backend::Ollama(_) => {}
+        }
+    }
+
+    /// Has the provider turn its server `name` on or off, or reach it
+    /// again, which it says as an [`Event::ServerChanged`] with the key
+    /// given back here (answers come later, and not in order). Claude Code
+    /// keeps a server turned off for the folder it runs in. Nothing of a
+    /// provider that runs none (Ollama).
+    pub fn change_server(&self, name: &str, change: servers::Change) -> String {
+        match &self.backend {
+            Backend::Claude(process) => process.change_server(name, change),
+            Backend::Ollama(_) => String::new(),
+        }
+    }
+
+    /// Asks the provider how the user signs in to its server `name`,
+    /// which it says as an [`Event::ServerSignIn`], and waits for them to
+    /// have. Nothing of a provider that runs none (Ollama).
+    pub fn sign_in_to_server(&self, name: &str) {
+        match &self.backend {
+            Backend::Claude(process) => process.sign_in_to_server(name),
             Backend::Ollama(_) => {}
         }
     }

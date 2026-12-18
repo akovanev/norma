@@ -82,6 +82,9 @@ impl AssistantPanel {
     /// what is open now (a folder was added, the workspace was saved).
     pub fn set_place(&mut self, folder: Option<PathBuf>, key: Option<Key>, cx: &mut Context<Self>) {
         if self.folder != folder {
+            // The sheet of MCP servers asks a Claude Code in the folder
+            // that was open.
+            self.servers = None;
             let now = cx.background_executor().now();
             // A provider that works in a folder works in the one it was
             // started in: it is ended, and the next message starts it in
@@ -127,6 +130,8 @@ impl AssistantPanel {
         }
         self.listed = Listing::Unknown;
         self.history_error = None;
+        // The sheet of MCP servers asks a Claude Code in this folder.
+        self.servers = None;
         // What was allowed was allowed while this was open, and the
         // commands said were this folder's.
         self.leave.forget();
@@ -581,13 +586,15 @@ impl AssistantPanel {
     /// open, shown when its heading is clicked. The list is read, on a
     /// background thread, when it is drawn and not known: at first, and
     /// after something else was opened. Under them all, at the bottom
-    /// and under a line, the agents at work (`agents.rs`).
+    /// and under a line, the row that opens the MCP servers
+    /// (`servers.rs`) and the agents at work (`agents.rs`).
     pub fn render_sessions(&mut self, cx: &mut Context<Self>) -> Div {
         if self.listed == Listing::Unknown {
             self.read_history(cx);
         }
         let theme = theme();
-        // The agents at work are listed last, whatever is over them.
+        // What opens the sheet of MCP servers and the agents at work are
+        // listed last, under a line, whatever is over them.
         let agents = self.render_agents(cx);
         let alone = |note: Div| div().flex_1().min_h_0().child(note);
         let note = |text: &'static str| {

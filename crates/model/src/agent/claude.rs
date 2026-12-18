@@ -31,19 +31,37 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{AgentEnd, Event, Image, Inbox, Model, Options, Provider, locked, shown_answer, tool};
+use super::{
+    AgentEnd, Event, Image, Inbox, Model, Options, Provider, locked,
+    servers::{Change, Server, SignIn},
+    shown_answer, tool,
+};
 
 /// The tools that ask the user in the terminal's own screens.
 const TERMINAL_TOOLS: &str = "AskUserQuestion,EnterPlanMode,ExitPlanMode";
 /// The key of the request for what Claude Code offers, which its answer
 /// carries back.
 const INITIALIZE: &str = "norma-initialize";
+/// What the keys of the requests for the MCP servers start with
+/// ([`Process::next_request`] of `mcp`).
+const SERVERS: &str = "norma-mcp-";
+/// What the keys of the requests that change an MCP server start with
+/// ([`Process::next_request`] of `mcpset`): not with [`SERVERS`], or their
+/// answers, which carry nothing, would be taken for an empty list.
+const CHANGE: &str = "norma-mcpset-";
+/// And of the requests for where the user signs in to one (`mcpauth`).
+const SIGN_IN: &str = "norma-mcpauth-";
 /// How many of its last lines of errors an ending that failed says.
 const ERROR_LINES: usize = 8;
 /// How long, at most, an ending waits for the last of its errors to be read.
 const ERRORS_WAIT: Duration = Duration::from_secs(1);
 /// How long the models are waited for when only they are asked for.
 const MODELS_TIMEOUT: Duration = Duration::from_secs(30);
+/// How long, at most, the MCP servers are waited for when only they are
+/// asked for, while some are still being reached.
+pub const SERVERS_TIMEOUT: Duration = Duration::from_secs(15);
+/// How long is waited before asking again while some are being reached.
+pub const SERVERS_AGAIN: Duration = Duration::from_millis(700);
 
 /// What is said when the program is not there.
 pub const NOT_INSTALLED: &str = "Claude Code is not installed, or not where programs are looked for. \
@@ -100,7 +118,7 @@ impl Wire {
         };
         let kind = text(&said, "type").unwrap_or("");
         match kind {
-            "control_response" => return offer(said.get("response")),
+            "control_response" => return responded(said.get("response")),
             "control_request" => {
                 return match text(&said, "request_id") {
                     Some(request) => vec![asked(request, said.get("request"))],
@@ -492,15 +510,89 @@ fn asked(request: &str, asked: Option<&Value>) -> Heard {
     }
 }
 
-/// The commands and the models Claude Code says it offers, in its answer
-/// to [`INITIALIZE`]: the commands first.
-fn offer(answered: Option<&Value>) -> Vec<Heard> {
+/// What an answer to a request of ours says: what Claude Code offers, or
+/// which MCP servers it runs. Nothing of the rest.
+fn responded(answered: Option<&Value>) -> Vec<Heard> {
     let Some(answered) = answered else {
         return Vec::new();
     };
-    if text(answered, "request_id") != Some(INITIALIZE) {
-        return Vec::new();
+    match text(answered, "request_id") {
+        Some(INITIALIZE) => offer(answered),
+        Some(id) if id.starts_with(SERVERS) => vec![Heard::Event(Event::Servers(
+            match text(answered, "subtype") {
+                Some("success") => Ok(servers(answered.get("response"))),
+                // One too old to know the request says so.
+                _ => Err(text(answered, "error")
+                    .unwrap_or("Claude Code did not say which MCP servers it has")
+                    .to_string()),
+            },
+        ))],
+        Some(id) if id.starts_with(CHANGE) => vec![Heard::Event(Event::ServerChanged {
+            request: id.to_string(),
+            done: match text(answered, "subtype") {
+                Some("success") => Ok(()),
+                _ => Err(text(answered, "error")
+                    .unwrap_or("Claude Code did not say why")
+                    .to_string()),
+            },
+        })],
+        Some(id) if id.starts_with(SIGN_IN) => vec![Heard::Event(Event::ServerSignIn(match text(
+            answered, "subtype",
+        ) {
+            Some("success") => {
+                let said = answered.get("response");
+                let flag = |name: &str| {
+                    said.and_then(|said| said.get(name))
+                        .and_then(Value::as_bool)
+                        == Some(true)
+                };
+                Ok(SignIn {
+                    url: said
+                        .and_then(|said| text(said, "authUrl"))
+                        .filter(|url| !url.is_empty() && flag("requiresUserAction"))
+                        .map(str::to_string),
+                    hears: flag("callbackExpected"),
+                })
+            }
+            _ => Err(text(answered, "error")
+                .unwrap_or("Claude Code did not say why")
+                .to_string()),
+        }))],
+        _ => Vec::new(),
     }
+}
+
+/// The MCP servers in an answer to [`servers_request`]: what is shown of
+/// each, never how it is reached (`config`, which may hold a token). Those
+/// of claude.ai never connected to are the connectors the user could add,
+/// not ones they have, and are left out.
+fn servers(answer: Option<&Value>) -> Vec<Server> {
+    answer
+        .and_then(|answer| answer.get("mcpServers"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter(|server| server.get("neverConnected").and_then(Value::as_bool) != Some(true))
+        .filter_map(|server| {
+            Some(Server {
+                name: text(server, "name")
+                    .filter(|name| !name.is_empty())?
+                    .to_string(),
+                scope: text(server, "scope").unwrap_or("").to_string(),
+                source: text(server, "source").unwrap_or("").to_string(),
+                status: text(server, "status").unwrap_or("").to_string(),
+                tools: server
+                    .get("tools")
+                    .and_then(Value::as_array)
+                    .map_or(0, Vec::len),
+            })
+        })
+        .collect()
+}
+
+/// The commands and the models Claude Code says it offers, in its answer
+/// to [`INITIALIZE`]: the commands first.
+fn offer(answered: &Value) -> Vec<Heard> {
     let body = answered.get("response");
     let commands = commands(body.and_then(|body| body.get("commands")));
     let models = models(body.and_then(|body| body.get("models")));
@@ -617,6 +709,39 @@ fn request(id: &str, request: Value) -> String {
 
 fn initialize() -> String {
     request(INITIALIZE, json!({"subtype": "initialize"}))
+}
+
+/// What asks which MCP servers it runs, and how each is doing.
+fn servers_request(id: &str) -> String {
+    request(id, json!({"subtype": "mcp_status"}))
+}
+
+/// What has Claude Code turn its server `name` on or off, or reach it
+/// again: by the name `mcp_status` gave it.
+fn change_request(id: &str, name: &str, change: Change) -> String {
+    request(
+        id,
+        match change {
+            Change::Enable => json!({"subtype": "mcp_toggle", "serverName": name, "enabled": true}),
+            Change::Disable => {
+                json!({"subtype": "mcp_toggle", "serverName": name, "enabled": false})
+            }
+            // Reaching it again is the first of signing in; the page to
+            // sign in on is asked apart ([`sign_in_request`]).
+            Change::Reconnect | Change::SignIn => {
+                json!({"subtype": "mcp_reconnect", "serverName": name})
+            }
+        },
+    )
+}
+
+/// What asks Claude Code where the user signs in to its server `name`,
+/// and has it wait for them to.
+fn sign_in_request(id: &str, name: &str) -> String {
+    request(
+        id,
+        json!({"subtype": "mcp_authenticate", "serverName": name}),
+    )
 }
 
 /// What sets how hard the model thinks, for the conversation alone:
@@ -835,6 +960,27 @@ impl Process {
             &id,
             json!({"subtype": "set_model", "model": model}),
         ));
+    }
+
+    /// Asks which MCP servers it runs: said as an [`Event::Servers`].
+    pub(crate) fn ask_servers(&self) {
+        let id = self.next_request("mcp");
+        self.write(servers_request(&id));
+    }
+
+    /// Turns its server `name` on or off, or reaches it again: said as an
+    /// [`Event::ServerChanged`] with the key given back.
+    pub(crate) fn change_server(&self, name: &str, change: Change) -> String {
+        let id = self.next_request("mcpset");
+        self.write(change_request(&id, name, change));
+        id
+    }
+
+    /// Asks where the user signs in to its server `name`: said as an
+    /// [`Event::ServerSignIn`].
+    pub(crate) fn sign_in_to_server(&self, name: &str) {
+        let id = self.next_request("mcpauth");
+        self.write(sign_in_request(&id, name));
     }
 
     /// Has it think as hard as `effort` says from the next turn on, or
@@ -1901,5 +2047,151 @@ echo 'bye' >&2
             heard.as_slice(),
             [Event::Commands(commands)] if commands.len() == 1 && commands[0].name == "compact"
         ));
+    }
+
+    // As Claude Code 2.1.348 answered `mcp_status`, with made-up servers
+    // and the long parts cut.
+    #[test]
+    fn the_mcp_servers_are_read_without_how_they_are_reached() {
+        let mut wire = Wire::default();
+        let heard = events(
+            &mut wire,
+            &[
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-mcp-3","response":{"mcpServers":[{"name":"plugin:shop:shop","status":"needs-auth","config":{"type":"http","url":"https://mcp.example.com/mcp"},"transport":"http","scope":"dynamic","source":"plugin"},{"name":"tracker","status":"connected","serverInfo":{"name":"Tracker","version":"1.0.0"},"transport":"http","urlHost":"tracker.example.com","scope":"user","source":"user","config":{"type":"http","url":"https://tracker.example.com","headers":{"Authorization":"Bearer secret-token"}},"tools":[{"name":"find","annotations":{}},{"name":"file","annotations":{}}]},{"name":"claude.ai Calendar","status":"pending","transport":"claudeai-proxy","sessionProxied":true,"scope":"claudeai","source":"claudeai","config":{"type":"claudeai-proxy","url":"https://example.com","id":"x"},"tools":[]},{"name":"claude.ai Boards","status":"needs-auth","transport":"claudeai-proxy","neverConnected":true,"scope":"claudeai","source":"claudeai"},{"status":"connected","scope":"user"},{"name":"bare"}]}}}"#,
+            ],
+        );
+        let server = |name: &str, scope: &str, source: &str, status: &str, tools| Server {
+            name: name.to_string(),
+            scope: scope.to_string(),
+            source: source.to_string(),
+            status: status.to_string(),
+            tools,
+        };
+        assert_eq!(
+            heard,
+            [Event::Servers(Ok(vec![
+                server("plugin:shop:shop", "dynamic", "plugin", "needs-auth", 0),
+                server("tracker", "user", "user", "connected", 2),
+                server("claude.ai Calendar", "claudeai", "claudeai", "pending", 0),
+                server("bare", "", "", "", 0),
+            ]))]
+        );
+        assert!(!format!("{heard:?}").contains("secret-token"));
+    }
+
+    #[test]
+    fn a_claude_code_that_knows_no_mcp_status_says_why() {
+        let mut wire = Wire::default();
+        let heard = events(
+            &mut wire,
+            &[
+                r#"{"type":"control_response","response":{"subtype":"error","request_id":"norma-mcp-1","error":"Unsupported control request subtype: mcp_status"}}"#,
+                // An answer to anything else of ours says nothing.
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-effort-2","response":{}}}"#,
+            ],
+        );
+        assert_eq!(
+            heard,
+            [Event::Servers(Err(
+                "Unsupported control request subtype: mcp_status".to_string()
+            ))]
+        );
+    }
+
+    // As Claude Code 2.1.348 answered `mcp_authenticate`: of a server of
+    // the user's, whose page comes back to Claude Code itself, and of a
+    // connector of claude.ai's, signed in to there; with made-up hosts.
+    #[test]
+    fn where_to_sign_in_is_said_and_why_not() {
+        let mut wire = Wire::default();
+        assert_eq!(
+            events(
+                &mut wire,
+                &[
+                    r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-mcpauth-7","response":{"authUrl":"https://api.example.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A64039%2Fcallback","requiresUserAction":true,"callbackExpected":true,"redirectScheme":"localhost","state":"x","callbackPort":64039}}}"#,
+                    r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-mcpauth-8","response":{"authUrl":"https://claude.example.com/mcp/start-auth/mcpsrv_1","requiresUserAction":true,"callbackExpected":false}}}"#,
+                    r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-mcpauth-9","response":{"requiresUserAction":false}}}"#,
+                    r#"{"type":"control_response","response":{"subtype":"error","request_id":"norma-mcpauth-10","error":"Server not found: nope"}}"#,
+                ],
+            ),
+            [
+                Event::ServerSignIn(Ok(SignIn {
+                    url: Some("https://api.example.com/oauth/authorize?response_type=code&redirect_uri=http%3A%2F%2Flocalhost%3A64039%2Fcallback".to_string()),
+                    hears: true,
+                })),
+                Event::ServerSignIn(Ok(SignIn {
+                    url: Some("https://claude.example.com/mcp/start-auth/mcpsrv_1".to_string()),
+                    hears: false,
+                })),
+                Event::ServerSignIn(Ok(SignIn {
+                    url: None,
+                    hears: false,
+                })),
+                Event::ServerSignIn(Err("Server not found: nope".to_string())),
+            ]
+        );
+        let asked: Value =
+            serde_json::from_str(&sign_in_request("norma-mcpauth-7", "tracker")).unwrap();
+        assert_eq!(asked["request"]["subtype"], "mcp_authenticate");
+        assert_eq!(asked["request"]["serverName"], "tracker");
+        assert!(!"norma-mcpauth-7".starts_with(SERVERS));
+        assert!(!"norma-mcpauth-7".starts_with(CHANGE));
+        // Signing in starts by reaching the server again.
+        let first: Value =
+            serde_json::from_str(&change_request("norma-mcpset-1", "tracker", Change::SignIn))
+                .unwrap();
+        assert_eq!(first["request"]["subtype"], "mcp_reconnect");
+    }
+
+    // As Claude Code 2.1.348 answered `mcp_toggle` and `mcp_reconnect`.
+    #[test]
+    fn what_was_done_to_a_server_is_said_and_why_not() {
+        let mut wire = Wire::default();
+        assert_eq!(
+            events(
+                &mut wire,
+                &[
+                    r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-mcpset-5","response":null}}"#,
+                    r#"{"type":"control_response","response":{"subtype":"error","request_id":"norma-mcpset-6","error":"Server not found: nope"}}"#,
+                ],
+            ),
+            [
+                Event::ServerChanged {
+                    request: "norma-mcpset-5".to_string(),
+                    done: Ok(()),
+                },
+                Event::ServerChanged {
+                    request: "norma-mcpset-6".to_string(),
+                    done: Err("Server not found: nope".to_string()),
+                },
+            ]
+        );
+    }
+
+    #[test]
+    fn a_change_is_asked_by_the_name_and_a_key_of_its_own() {
+        let asked = |change| -> Value {
+            serde_json::from_str(&change_request("norma-mcpset-2", "claude.ai Mail", change))
+                .unwrap()
+        };
+        let off = asked(Change::Disable);
+        assert_eq!(off["request_id"], "norma-mcpset-2");
+        assert_eq!(off["request"]["subtype"], "mcp_toggle");
+        assert_eq!(off["request"]["serverName"], "claude.ai Mail");
+        assert_eq!(off["request"]["enabled"], false);
+        assert_eq!(asked(Change::Enable)["request"]["enabled"], true);
+        let again = asked(Change::Reconnect);
+        assert_eq!(again["request"]["subtype"], "mcp_reconnect");
+        assert_eq!(again["request"]["serverName"], "claude.ai Mail");
+        assert!(!"norma-mcpset-2".starts_with(SERVERS));
+    }
+
+    #[test]
+    fn the_servers_are_asked_for_by_a_key_of_their_own() {
+        let asked: Value = serde_json::from_str(&servers_request("norma-mcp-4")).unwrap();
+        assert_eq!(asked["type"], "control_request");
+        assert_eq!(asked["request_id"], "norma-mcp-4");
+        assert_eq!(asked["request"]["subtype"], "mcp_status");
+        assert!("norma-mcp-4".starts_with(SERVERS));
     }
 }

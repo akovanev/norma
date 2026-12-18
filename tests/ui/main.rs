@@ -29,6 +29,7 @@ mod reopening;
 mod resizing;
 mod searching;
 mod selecting;
+mod servers;
 mod source_control;
 mod splitting;
 mod svg;
@@ -346,6 +347,11 @@ fn main() {
         (
             "agents: how hard a model thinks, chosen beside it",
             agents::effort,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: the MCP servers, connected, disconnected and signed in to",
+            servers::listed,
         ),
         (
             "assistant: links to files, lines and names in the code",

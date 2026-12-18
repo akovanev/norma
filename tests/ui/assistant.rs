@@ -31,7 +31,7 @@ use crate::harness::{ASSISTANT_WIDTH, EDITOR_RIGHT, SIDEBAR_LEFT, Ui, shortcut};
 const WINDOW: (f32, f32) = (900., 560.);
 const PANEL_WIDTH: f32 = ASSISTANT_WIDTH;
 const PANEL_LEFT: f32 = 0.;
-const PANEL_RIGHT: f32 = PANEL_LEFT + PANEL_WIDTH;
+pub(crate) const PANEL_RIGHT: f32 = PANEL_LEFT + PANEL_WIDTH;
 /// The row of tabs: under the menu bar.
 const TABS_Y: f32 = 28. + 15.;
 const FIRST_TAB: (f32, f32) = (PANEL_LEFT + 30., TABS_Y);

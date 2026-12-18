@@ -1,5 +1,5 @@
-// Draws Norma's icon: a set square (Latin *norma*) among the stars, with
-// a star on each corner, as the constellation Norma is drawn.
+// Draws Norma's icon: the constellation Norma (Latin for a set square)
+// among the stars, its four stars joined as star charts draw it.
 //
 //     swift assets/icon/draw.swift assets/icon/norma.png
 //
@@ -71,91 +71,60 @@ for _ in 0..<80 {
     ctx.fillEllipse(in: CGRect(x: x - r, y: y - r, width: 2 * r, height: 2 * r))
 }
 
-// The set square (a norma), with y going up: the right angle at the
-// bottom left, the legs `leg` long and the band `band` wide.
-let corner = CGPoint(x: 252, y: 232)
-let leg: CGFloat = 540
-let band: CGFloat = 132
-let root2 = CGFloat(2).squareRoot()
-let inner = corner.x + band
-let innerLeg = leg - band * (1 + root2)
+// The constellation Norma as it is drawn on star charts: four stars joined
+// in a lopsided four-sided figure, with y going up, from the top left round
+// to the bottom left, as in a photograph of the sky scaled up to the plate.
+let corners = [
+    CGPoint(x: 285, y: 774),
+    CGPoint(x: 694, y: 792),
+    CGPoint(x: 783, y: 231),
+    CGPoint(x: 240, y: 392),
+]
+let figure = CGMutablePath()
+figure.addLines(between: corners)
+figure.closeSubpath()
 
-let triangle = CGMutablePath()
-triangle.move(to: corner)
-triangle.addLine(to: CGPoint(x: corner.x + leg, y: corner.y))
-triangle.addLine(to: CGPoint(x: corner.x, y: corner.y + leg))
-triangle.closeSubpath()
-let hole = CGMutablePath()
-hole.move(to: CGPoint(x: inner, y: corner.y + band))
-hole.addLine(to: CGPoint(x: inner + innerLeg, y: corner.y + band))
-hole.addLine(to: CGPoint(x: inner, y: corner.y + band + innerLeg))
-hole.closeSubpath()
-let square = CGMutablePath()
-square.addPath(triangle)
-square.addPath(hole)
+// A faint light inside, so the figure still reads at the smallest sizes.
+ctx.addPath(figure)
+ctx.setFillColor(color(0x9cc4ff, 0.08))
+ctx.fillPath()
 
-// Its shadow on the plate.
+// The lines, silver with a touch of the sky's blue, lit from the top left,
+// glowing a little.
 ctx.saveGState()
-ctx.setShadow(offset: CGSize(width: 0, height: -14), blur: 30, color: color(0x000000, 0.55))
-ctx.addPath(square)
-ctx.setFillColor(color(0xf0a63a))
-ctx.fillPath(using: .evenOdd)
+ctx.setShadow(offset: .zero, blur: 26, color: color(0x9cc4ff, 0.8))
+ctx.addPath(figure)
+ctx.setLineWidth(22)
+ctx.setLineJoin(.round)
+ctx.setStrokeColor(color(0xd4def0))
+ctx.strokePath()
 ctx.restoreGState()
 
-// Brass, lit from the top left.
 ctx.saveGState()
-ctx.addPath(square)
-ctx.clip(using: .evenOdd)
-let brass = CGGradient(
+ctx.addPath(figure)
+ctx.setLineWidth(22)
+ctx.setLineJoin(.round)
+ctx.replacePathWithStrokedPath()
+ctx.clip()
+let silver = CGGradient(
     colorsSpace: space,
-    colors: [color(0xffd884), color(0xf5aa3c), color(0xd9781c)] as CFArray,
+    colors: [color(0xffffff), color(0xd4def0), color(0x8fa3c4)] as CFArray,
     locations: [0, 0.5, 1])!
 ctx.drawLinearGradient(
-    brass, start: CGPoint(x: corner.x, y: corner.y + leg),
-    end: CGPoint(x: corner.x + leg, y: corner.y), options: [])
-
-// The marks of a rule along both legs.
-ctx.setLineCap(.butt)
-ctx.setStrokeColor(color(0x5a3108, 0.75))
-let step: CGFloat = 36
-var n = 1
-var along = step
-while along < leg - band * 1.9 {
-    let long: CGFloat = n % 5 == 0 ? 58 : (n % 5 == 2 || n % 5 == 3 ? 30 : 40)
-    ctx.setLineWidth(n % 5 == 0 ? 7 : 5)
-    ctx.move(to: CGPoint(x: corner.x + band + along, y: corner.y))
-    ctx.addLine(to: CGPoint(x: corner.x + band + along, y: corner.y + long))
-    ctx.move(to: CGPoint(x: corner.x, y: corner.y + band + along))
-    ctx.addLine(to: CGPoint(x: corner.x + long, y: corner.y + band + along))
-    ctx.strokePath()
-    along += step
-    n += 1
-}
-
-// A light edge along the hypotenuse and the inside, as of a bevel.
-ctx.setLineWidth(8)
-ctx.setStrokeColor(color(0xffffff, 0.35))
-ctx.move(to: CGPoint(x: corner.x + leg, y: corner.y))
-ctx.addLine(to: CGPoint(x: corner.x, y: corner.y + leg))
-ctx.strokePath()
+    silver, start: CGPoint(x: 200, y: 830), end: CGPoint(x: 830, y: 200), options: [])
 ctx.restoreGState()
 
-ctx.addPath(square)
-ctx.setStrokeColor(color(0x7a4210, 0.6))
-ctx.setLineWidth(3)
-ctx.setLineJoin(.round)
-ctx.strokePath()
-
-// The stars of the constellation Norma, one on each corner of the square.
+// The four stars, one on each corner.
 struct Star {
     let at: CGPoint
     let radius: CGFloat
     let tint: UInt32
 }
 let stars = [
-    Star(at: corner, radius: 30, tint: 0xdbe6ff),
-    Star(at: CGPoint(x: corner.x + leg, y: corner.y), radius: 26, tint: 0x9cc4ff),
-    Star(at: CGPoint(x: corner.x, y: corner.y + leg), radius: 34, tint: 0xffe2b0),
+    Star(at: corners[0], radius: 34, tint: 0xeef3ff),
+    Star(at: corners[1], radius: 28, tint: 0xdbe6ff),
+    Star(at: corners[2], radius: 32, tint: 0x9cc4ff),
+    Star(at: corners[3], radius: 26, tint: 0xdbe6ff),
 ]
 for star in stars {
     // The light around the star, then the star itself.
@@ -176,7 +145,7 @@ for star in stars {
 
 ctx.restoreGState()
 
-// A thin light edge, so the square stands out on a dark Dock.
+// A thin light edge, so the plate stands out on a dark Dock.
 ctx.addPath(shape)
 ctx.setStrokeColor(color(0xffffff, 0.10))
 ctx.setLineWidth(3)

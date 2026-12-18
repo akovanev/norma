@@ -99,8 +99,7 @@ impl Editor {
             Some(lines) => lines.clone(),
             None => tab.rows.folded().to_vec(),
         };
-        let caret = tab.pending.map(Selection::caret);
-        let selection = caret.unwrap_or(tab.selection);
+        let selection = tab.pending.unwrap_or(tab.selection);
         Some(TabEntry {
             path: file.path.clone(),
             preview: false,

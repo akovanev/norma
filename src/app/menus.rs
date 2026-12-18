@@ -186,6 +186,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Newline, editor),
         KeyBinding::new("shift-enter", Newline, editor),
         KeyBinding::new("tab", Indent, editor),
+        KeyBinding::new("shift-tab", Outdent, editor),
         KeyBinding::new("escape", CloseFind, editor),
         KeyBinding::new("pageup", PageUp, editor),
         KeyBinding::new("pagedown", PageDown, editor),
@@ -201,11 +202,6 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", SendMessage, message),
         KeyBinding::new("shift-enter", Newline, message),
         KeyBinding::new("escape", StopAgent, message),
-        KeyBinding::new(
-            main("alt-backspace", "ctrl-backspace"),
-            DeleteWordLeft,
-            message,
-        ),
     ]);
     // While the menu of commands over the message shows some, the arrows
     // move through it, Tab and Enter take from it and Escape puts it
@@ -362,6 +358,8 @@ fn caret_bindings(context: Option<&'static str>, mac: bool) -> Vec<KeyBinding> {
     ];
     if mac {
         bindings.extend([
+            KeyBinding::new("alt-backspace", DeleteWordLeft, context),
+            KeyBinding::new("alt-delete", DeleteWordRight, context),
             KeyBinding::new("alt-left", MoveWordLeft, context),
             KeyBinding::new("alt-right", MoveWordRight, context),
             KeyBinding::new("alt-shift-left", SelectWordLeft, context),
@@ -377,6 +375,8 @@ fn caret_bindings(context: Option<&'static str>, mac: bool) -> Vec<KeyBinding> {
         ]);
     } else {
         bindings.extend([
+            KeyBinding::new("ctrl-backspace", DeleteWordLeft, context),
+            KeyBinding::new("ctrl-delete", DeleteWordRight, context),
             KeyBinding::new("ctrl-left", MoveWordLeft, context),
             KeyBinding::new("ctrl-right", MoveWordRight, context),
             KeyBinding::new("ctrl-shift-left", SelectWordLeft, context),

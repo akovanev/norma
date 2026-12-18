@@ -641,7 +641,10 @@ impl Editor {
             let Some(tab) = pane.tabs.get_mut(active) else {
                 continue;
             };
-            let caret = tab.pending.unwrap_or(tab.selection.head).line;
+            let caret = tab
+                .pending
+                .map_or(tab.selection.head, |pending| pending.head)
+                .line;
             let top = tab.top_line();
             let line = match tab.followed {
                 Some((before, _)) if before != caret => {

@@ -23,7 +23,9 @@ impl Editor {
     /// to. None for a comparison, which is not a file.
     pub fn place(&self) -> Option<Place> {
         let (tab, file) = self.shown()?;
-        let position = tab.pending.unwrap_or(tab.selection.head);
+        let position = tab
+            .pending
+            .map_or(tab.selection.head, |pending| pending.head);
         Some(Place::new(file.path.clone(), position))
     }
 
@@ -43,15 +45,28 @@ impl Editor {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.go_to_range(path, Selection::caret(position), window, cx);
+    }
+
+    /// Shows the file at `path` with `selection` selected, the caret at
+    /// its head, and gives it the keyboard: what Find in Files found.
+    /// Where the caret was can be gone back to.
+    pub fn go_to_range(
+        &mut self,
+        path: PathBuf,
+        selection: Selection,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.leave_place();
-        self.jump(path, position, window, cx);
+        self.jump(path, selection, window, cx);
     }
 
     /// Goes back to where the caret was before it last went elsewhere.
     pub fn go_back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.place();
         if let Some(place) = self.history.back(current) {
-            self.jump(place.path, place.position, window, cx);
+            self.jump(place.path, Selection::caret(place.position), window, cx);
         }
     }
 
@@ -59,7 +74,7 @@ impl Editor {
     pub fn go_forward(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let current = self.place();
         if let Some(place) = self.history.forward(current) {
-            self.jump(place.path, place.position, window, cx);
+            self.jump(place.path, Selection::caret(place.position), window, cx);
         }
     }
 
@@ -113,12 +128,12 @@ impl Editor {
     }
 
     /// Shows the file `path` in the active pane, without remembering where
-    /// the caret was, and puts its caret at `position`, or will once the
-    /// file has been read.
+    /// the caret was, and selects `selection` in it, or will once the file
+    /// has been read.
     fn jump(
         &mut self,
         path: PathBuf,
-        position: Position,
+        selection: Selection,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -131,10 +146,15 @@ impl Editor {
             Some(buffer) => {
                 // What is typed next is an undo step of its own.
                 buffer.close_undo_group();
-                tab.selection = Selection::caret(buffer.clamp(position));
+                tab.selection = Selection {
+                    anchor: buffer.clamp(selection.anchor),
+                    head: buffer.clamp(selection.head),
+                };
                 tab.pending = None;
+                // The caret is never left in a line that is folded away.
+                tab.rows.reveal(buffer, tab.selection.head.line, cx);
             }
-            None => tab.pending = Some(position),
+            None => tab.pending = Some(selection),
         }
         tab.center = true;
         self.forget_gesture();

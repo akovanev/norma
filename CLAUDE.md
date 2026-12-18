@@ -310,7 +310,7 @@ both (`default-members`).
     and their tabs, opening, drawing), `panes.rs` (splitting, going from
     pane to pane, moving tabs between them), `tabs.rs` (the row of tabs
     above the text, dragging them, and the menu of a tab: Close, Close
-    Others, Close All), `rows.rs` (the rows the text is
+    Others, Close All, Copy Path), `rows.rs` (the rows the text is
     drawn in, wrapped or not, and places on screen), `saving.rs`
     (auto-save, Save, closing, quitting), `commands.rs` (keys, mouse,
     clipboard; a double click selects a word, a triple click a line, and
@@ -1538,8 +1538,7 @@ paragraph does not count. What is not found is said in the palette. Several file
 without asking. Whether code is a link is guessed from its text: any
 `CamelCase`, `snake_case` or `name()` is drawn as one, though it may be
 declared nowhere, and a plain word (`render`) is not, though it may be.
-Range ends (`#L10-L20`) are dropped. The first click of a double click
-follows the link. The model chosen, the panel's width,
+The first click of a double click follows the link. The model chosen, the panel's width,
   whether the sessions, the editor or the sidebar are shown, and which
   chats were open are not remembered. Shown as the app starts,
   beside the sessions' 280 and the sidebar's 260, it shares what is
@@ -1582,10 +1581,8 @@ follows the link. The model chosen, the panel's width,
   newer question, only the reading of them. What was found is not
   looked for again when files change on disk or are edited, only when
   something is typed, a toggle or Enter is pressed, or the folders
-  change. Going to a place puts the caret at its start; the text found
-  is not selected. No keys move through the results (no F4, no arrows),
-  and they have no line numbers. In a narrow sidebar the switch cuts
-  SEARCH off. Only seen in the headless window: the native Edit menu
+  change. No keys move through the results (no F4, no arrows). In a
+  narrow sidebar the switch cuts SEARCH off. Only seen in the headless window: the native Edit menu
   item, the real key chord and the light theme were never seen.
 - Recent: at most 10, never pruned of what is gone until it is opened.
   The native Open Recent submenu on macOS was only compile-checked, never
@@ -1686,10 +1683,9 @@ follows the link. The model chosen, the panel's width,
   overwritten or discarded; there is no way to compare or merge.
 - Ctrl+Tab goes round the tabs in order, not by most recently used as in
   VS Code. A dragged tab can't be dropped between two tabs, only onto one,
-  and the row does not scroll while dragging. The menu of a tab has
-  only Close, Close Others and Close All: no Close to the Right, Close
-  Saved, Copy Path or Reveal, no keys and no items in the File menu.
-  Close Others asks about each file that can't be saved (several such
+  and the row does not scroll while dragging. The menu of a tab has no
+  keys and no items in the File menu. Close Others asks about each
+  file that can't be saved (several such
   files at once was never tried: one prompt each is started together);
   Close All, as when other folders are opened, leaves such a file
   open, marked, without asking. Closing a file closes its previews, so
@@ -1715,9 +1711,8 @@ follows the link. The model chosen, the panel's width,
   after the change.
 - With Word Wrap on, every line is looked at again after each change, on
   the UI thread (only lines too long for a row are measured). Wrapped rows
-  are not indented like the start of their line. Home and End go to the
-  ends of the line, not of the row. Text of a width the fonts give no
-  exact answer for (some scripts) may wrap a little early or late.
+  are not indented like the start of their line. Text of a width the
+  fonts give no exact answer for (some scripts) may wrap a little early or late.
 - The sidebar's name field (New, Rename), the find bar's fields and the
   field of Find in Files read raw key presses: no dead keys or input
   methods, no undo. The name field has no selection and no paste. In
@@ -1780,8 +1775,7 @@ follows the link. The model chosen, the panel's width,
   keyboard, and Ctrl+Shift+- on macOS is bound as `ctrl-_` from reading
   GPUI's source; the native Go menu was not seen.
 - Idle memory is about 98 MB in release and has not been profiled.
-- Not built yet: Shift+Tab, word delete, drag auto-scroll, file
-  cut/copy/paste.
+- Not built yet: drag auto-scroll, file cut/copy/paste.
 - A word, for a double click, is a run of letters, digits and `_` (any
   script), as for Alt+arrows: `camelCase` is one word and `a.b` three.
   A triple click on a folded line takes what is folded under it too.

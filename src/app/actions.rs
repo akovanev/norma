@@ -51,7 +51,6 @@ actions!(
     [
         SendMessage,
         StopAgent,
-        DeleteWordLeft,
         // The menu of commands over the message.
         PreviousCommand,
         NextCommand,
@@ -70,8 +69,11 @@ actions!(
     [
         Backspace,
         Delete,
+        DeleteWordLeft,
+        DeleteWordRight,
         Newline,
         Indent,
+        Outdent,
         MoveLeft,
         MoveRight,
         MoveWordLeft,

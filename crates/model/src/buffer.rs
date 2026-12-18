@@ -18,6 +18,10 @@ pub const MAX_FILE_SIZE: u64 = 20 * 1024 * 1024;
 /// How many columns a tab character takes up when a line is drawn.
 pub const TAB_WIDTH: usize = 4;
 
+/// What Tab types in a file that does not indent with tabs, and so the
+/// most leading spaces Shift+Tab takes from a line.
+const INDENT_SPACES: &str = "    ";
+
 /// Lines are drawn cut off after this many characters, because laying out a
 /// line of megabytes would freeze the window. A file with such a line can be
 /// read but not edited: what is typed past the cut could not be seen.
@@ -445,6 +449,42 @@ impl Buffer {
         inserted_end
     }
 
+    /// Deletes what `selection` selects, or with nothing selected, back to
+    /// where [`Buffer::word_left`] would take the caret: the start of the
+    /// word before it, over any space, or at the start of a line the line
+    /// break before it. Returns where the caret goes. One undo step of its
+    /// own, never joined to the edits before or after it.
+    pub fn delete_word_left(&mut self, selection: Selection) -> Position {
+        let start = if selection.is_empty() {
+            self.word_left(selection.head)
+        } else {
+            selection.start()
+        };
+        self.delete_alone(start, selection.end())
+    }
+
+    /// Deletes what `selection` selects, or with nothing selected, on to
+    /// where [`Buffer::word_right`] would take the caret: the end of the
+    /// word after it, over any space, or at the end of a line the line
+    /// break after it. Returns where the caret goes. One undo step of its
+    /// own, as [`Buffer::delete_word_left`].
+    pub fn delete_word_right(&mut self, selection: Selection) -> Position {
+        let end = if selection.is_empty() {
+            self.word_right(selection.head)
+        } else {
+            selection.end()
+        };
+        self.delete_alone(selection.start(), end)
+    }
+
+    /// Deletes from `start` to `end` as an undo step of its own.
+    fn delete_alone(&mut self, start: Position, end: Position) -> Position {
+        self.close_undo_group();
+        let caret = self.replace(start, end, "");
+        self.close_undo_group();
+        caret
+    }
+
     /// Makes the next edit a new undo step. Call it when the caret is moved
     /// between edits.
     pub fn close_undo_group(&mut self) {
@@ -533,7 +573,51 @@ impl Buffer {
             .iter()
             .take(1000)
             .any(|line| line.text.starts_with('\t'));
-        if uses_tabs { "\t" } else { "    " }
+        if uses_tabs { "\t" } else { INDENT_SPACES }
+    }
+
+    /// Takes one level of indent from the start of every line `selection`
+    /// touches, as one step of undo: a leading tab, or up to as many
+    /// leading spaces as Tab types. Lines with no indent stay as they are.
+    /// A selection that ends at the very start of a line does not touch
+    /// that line. Returns the selection moved left by what was taken from
+    /// the line of each of its ends, so the same text stays selected.
+    pub fn outdent(&mut self, selection: Selection) -> Selection {
+        let (start, end) = (selection.start(), selection.end());
+        let last = if end.line > start.line && end.offset == 0 {
+            end.line - 1
+        } else {
+            end.line
+        };
+        let places: Vec<(usize, Range<usize>)> = (start.line..=last)
+            .filter_map(|line| {
+                let text = &self.lines[line].text;
+                let taken = if text.starts_with('\t') {
+                    1
+                } else {
+                    text.bytes()
+                        .take(INDENT_SPACES.len())
+                        .take_while(|byte| *byte == b' ')
+                        .count()
+                };
+                (taken > 0).then_some((line, 0..taken))
+            })
+            .collect();
+        if places.is_empty() {
+            return selection;
+        }
+        self.replace_each(&places, "");
+        let moved = |position: Position| {
+            let taken = places
+                .iter()
+                .find(|(line, _)| *line == position.line)
+                .map_or(0, |(_, range)| range.end);
+            Position::new(position.line, position.offset - taken.min(position.offset))
+        };
+        Selection {
+            anchor: moved(selection.anchor),
+            head: moved(selection.head),
+        }
     }
 
     fn with_file_line_endings(&self, text: &str) -> String {
@@ -908,6 +992,135 @@ mod tests {
         assert_eq!(lines(&buffer), ["abc"]);
     }
 
+    // ---- Outdenting ----
+
+    #[test]
+    fn outdent_takes_a_tab_or_a_level_of_spaces() {
+        let mut buffer = Buffer::new("\t\tx\n      y\n  z\nw");
+        // A tab from a line indented with tabs.
+        let caret = Selection::caret(at(0, 3));
+        assert_eq!(buffer.outdent(caret), Selection::caret(at(0, 2)));
+        assert_eq!(lines(&buffer), ["\tx", "      y", "  z", "w"]);
+        // Four of six spaces.
+        assert_eq!(
+            buffer.outdent(Selection::caret(at(1, 7))),
+            Selection::caret(at(1, 3))
+        );
+        assert_eq!(buffer.line(1), "  y");
+        // Fewer spaces than a level: all of them.
+        assert_eq!(
+            buffer.outdent(Selection::caret(at(2, 3))),
+            Selection::caret(at(2, 1))
+        );
+        assert_eq!(buffer.line(2), "z");
+        // No indent: nothing changes, and nothing is there to undo.
+        let mut plain = Buffer::new("w");
+        let caret = Selection::caret(at(0, 1));
+        assert_eq!(plain.outdent(caret), caret);
+        assert!(!plain.is_dirty());
+        assert!(plain.undo().is_none());
+    }
+
+    #[test]
+    fn outdent_takes_one_level_from_mixed_indents() {
+        // Spaces before a tab: only the spaces; a tab before spaces: only
+        // the tab.
+        let mut buffer = Buffer::new("  \tx\n\t  y");
+        buffer.outdent(Selection {
+            anchor: at(0, 0),
+            head: at(1, 4),
+        });
+        assert_eq!(lines(&buffer), ["\tx", "  y"]);
+    }
+
+    #[test]
+    fn outdent_of_several_lines_keeps_the_same_text_selected() {
+        let original = "    one\r\ntwo\n\tthree\n  four\nfive";
+        let mut buffer = Buffer::new(original);
+        let selection = Selection {
+            anchor: at(0, 6),
+            head: at(3, 3),
+        };
+        let selected = buffer.text_between(selection.start(), selection.end());
+        let after = buffer.outdent(selection);
+        assert_eq!(lines(&buffer), ["one", "two", "three", "four", "five"]);
+        assert_eq!(
+            after,
+            Selection {
+                anchor: at(0, 2),
+                head: at(3, 1),
+            }
+        );
+        // The line endings between stay as they were.
+        assert_eq!(buffer.to_file_contents(), "one\r\ntwo\nthree\nfour\nfive");
+        // Backwards too: the anchor and the head each move by their line.
+        let mut buffer = Buffer::new(original);
+        let after = buffer.outdent(Selection {
+            anchor: at(3, 3),
+            head: at(0, 6),
+        });
+        assert_eq!(after.anchor, at(3, 1));
+        assert_eq!(after.head, at(0, 2));
+        assert_eq!(
+            buffer.text_between(after.start(), after.end()),
+            selected.replace("\n\tthree", "\nthree").replace("  f", "f")
+        );
+    }
+
+    #[test]
+    fn outdent_leaves_the_line_a_selection_ends_at_the_start_of() {
+        let mut buffer = Buffer::new("\ta\n\tb\n\tc");
+        let after = buffer.outdent(Selection {
+            anchor: at(0, 0),
+            head: at(2, 0),
+        });
+        assert_eq!(lines(&buffer), ["a", "b", "\tc"]);
+        assert_eq!(
+            after,
+            Selection {
+                anchor: at(0, 0),
+                head: at(2, 0),
+            }
+        );
+    }
+
+    #[test]
+    fn outdent_with_the_caret_inside_the_indent_goes_to_the_line_start() {
+        let mut buffer = Buffer::new("      x");
+        let after = buffer.outdent(Selection {
+            anchor: at(0, 2),
+            head: at(0, 5),
+        });
+        assert_eq!(buffer.line(0), "  x");
+        assert_eq!(
+            after,
+            Selection {
+                anchor: at(0, 0),
+                head: at(0, 1),
+            }
+        );
+    }
+
+    #[test]
+    fn outdent_is_one_undo_step() {
+        let original = "\tone\n    two\nthree";
+        let mut buffer = Buffer::new(original);
+        // Typing just before is a step of its own.
+        type_at(&mut buffer, at(2, 5), "!");
+        buffer.outdent(Selection {
+            anchor: at(0, 0),
+            head: at(2, 6),
+        });
+        assert_eq!(lines(&buffer), ["one", "two", "three!"]);
+        buffer.undo().unwrap();
+        assert_eq!(lines(&buffer), ["\tone", "    two", "three!"]);
+        buffer.undo().unwrap();
+        assert_eq!(buffer.to_file_contents(), original);
+        buffer.redo().unwrap();
+        buffer.redo().unwrap();
+        assert_eq!(lines(&buffer), ["one", "two", "three!"]);
+    }
+
     #[test]
     fn splits_lines_on_unix_and_windows_endings() {
         assert_eq!(lines(&Buffer::new("a\nbb\r\nccc")), ["a", "bb", "ccc"]);
@@ -1268,6 +1481,120 @@ mod tests {
         assert_eq!(buffer.word_left(at(0, 14)), at(0, 12));
         assert_eq!(buffer.word_left(at(0, 12)), at(0, 4));
         assert_eq!(buffer.word_left(at(1, 0)), at(0, 20));
+    }
+
+    #[test]
+    fn words_are_deleted_as_the_caret_steps_over_them() {
+        let caret = |position| Selection::caret(position);
+        let mut buffer = Buffer::new("let foo_bar = baz();");
+        // Back: the marks, the word, the space and a mark, the space and
+        // a word.
+        assert_eq!(buffer.delete_word_left(caret(at(0, 20))), at(0, 17));
+        assert_eq!(buffer.line(0), "let foo_bar = baz");
+        assert_eq!(buffer.delete_word_left(caret(at(0, 17))), at(0, 14));
+        assert_eq!(buffer.delete_word_left(caret(at(0, 14))), at(0, 12));
+        assert_eq!(buffer.line(0), "let foo_bar ");
+        assert_eq!(buffer.delete_word_left(caret(at(0, 12))), at(0, 4));
+        assert_eq!(buffer.line(0), "let ");
+
+        let mut buffer = Buffer::new("let foo_bar = baz();");
+        assert_eq!(buffer.delete_word_right(caret(at(0, 0))), at(0, 0));
+        assert_eq!(buffer.line(0), " foo_bar = baz();");
+        buffer.delete_word_right(caret(at(0, 0)));
+        assert_eq!(buffer.line(0), " = baz();");
+        buffer.delete_word_right(caret(at(0, 0)));
+        assert_eq!(buffer.line(0), " baz();");
+        buffer.delete_word_right(caret(at(0, 4)));
+        assert_eq!(buffer.line(0), " baz");
+    }
+
+    #[test]
+    fn deleting_a_word_at_the_end_of_a_line_joins_it() {
+        let mut buffer = Buffer::new("ab\ncd\n");
+        assert_eq!(
+            buffer.delete_word_left(Selection::caret(at(1, 0))),
+            at(0, 2)
+        );
+        assert_eq!(buffer.to_file_contents(), "abcd\n");
+        assert_eq!(
+            buffer.delete_word_right(Selection::caret(at(0, 4))),
+            at(0, 4)
+        );
+        assert_eq!(buffer.to_file_contents(), "abcd");
+        // At the start and the end of the file there is nothing to delete.
+        assert_eq!(
+            buffer.delete_word_left(Selection::caret(at(0, 0))),
+            at(0, 0)
+        );
+        assert_eq!(
+            buffer.delete_word_right(Selection::caret(at(0, 4))),
+            at(0, 4)
+        );
+        assert_eq!(buffer.to_file_contents(), "abcd");
+    }
+
+    #[test]
+    fn words_of_several_bytes_are_deleted_whole() {
+        let mut buffer = Buffer::new("héllo wörld ✓✓ añb");
+        let end = buffer.end();
+        assert_eq!(buffer.delete_word_left(Selection::caret(end)), at(0, 21));
+        assert_eq!(buffer.line(0), "héllo wörld ✓✓ ");
+        assert_eq!(
+            buffer.delete_word_left(Selection::caret(at(0, 21))),
+            at(0, 14)
+        );
+        assert_eq!(buffer.line(0), "héllo wörld ");
+        assert_eq!(
+            buffer.delete_word_right(Selection::caret(at(0, 0))),
+            at(0, 0)
+        );
+        assert_eq!(buffer.line(0), " wörld ");
+        buffer.delete_word_right(Selection::caret(at(0, 0)));
+        assert_eq!(buffer.line(0), " ");
+    }
+
+    #[test]
+    fn deleting_a_word_with_a_selection_deletes_the_selection() {
+        let selection = Selection {
+            anchor: at(0, 6),
+            head: at(0, 1),
+        };
+        let mut buffer = Buffer::new("héllo wörld");
+        assert_eq!(buffer.delete_word_left(selection), at(0, 1));
+        assert_eq!(buffer.line(0), "h wörld");
+        let mut buffer = Buffer::new("héllo wörld");
+        assert_eq!(buffer.delete_word_right(selection), at(0, 1));
+        assert_eq!(buffer.line(0), "h wörld");
+    }
+
+    #[test]
+    fn deleting_a_word_is_one_undo_step_of_its_own() {
+        let mut buffer = Buffer::new("");
+        let caret = type_at(&mut buffer, at(0, 0), "one two");
+        // Backspace once, then a word: two steps, not one.
+        let caret = buffer.replace(buffer.left(caret), caret, "");
+        let caret = buffer.delete_word_left(Selection::caret(caret));
+        assert_eq!(buffer.to_file_contents(), "one ");
+        // And Backspace after it is a step of its own too.
+        buffer.replace(buffer.left(caret), caret, "");
+        assert_eq!(buffer.to_file_contents(), "one");
+
+        buffer.undo();
+        assert_eq!(buffer.to_file_contents(), "one ");
+        let selection = buffer.undo().expect("the word comes back");
+        assert_eq!(buffer.to_file_contents(), "one tw");
+        assert_eq!(selection.start(), at(0, 4));
+        assert_eq!(selection.end(), at(0, 6));
+        buffer.redo();
+        assert_eq!(buffer.to_file_contents(), "one ");
+
+        // Two words deleted one after the other are two steps.
+        let mut buffer = Buffer::new("a b c");
+        let caret = buffer.delete_word_left(Selection::caret(at(0, 5)));
+        buffer.delete_word_left(Selection::caret(caret));
+        assert_eq!(buffer.to_file_contents(), "a ");
+        buffer.undo();
+        assert_eq!(buffer.to_file_contents(), "a b ");
     }
 
     #[test]

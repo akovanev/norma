@@ -84,6 +84,14 @@ fn main() {
             "editing: undo, redo and the clipboard",
             editing::undo_and_clipboard,
         ),
+        (
+            "editing: deleting a word back and on",
+            editing::deleting_words,
+        ),
+        (
+            "editing: Shift+Tab takes a level of indent",
+            editing::outdenting,
+        ),
         ("editing: saving", editing::saving),
         (
             "editing: unsaved changes are kept and guarded",
@@ -115,6 +123,10 @@ fn main() {
         ),
         ("wrapping: long lines on several rows", wrapping::word_wrap),
         ("wrapping: deep in a long file", wrapping::deep_in_a_file),
+        (
+            "wrapping: home and end by rows",
+            wrapping::home_and_end_by_rows,
+        ),
         (
             "zooming: keys, menu and wheel, and the percentage",
             zooming::zooming,

@@ -123,6 +123,15 @@ impl TextArea {
         self.delete_range(range);
     }
 
+    /// Deletes what is selected, or else on to the end of the word.
+    pub fn delete_word_right(&mut self) {
+        let range = match self.selection() {
+            range if range.is_empty() => self.head..self.word_right(self.head),
+            range => range,
+        };
+        self.delete_range(range);
+    }
+
     fn delete_range(&mut self, range: Range<usize>) {
         if !range.is_empty() {
             self.replace(range, "");
@@ -397,6 +406,15 @@ mod tests {
         assert_eq!(area.text(), "one ");
         area.delete_word_left();
         assert_eq!(area.text(), "");
+
+        let mut area = self::area("one two_three  four");
+        area.move_to_start(false);
+        area.delete_word_right();
+        assert_eq!(area.text(), " two_three  four");
+        area.delete_word_right();
+        assert_eq!(area.text(), "  four");
+        area.undo();
+        assert_eq!(area.text(), " two_three  four");
     }
 
     #[test]

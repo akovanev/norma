@@ -36,7 +36,7 @@ use crate::app::actions::{
     GoToReferences, Paste, Redo, Replace, SelectAll, Undo,
 };
 use crate::model::{
-    buffer::Position,
+    buffer::{Position, Selection},
     find::Options,
     text_field::TextField,
     text_search::{self, MAX_MATCHES, Results},
@@ -54,6 +54,10 @@ pub const SEARCH_STATUS_HEIGHT: f32 = 22.;
 /// How tall each row of the results is, at the default size of the
 /// sidebar's text; [`search_row_height`] is how tall it is drawn.
 pub const SEARCH_ROW_HEIGHT: f32 = ROW_HEIGHT;
+
+/// How wide a digit of a place's line number is reckoned, at the default
+/// size of the sidebar's text (the numbers are drawn at 11).
+const LINE_NUMBER_DIGIT: f32 = 7.;
 
 /// How tall each row of the results is drawn, at the size of the
 /// sidebar's text chosen: [`SEARCH_ROW_HEIGHT`] at the default.
@@ -359,9 +363,14 @@ impl Sidebar {
             SearchRow::Match(file, at) => {
                 let path = results.files[file].path.clone();
                 let found = &results.files[file].matches[at];
-                let position = Position::new(found.line, found.range.start);
-                self.editor
-                    .update(cx, |editor, cx| editor.go_to(path, position, window, cx));
+                // What was found is selected, the caret at its end.
+                let selection = Selection {
+                    anchor: Position::new(found.line, found.range.start),
+                    head: Position::new(found.line, found.range.end),
+                };
+                self.editor.update(cx, |editor, cx| {
+                    editor.go_to_range(path, selection, window, cx)
+                });
             }
         }
         cx.notify();
@@ -684,8 +693,30 @@ impl Sidebar {
                         } else {
                             text
                         };
+                        // The numbers of a file's places are right-aligned
+                        // to the widest of them; `min_w` with `flex_none`
+                        // lets a wider one grow rather than be cut.
+                        let digits = results.files[file]
+                            .matches
+                            .iter()
+                            .map(|found| found.line + 1)
+                            .max()
+                            .unwrap_or(1)
+                            .to_string()
+                            .len();
                         row.pl(px(28.))
                             .text_color(theme.text_muted)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .min_w(explorer_text(LINE_NUMBER_DIGIT * digits as f32))
+                                    .mr_1()
+                                    .text_right()
+                                    .text_size(explorer_text(11.))
+                                    // Dimmer than the snippet in both themes.
+                                    .text_color(theme.idle)
+                                    .child(SharedString::from((found.line + 1).to_string())),
+                            )
                             .child(div().min_w_0().truncate().child(text))
                     }
                 }

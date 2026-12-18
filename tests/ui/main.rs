@@ -231,6 +231,11 @@ fn main() {
             "assistant: the menu of models, Claude Code's and Ollama's",
             assistant::models,
         ),
+        #[cfg(unix)]
+        (
+            "assistant: the commands of Claude Code, suggested after a slash",
+            assistant::commands,
+        ),
         (
             "assistant: a model of Ollama's reads a file, once allowed",
             assistant::reading,

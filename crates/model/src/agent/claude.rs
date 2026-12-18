@@ -123,6 +123,10 @@ impl Wire {
                 })
                 .into_iter()
                 .collect(),
+            // A skill or plugin was added or taken away meanwhile.
+            "system" if text(&said, "subtype") == Some("commands_changed") => {
+                commands(said.get("commands")).into_iter().collect()
+            }
             "stream_event" => self.streamed(said.get("event")),
             "assistant" => self.whole(said.get("message")),
             "user" => answers(said.get("message")),
@@ -293,7 +297,8 @@ fn asked(request: &str, asked: Option<&Value>) -> Heard {
     }
 }
 
-/// The models Claude Code says it offers, in its answer to [`INITIALIZE`].
+/// The commands and the models Claude Code says it offers, in its answer
+/// to [`INITIALIZE`]: the commands first.
 fn offer(answered: Option<&Value>) -> Vec<Heard> {
     let Some(answered) = answered else {
         return Vec::new();
@@ -301,14 +306,64 @@ fn offer(answered: Option<&Value>) -> Vec<Heard> {
     if text(answered, "request_id") != Some(INITIALIZE) {
         return Vec::new();
     }
-    let models = answered
-        .get("response")
-        .and_then(|body| body.get("models"))
-        .and_then(Value::as_array);
-    let Some(models) = models else {
-        return Vec::new();
-    };
-    let models = models
+    let body = answered.get("response");
+    let commands = commands(body.and_then(|body| body.get("commands")));
+    let models = models(body.and_then(|body| body.get("models")));
+    commands
+        .into_iter()
+        .chain(models)
+        .map(Heard::Event)
+        .collect()
+}
+
+/// The commands in a list Claude Code wrote, but those it keeps for
+/// itself (`__name`).
+fn commands(listed: Option<&Value>) -> Option<Event> {
+    let commands = listed?
+        .as_array()?
+        .iter()
+        .filter_map(|command| {
+            let name = text(command, "name").filter(|name| !name.is_empty())?;
+            if name.starts_with("__") || name.contains(char::is_whitespace) {
+                return None;
+            }
+            let aliases = command
+                .get("aliases")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .filter(|alias| !alias.is_empty() && !alias.contains(char::is_whitespace))
+                .map(str::to_string)
+                .collect();
+            // The short note where there is one; of a long one, the first
+            // line.
+            let note = text(command, "menuDescription")
+                .or_else(|| text(command, "description"))
+                .unwrap_or("")
+                .lines()
+                .next()
+                .unwrap_or("")
+                .trim()
+                .to_string();
+            Some(super::Command {
+                name: name.to_string(),
+                aliases,
+                note,
+                hint: text(command, "argumentHint")
+                    .unwrap_or("")
+                    .trim()
+                    .to_string(),
+            })
+        })
+        .collect();
+    Some(Event::Commands(commands))
+}
+
+/// The models in the answer to [`INITIALIZE`].
+fn models(listed: Option<&Value>) -> Option<Event> {
+    let models = listed?
+        .as_array()?
         .iter()
         .filter_map(|model| {
             let id = text(model, "value").filter(|id| !id.is_empty())?;
@@ -322,7 +377,7 @@ fn offer(answered: Option<&Value>) -> Vec<Heard> {
             })
         })
         .collect();
-    vec![Heard::Event(Event::Models(models))]
+    Some(Event::Models(models))
 }
 
 // ---- What is written ----
@@ -729,10 +784,20 @@ fn hear(
     });
 }
 
-/// The models Claude Code offers, asked of one started for this alone,
-/// away from any folder of the user's, and ended as soon as it has said.
-/// Blocking.
-pub fn models(program: Option<&(String, Vec<String>)>) -> io::Result<Vec<Model>> {
+/// What Claude Code offers, as one started away from any folder of the
+/// user's says it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Offered {
+    pub models: Vec<Model>,
+    /// Its own commands and the user's: not those of a folder, which only
+    /// one started there knows.
+    pub commands: Vec<super::Command>,
+}
+
+/// The models and the commands Claude Code offers, asked of one started
+/// for this alone, away from any folder of the user's, and ended as soon
+/// as it has said. Blocking.
+pub fn offered(program: Option<&(String, Vec<String>)>) -> io::Result<Offered> {
     let mut options = Options::new(Provider::Claude);
     options.program = program.cloned();
     options.folder = Some(std::env::temp_dir());
@@ -744,11 +809,17 @@ pub fn models(program: Option<&(String, Vec<String>)>) -> io::Result<Vec<Model>>
     let (found, finding) = mpsc::channel();
     thread::spawn(move || {
         let mut wire = Wire::default();
+        let mut commands = Vec::new();
         for line in BufReader::new(output).lines().map_while(Result::ok) {
             for heard in wire.read(&line) {
-                if let Heard::Event(Event::Models(models)) = heard {
-                    found.send(models).ok();
-                    return;
+                match heard {
+                    // Said before the models, in the same answer.
+                    Heard::Event(Event::Commands(said)) => commands = said,
+                    Heard::Event(Event::Models(models)) => {
+                        found.send(Offered { models, commands }).ok();
+                        return;
+                    }
+                    _ => {}
                 }
             }
         }
@@ -757,7 +828,7 @@ pub fn models(program: Option<&(String, Vec<String>)>) -> io::Result<Vec<Model>>
         .write_all(initialize().as_bytes())
         .and_then(|()| input.write_all(b"\n"))
         .and_then(|()| input.flush());
-    let models = match asked {
+    let offered = match asked {
         Ok(()) => finding
             .recv_timeout(MODELS_TIMEOUT)
             .map_err(|_| io::Error::other("Claude Code did not say which models it has")),
@@ -767,7 +838,7 @@ pub fn models(program: Option<&(String, Vec<String>)>) -> io::Result<Vec<Model>>
     end(pid);
     child.kill().ok();
     child.wait().ok();
-    models
+    offered
 }
 
 #[cfg(test)]
@@ -990,9 +1061,10 @@ mod tests {
         let mut wire = Wire::default();
         let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[],"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work"},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","overflow":true},{"displayName":"No value"}]}}}"#;
         let heard = events(&mut wire, &[line]);
-        let [Event::Models(models)] = heard.as_slice() else {
+        let [Event::Commands(commands), Event::Models(models)] = heard.as_slice() else {
             panic!("{heard:?}");
         };
+        assert!(commands.is_empty());
         let shown: Vec<_> = models
             .iter()
             .map(|model| {
@@ -1162,7 +1234,10 @@ echo 'bye' >&2
             wake.send(()).ok();
         });
         let offered = wait_for(&session, &woken, |events| !events.is_empty());
-        assert!(matches!(offered.as_slice(), [Event::Models(models)] if models[0].id == "default"));
+        assert!(matches!(
+            offered.as_slice(),
+            [Event::Models(models)] if models[0].id == "default"
+        ));
 
         session.send("list the files", &[]);
         let heard = wait_for(&session, &woken, |events| {
@@ -1291,16 +1366,71 @@ echo 'bye' >&2
 
     #[cfg(unix)]
     #[test]
-    fn the_models_alone_are_asked_of_a_program_that_is_then_ended() {
-        let script = r#"while IFS= read -r line; do case "$line" in *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"models":[{"value":"opus","displayName":"Opus"}]}}}' ;; esac; done"#;
+    fn the_models_and_commands_alone_are_asked_of_a_program_that_is_then_ended() {
+        let script = r#"while IFS= read -r line; do case "$line" in *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[{"name":"usage","description":"Show usage","argumentHint":"","aliases":["cost"]}],"models":[{"value":"opus","displayName":"Opus"}]}}}' ;; esac; done"#;
         let program = (
             "/bin/sh".to_string(),
             vec!["-c".to_string(), script.to_string()],
         );
-        let models = models(Some(&program)).unwrap();
-        assert_eq!(models.len(), 1);
-        assert_eq!(models[0].name, "Opus");
+        let offered = offered(Some(&program)).unwrap();
+        assert_eq!(offered.models.len(), 1);
+        assert_eq!(offered.models[0].name, "Opus");
+        assert_eq!(offered.commands.len(), 1);
+        assert_eq!(offered.commands[0].aliases, ["cost"]);
         let missing = ("/no/such/claude".to_string(), Vec::new());
-        assert!(super::models(Some(&missing)).is_err());
+        assert!(super::offered(Some(&missing)).is_err());
+    }
+
+    #[test]
+    fn the_commands_it_takes() {
+        let mut wire = Wire::default();
+        // As Claude Code 2.1 lists them, cut down.
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[{"name":"usage","description":"Show session cost, plan usage","argumentHint":"","aliases":["cost","stats"],"builtin":true},{"name":"advisor","description":"Let Claude consult a stronger model","argumentHint":"[fable|opus|sonnet|off]","builtin":true},{"name":"simplify","description":"Review the changed code for reuse.\nMore lines.","menuDescription":"Clean up the changed code","argumentHint":"[<target>]"},{"name":"__remote-workflow","description":"Kept for itself"},{"name":""},{"description":"No name"}],"models":[]}}}"#;
+        let heard = events(&mut wire, &[line]);
+        let [Event::Commands(commands), Event::Models(models)] = heard.as_slice() else {
+            panic!("{heard:?}");
+        };
+        assert!(models.is_empty());
+        let shown: Vec<_> = commands
+            .iter()
+            .map(|command| {
+                (
+                    command.name.as_str(),
+                    command.aliases.join(","),
+                    command.note.as_str(),
+                    command.hint.as_str(),
+                )
+            })
+            .collect();
+        assert_eq!(
+            shown,
+            [
+                (
+                    "usage",
+                    "cost,stats".to_string(),
+                    "Show session cost, plan usage",
+                    ""
+                ),
+                (
+                    "advisor",
+                    String::new(),
+                    "Let Claude consult a stronger model",
+                    "[fable|opus|sonnet|off]"
+                ),
+                (
+                    "simplify",
+                    String::new(),
+                    "Clean up the changed code",
+                    "[<target>]"
+                ),
+            ]
+        );
+        // And again whenever they change.
+        let changed = r#"{"type":"system","subtype":"commands_changed","commands":[{"name":"compact","description":"Free up context"}],"session_id":"s-1"}"#;
+        let heard = events(&mut wire, &[changed]);
+        assert!(matches!(
+            heard.as_slice(),
+            [Event::Commands(commands)] if commands.len() == 1 && commands[0].name == "compact"
+        ));
     }
 }

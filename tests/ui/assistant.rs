@@ -13,7 +13,8 @@ use std::{
 use norma::app::actions::{
     NewChat, Paste, SelectAll, ShowChatHistory, ToggleAssistant, ToggleSidebar, Undo,
 };
-use norma::model::agent::{Asks, Event, Model, Provider, Tool};
+use norma::model::agent::{Asks, Command, Event, Model, Provider, Tool};
+use norma::ui::assistant::COMMAND_ROWS;
 use norma::ui::assistant::{
     ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow, WELCOME_SHARE,
 };
@@ -78,7 +79,8 @@ It never replaces a file that *something else* changed: see [the rules](CLAUDE.m
 > Only one write per file runs at a time.\n\n- [x] Auto-save\n- [ ] A setting for its delay\n";
 
 /// Stands in for Claude Code: answers what it reads as Claude Code would.
-/// "tool" in a message makes it ask to use one, "slow" makes it start an
+/// It takes `/cost` and `/advisor opus`. "tool" in a message makes it ask
+/// to use one, "slow" makes it start an
 /// answer that only an interrupt ends, and a picture makes it say so.
 #[cfg(unix)]
 const CLAUDE: &str = r#"
@@ -96,12 +98,14 @@ done_turn() { echo '{"type":"result","subtype":"success","is_error":false}'; }
 turn=0
 while IFS= read -r line; do
   case "$line" in
-    *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"haiku","displayName":"Haiku 5.5","description":"Fastest","resolvedModel":"claude-haiku-5-5"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","description":"Older","overflow":true}]}}}' ;;
+    *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[{"name":"usage","description":"Show session cost, plan usage","argumentHint":"","aliases":["cost","stats"]},{"name":"advisor","description":"Let Claude consult a stronger model","argumentHint":"[fable|opus|sonnet|off]"},{"name":"compact","description":"Free up context by summarizing the conversation so far","argumentHint":"<optional custom summarization instructions>"},{"name":"context","description":"Show current context usage","argumentHint":""},{"name":"code-review","description":"Review the current diff","argumentHint":"[low|medium|high]","aliases":["review"]},{"name":"__remote-workflow","description":"Kept for itself"}],"models":[{"value":"default","displayName":"Default (recommended)","description":"Opus 5.5","resolvedModel":"claude-opus-5-5"},{"value":"opus","displayName":"Opus 5.5","description":"For complex work","resolvedModel":"claude-opus-5-5"},{"value":"haiku","displayName":"Haiku 5.5","description":"Fastest","resolvedModel":"claude-haiku-5-5"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","description":"Older","overflow":true}]}}}' ;;
     *'"set_model"'*) case "$line" in *'"opus"'*) model=claude-opus-5-5 ;; *'"haiku"'*) model=claude-haiku-5-5 ;; esac ;;
     *'"type":"user"'*)
       turn=$((turn+1)); init
       case "$line" in
         *'"type":"image"'*) say m$turn "A picture, from $model"; done_turn ;;
+        *'"text":"/cost"'*) say m$turn "Usage: 3% of the session"; done_turn ;;
+        *'"text":"/advisor opus"'*) say m$turn "Advisor: Opus"; done_turn ;;
         *slow*) echo '{"type":"stream_event","event":{"type":"message_start","message":{"id":"m'$turn'"}}}'
                 echo '{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}'
                 echo '{"type":"stream_event","event":{"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"One, two"}}}' ;;
@@ -2091,4 +2095,202 @@ pub fn links() {
         ui.draw();
     }
     assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
+}
+
+/// The rows of the menu of commands over the message, and the one
+/// chosen; `None` while it is closed.
+fn command_rows(ui: &mut Ui) -> Option<(Vec<String>, Option<usize>)> {
+    ui.assistant(|assistant, _, _| assistant.command_rows())
+}
+
+/// Where to click the row at `index` of the menu of commands with `rows`
+/// rows, over a message at the bottom of the window: the menu's bottom is
+/// 4 over the top of the box (86 tall), inside its border and padding.
+fn command_row(index: usize, rows: usize) -> (f32, f32) {
+    let rows = rows.min(COMMAND_ROWS);
+    let last_bottom = WINDOW.1 - 12. - 86. - 4. - 1. - 4.;
+    (
+        PANEL_LEFT + 12. + 40.,
+        last_bottom - MENU_ROW_HEIGHT * ((rows - index) as f32 - 0.5),
+    )
+}
+
+/// The commands of Claude Code, suggested as one is typed at the start
+/// of a message, and sent as it is.
+#[cfg(unix)]
+pub fn commands() {
+    let mut ui = Ui::new("assistant-commands");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+    ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", CLAUDE]));
+    ui.action(ToggleAssistant);
+
+    // A slash at the start asks Claude Code what it takes, and lists it
+    // all, by name: not what it keeps for itself.
+    ui.type_text("/");
+    ui.wait_until("the commands", |ui| {
+        command_rows(ui).is_some_and(|(_, chosen)| chosen.is_some())
+    });
+    assert_eq!(
+        command_rows(&mut ui),
+        Some((
+            vec![
+                "/advisor".to_string(),
+                "/code-review".to_string(),
+                "/compact".to_string(),
+                "/context".to_string(),
+                "/usage".to_string(),
+            ],
+            Some(0)
+        ))
+    );
+    ui.screenshot("all");
+
+    // What is typed after it narrows them, best first: `cost` is another
+    // name of `usage`.
+    ui.type_text("co");
+    let (rows, chosen) = command_rows(&mut ui).unwrap();
+    assert_eq!(rows, ["/code-review", "/compact", "/context", "/usage"]);
+    assert_eq!(chosen, Some(0));
+    // The arrows choose, round from one end to the other, and leave the
+    // caret where it is.
+    ui.key("down");
+    assert_eq!(command_rows(&mut ui).unwrap().1, Some(1));
+    ui.key("up");
+    ui.key("up");
+    assert_eq!(command_rows(&mut ui).unwrap().1, Some(3));
+    assert_eq!(ui.assistant(|assistant, _, _| assistant.caret()), 3);
+    ui.screenshot("narrowed");
+    // Tab puts it in the message, with a space, and the menu goes.
+    ui.key("tab");
+    assert_eq!(message(&mut ui), "/usage ");
+    assert_eq!(command_rows(&mut ui), None);
+    // Undo takes it back.
+    ui.action(Undo);
+    assert_eq!(message(&mut ui), "/co");
+
+    // Escape puts the menu away, and stops nothing; typing brings it back.
+    ui.key("escape");
+    assert_eq!(command_rows(&mut ui), None);
+    assert_eq!(message(&mut ui), "/co");
+    ui.type_text("m");
+    assert_eq!(command_rows(&mut ui).unwrap().0, ["/compact"]);
+    // Past the name, and anywhere but the start, there is no menu.
+    ui.type_text(" now");
+    assert_eq!(command_rows(&mut ui), None);
+    ui.key(shortcut('a'));
+    ui.key("backspace");
+    ui.type_text("say /co");
+    assert_eq!(command_rows(&mut ui), None);
+    ui.key(shortcut('a'));
+    ui.key("backspace");
+
+    // Enter on a command that takes nothing sends it as it was typed, and
+    // Claude Code answers it.
+    ui.type_text("/cost");
+    assert_eq!(command_rows(&mut ui).unwrap().0[0], "/usage");
+    ui.key("enter");
+    assert_eq!(message(&mut ui), "");
+    ui.wait_until("the usage", |ui| transcript(ui).len() == 2 && !is_busy(ui));
+    assert_eq!(
+        transcript(&mut ui),
+        ["me: /cost", "answer: Usage: 3% of the session"]
+    );
+
+    // On one that takes more, Enter puts it in the message, and the next
+    // sends it with what was typed after it.
+    ui.type_text("/adv");
+    ui.key("enter");
+    assert_eq!(message(&mut ui), "/advisor ");
+    assert!(!is_busy(&mut ui));
+    ui.type_text("opus");
+    ui.key("enter");
+    ui.wait_until("the advisor", |ui| {
+        transcript(ui).len() == 4 && !is_busy(ui)
+    });
+    assert_eq!(
+        transcript(&mut ui)[2..],
+        ["me: /advisor opus", "answer: Advisor: Opus"]
+    );
+    // One typed in full is sent at once, whatever it may take.
+    ui.type_text("/advisor");
+    ui.key("enter");
+    ui.wait_until("the advisor's answer", |ui| {
+        transcript(ui).len() == 6 && !is_busy(ui)
+    });
+    assert_eq!(transcript(&mut ui)[4], "me: /advisor");
+
+    // A click on a row puts it in the message, which keeps the keyboard.
+    ui.type_text("/co");
+    assert_eq!(command_rows(&mut ui).unwrap().0.len(), 4);
+    ui.screenshot("over-a-conversation");
+    let compact = command_row(1, 4);
+    ui.click(compact.0, compact.1);
+    assert_eq!(message(&mut ui), "/compact ");
+    ui.type_text("x");
+    assert_eq!(message(&mut ui), "/compact x");
+    ui.key(shortcut('a'));
+    ui.key("backspace");
+
+    // More than are in view at once: the one chosen is kept in view, and
+    // what is typed after brings the first back.
+    let many: Vec<Command> = (1..=14)
+        .map(|number| Command {
+            name: format!("cmd{number:02}"),
+            aliases: Vec::new(),
+            note: format!("The command number {number}"),
+            hint: String::new(),
+        })
+        .collect();
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(
+            vec![Event::Commands(many), Event::TurnEnded { failure: None }],
+            cx,
+        )
+    });
+    ui.type_text("/");
+    assert_eq!(command_rows(&mut ui).unwrap().0.len(), 14);
+    ui.key("up");
+    assert_eq!(command_rows(&mut ui).unwrap().1, Some(13));
+    ui.screenshot("scrolled");
+    let last = command_row(COMMAND_ROWS - 1, 14);
+    ui.click(last.0, last.1);
+    assert_eq!(message(&mut ui), "/cmd14 ");
+    ui.key(shortcut('a'));
+    ui.key("backspace");
+    ui.type_text("/");
+    ui.key("up");
+    ui.type_text("cmd0");
+    assert_eq!(
+        command_rows(&mut ui).unwrap(),
+        (
+            (1..=10).map(|number| format!("/cmd{number:02}")).collect(),
+            Some(0)
+        )
+    );
+    ui.screenshot("back-at-the-top");
+    let first = command_row(0, 10);
+    ui.click(first.0, first.1);
+    assert_eq!(message(&mut ui), "/cmd01 ");
+    ui.key(shortcut('a'));
+    ui.key("backspace");
+
+    // Ollama takes no commands: no menu there.
+    ui.assistant(|assistant, window, cx| {
+        assistant.choose_model(
+            Model {
+                provider: Provider::Ollama,
+                id: "qwen:latest".to_string(),
+                name: "qwen".to_string(),
+                note: String::new(),
+                resolved: String::new(),
+                more: false,
+            },
+            window,
+            cx,
+        )
+    });
+    ui.type_text("/");
+    assert_eq!(command_rows(&mut ui), None);
 }

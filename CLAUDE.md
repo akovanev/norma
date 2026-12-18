@@ -145,6 +145,12 @@ both (`default-members`).
     `find_folder`), where in its text a
     line and column are (`position_in`) and where a name is declared
     (`find_name`, through `symbols::declarations`).
+  - `slash.rs` — a command typed to the assistant (`/usage`): whether
+    one is being typed at the start of the message (`typed`: the caret
+    in the name after the slash), which of a provider's commands it
+    could be, best first (`matching`: the name or an alias named so,
+    then those it starts, then a part of a name, then letters in
+    order), and the message with the one chosen put in (`complete`).
   - `markdown.rs` — Markdown as an answer is written in it, read into
     blocks, each with its text and where in it the text is styled; for
     a preview, each block of the top with the line it starts at
@@ -217,7 +223,9 @@ both (`default-members`).
     `assistant/pictures.rs` is what a paste into the message is taken
     as, and a pasted picture made ready to send and to show,
     `assistant/export.rs` is the menu of the button that exports and
-    writing the conversation out as Markdown or as a PDF.
+    writing the conversation out as Markdown or as a PDF,
+    `assistant/commands.rs` is the menu of Claude Code's commands over
+    the message while one is typed after a slash.
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -668,8 +676,32 @@ both (`default-members`).
 - **Claude Code is started by the first message, never by opening a
   folder, the panel or the menu of models.** It runs with the folder's
   own settings and hooks, as `claude -p` does, with no question about
-  trusting the folder. The models are asked of one started in the temp
-  folder and ended at once (`claude::models`).
+  trusting the folder. The models and the commands are asked of one
+  started in the temp folder and ended at once (`claude::offered`):
+  when the menu of models opens, or a slash is typed at the start of a
+  message to Claude Code.
+- **The menu of commands is read from the message as it is drawn**
+  (`suggestions`, through `slash::typed`), never kept open or shut by
+  what happened: however the text changed, it follows. Only the row
+  chosen and that Escape put it away (until the message changes,
+  `refresh_commands`) are kept, in the chat's `Suggesting`. The
+  commands are what Claude Code said (`Event::Commands`, from its
+  answer to `initialize` and `commands_changed`): a conversation's
+  own, started in the folder, stands over what the probe in the temp
+  folder said, which knows no folder's commands; leaving forgets them.
+  A command is sent as the message is, as it was typed (an alias
+  too): Claude Code runs it and answers in words, which are drawn as
+  any answer. While the menu shows commands the field's key context
+  is `AssistantInput CommandMenu`, whose Up, Down, Tab, Enter and
+  Escape (bound after the message's, so they win) choose, put in,
+  put in and send if it takes nothing more (`hint` empty) or was
+  typed in full (`/advisor`, `/cost`), and put it away; with only a note shown the keys are the message's. The
+  menu is `deferred`, absolute over the box of the message, so it
+  takes no room; its rows (`uniform_list`, `MENU_ROW_HEIGHT` tall,
+  at most `COMMAND_ROWS` in view) are clicked by position in
+  `tests/ui/assistant.rs` (`command_row`). Not in `menu_is_open`:
+  the workspace's cover would swallow clicks in the message. Ollama
+  takes no commands, so it has no menu.
 - **A tool runs only if Claude Code's own settings allow it or the user
   clicked Allow**: `--permission-prompt-tool stdio` is always passed,
   never a flag that skips permissions. A request nothing here answers
@@ -1151,8 +1183,18 @@ platform behaviour.
   Whether a model sees is not asked beforehand; what the server answers
   is shown. Pasting was tried with the test's clipboard only, never
   the system's (a real screenshot, a TIFF from Preview, a bitmap on
-  Windows). No slash
-  commands, no `@` files, no plan mode or questions from the model (those
+  Windows). Slash commands are only suggested for Claude Code (none for
+  Ollama), and before a conversation of Claude Code's has started in
+  the folder, only its own and the user's are listed, not the folder's
+  (`.claude/commands`, its skills): those come once one has started.
+  A command is sent as a message; what it changes is not followed
+  here: after `/clear` what was said stays on screen though Claude
+  Code forgot it, and after `/model` the button still names a model
+  chosen in the menu (with none chosen, it follows from the next turn).
+  Commands that only mean something in Claude Code's own terminal
+  screens are listed as it lists them and answer as it answers them
+  in `-p`. The menu was only seen in the headless window, in the dark
+  colours. No `@` files, no plan mode or questions from the model (those
   tools are turned off), no "always allow" for Claude Code. Once a tool has been
   answered, what its card shows is cut at 60 lines, with the rest
   counted. What the model thinks is not shown, only "Working…", which

@@ -9,6 +9,7 @@
 //! models Ollama keeps on this machine. A provider is started by the
 //! first message, never by opening a folder or the panel.
 
+mod commands;
 mod composer;
 pub mod export;
 mod history;
@@ -28,11 +29,13 @@ use std::{
 use gpui::{
     Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, EventEmitter,
     FocusHandle, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, ObjectFit, Pixels, Point, ScrollEvent, SharedString, Stateful, Task, Window,
-    anchored, deferred, div, img, list, prelude::*, px, relative,
+    MouseDownEvent, ObjectFit, Pixels, Point, ScrollEvent, SharedString, Stateful, Task,
+    UniformListScrollHandle, Window, anchored, deferred, div, img, list, prelude::*, px, relative,
 };
 
+pub use self::commands::COMMAND_ROWS;
 use self::{
+    commands::Suggesting,
     composer::{Input, Layout},
     history::Listing,
     markdown::{Link, Prepared},
@@ -49,15 +52,16 @@ use super::{
 };
 use crate::{
     app::actions::{
-        Backspace, CloseFile, Copy, Cut, Delete, DeleteWordLeft, Find, FindNext, FindPrevious,
-        GoToDefinition, GoToImplementations, GoToReferences, MoveDown, MoveLeft, MoveRight,
-        MoveToEnd, MoveToLineEnd, MoveToLineStart, MoveToStart, MoveUp, MoveWordLeft,
-        MoveWordRight, Newline, Paste, Redo, Replace, SelectAll, SelectDown, SelectLeft,
-        SelectRight, SelectToEnd, SelectToLineEnd, SelectToLineStart, SelectToStart, SelectUp,
-        SelectWordLeft, SelectWordRight, SendMessage, StopAgent, Undo,
+        AcceptCommand, Backspace, CloseCommands, CloseFile, Copy, Cut, Delete, DeleteWordLeft,
+        Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations, GoToReferences,
+        MoveDown, MoveLeft, MoveRight, MoveToEnd, MoveToLineEnd, MoveToLineStart, MoveToStart,
+        MoveUp, MoveWordLeft, MoveWordRight, Newline, NextCommand, Paste, PreviousCommand, Redo,
+        Replace, RunCommand, SelectAll, SelectDown, SelectLeft, SelectRight, SelectToEnd,
+        SelectToLineEnd, SelectToLineStart, SelectToStart, SelectUp, SelectWordLeft,
+        SelectWordRight, SendMessage, StopAgent, Undo,
     },
     model::{
-        agent::{self, Asks, Event, Leave, Model, Options, Provider, Session, Tool},
+        agent::{self, Asks, Command, Event, Leave, Model, Options, Provider, Session, Tool},
         chats,
         code_link::{self, Target},
         session,
@@ -106,14 +110,14 @@ pub enum AssistantEvent {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct ChatId(u64);
 
-/// What is known of the models a provider offers.
+/// What is known of what a provider offers: its models, or its commands.
 #[derive(Debug, Clone, PartialEq, Eq)]
-enum Offers {
+enum Offers<T = Vec<Model>> {
     /// Nothing: it was never asked.
     Unknown,
     /// It is being asked.
     Asking,
-    Known(Vec<Model>),
+    Known(T),
     /// It could not be asked, and why.
     Failed(String),
 }
@@ -243,6 +247,9 @@ struct Chat {
     composing: Option<Range<usize>>,
     /// Why the last message was not sent.
     refused: Option<SharedString>,
+    /// The row chosen in the menu of commands, and whether it was put
+    /// away.
+    suggesting: Suggesting,
     /// What is selected of what was said, to be copied. Never while
     /// something is selected in the message.
     selection: Option<Selection>,
@@ -295,6 +302,14 @@ pub struct AssistantPanel {
     /// The models each provider offers, as far as is known.
     claude: Offers,
     ollama: Offers,
+    /// The commands Claude Code takes: those a conversation started in
+    /// the folder said, or else those one started away from it did.
+    commands: Offers<Vec<Command>>,
+    /// Keeps the row chosen in the menu of commands in view.
+    command_scroll: UniformListScrollHandle,
+    /// The conversation and the name the menu of commands was last drawn
+    /// for, while it showed commands.
+    command_seen: Option<(ChatId, String)>,
     /// The model chosen last, which new conversations start with.
     chosen: Option<Model>,
     menu: Option<Menu>,
@@ -363,6 +378,9 @@ impl AssistantPanel {
             leave: Leave::default(),
             claude: Offers::Unknown,
             ollama: Offers::Unknown,
+            commands: Offers::Unknown,
+            command_scroll: UniformListScrollHandle::new(),
+            command_seen: None,
             chosen: None,
             menu: None,
             export_menu: None,
@@ -422,6 +440,7 @@ impl AssistantPanel {
             layout: Rc::default(),
             composing: None,
             refused: None,
+            suggesting: Suggesting::default(),
             selection: None,
             answered: Vec::new(),
         }
@@ -757,6 +776,7 @@ impl AssistantPanel {
         self.menu = None;
         let chat = &mut self.chats[index];
         chat.message.take();
+        chat.suggesting = Suggesting::default();
         chat.composing = None;
         chat.refused = None;
         if chat.title.is_none() {
@@ -920,6 +940,11 @@ impl AssistantPanel {
             }
             Event::Models(models) => {
                 self.claude = Offers::Known(models);
+            }
+            // Those of the folder it works in, which one asked away from
+            // it does not know.
+            Event::Commands(commands) => {
+                self.commands = Offers::Known(commands);
             }
             Event::Said { block, text } => {
                 let known = chat.parts.iter().rposition(
@@ -1242,33 +1267,63 @@ impl AssistantPanel {
         }
     }
 
+    /// Asks Claude Code for its models and its commands, those of the two
+    /// not known yet, on a background thread: of one started away from
+    /// any folder of the user's and ended at once.
+    fn ask_claude(&mut self, cx: &mut Context<Self>) {
+        let models = matches!(self.claude, Offers::Unknown | Offers::Failed(_));
+        let commands = matches!(self.commands, Offers::Unknown | Offers::Failed(_));
+        if !models && !commands {
+            return;
+        }
+        if self.claude_program.is_none() && !self.installed {
+            let why = agent::claude::NOT_INSTALLED.to_string();
+            self.claude = Offers::Failed(why.clone());
+            self.commands = Offers::Failed(why);
+            return;
+        }
+        if models {
+            self.claude = Offers::Asking;
+        }
+        if commands {
+            self.commands = Offers::Asking;
+        }
+        let program = self.claude_program.clone();
+        cx.spawn(async move |this, cx| {
+            let offered = cx
+                .background_spawn(async move { agent::claude::offered(program.as_ref()) })
+                .await;
+            this.update(cx, |this, cx| {
+                // A conversation may have said meanwhile, and its say
+                // stands.
+                let (models, commands) = match offered {
+                    Ok(offered) => (
+                        Offers::Known(offered.models),
+                        Offers::Known(offered.commands),
+                    ),
+                    Err(error) => (
+                        Offers::Failed(error.to_string()),
+                        Offers::Failed(error.to_string()),
+                    ),
+                };
+                if this.claude == Offers::Asking {
+                    this.claude = models;
+                }
+                if this.commands == Offers::Asking {
+                    this.commands = commands;
+                }
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
     /// Asks each provider for its models, on a background thread: Claude
     /// Code once, Ollama each time, as it may have been started since.
     fn ask_models(&mut self, cx: &mut Context<Self>) {
         if matches!(self.claude, Offers::Unknown | Offers::Failed(_)) {
-            if self.claude_program.is_none() && !self.installed {
-                self.claude = Offers::Failed(agent::claude::NOT_INSTALLED.to_string());
-            } else {
-                self.claude = Offers::Asking;
-                let program = self.claude_program.clone();
-                cx.spawn(async move |this, cx| {
-                    let models = cx
-                        .background_spawn(async move { agent::claude::models(program.as_ref()) })
-                        .await;
-                    this.update(cx, |this, cx| {
-                        // A conversation may have said meanwhile.
-                        if this.claude == Offers::Asking {
-                            this.claude = match models {
-                                Ok(models) => Offers::Known(models),
-                                Err(error) => Offers::Failed(error.to_string()),
-                            };
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                })
-                .detach();
-            }
+            self.ask_claude(cx);
         }
         if self.ollama_host.is_none() && !self.installed {
             self.ollama = Offers::Failed(OLLAMA_NOT_ASKED.to_string());
@@ -2210,7 +2265,22 @@ impl AssistantPanel {
             .pb_1()
             .cursor_text()
             .track_focus(&self.focus)
-            .key_context("AssistantInput")
+            // While the menu of commands shows some, the keys that move
+            // through it and take from it are its own.
+            .key_context(if self.suggests() {
+                "AssistantInput CommandMenu"
+            } else {
+                "AssistantInput"
+            })
+            .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| this.move_suggestion(-1, cx)))
+            .on_action(cx.listener(|this, _: &NextCommand, _, cx| this.move_suggestion(1, cx)))
+            .on_action(cx.listener(|this, _: &AcceptCommand, window, cx| {
+                this.accept_suggestion(None, false, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &RunCommand, window, cx| {
+                this.accept_suggestion(None, true, window, cx)
+            }))
+            .on_action(cx.listener(|this, _: &CloseCommands, _, cx| this.close_suggestions(cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 if let Some(chat) = this.shown() {
@@ -2403,12 +2473,14 @@ impl AssistantPanel {
                 .child(why.clone())
         });
         let field = div()
+            .relative()
             .rounded_lg()
             .border_1()
             .border_color(if focused { theme.accent } else { theme.border })
             .bg(theme.sidebar)
             .flex()
             .flex_col()
+            .children(self.render_commands(chat, cx))
             .children(attached)
             .child(field)
             .child(
@@ -2573,6 +2645,7 @@ impl Render for AssistantPanel {
         let theme = theme();
         // Where the texts are is said again as this frame is painted.
         self.spots.borrow_mut().clear();
+        self.refresh_commands(cx);
         let panel = div()
             .size_full()
             .flex()

@@ -119,8 +119,12 @@ impl AssistantPanel {
         }
         self.listed = Listing::Unknown;
         self.history_error = None;
-        // What was allowed was allowed while this was open.
+        // What was allowed was allowed while this was open, and the
+        // commands said were this folder's.
         self.leave.forget();
+        if self.commands != super::Offers::Asking {
+            self.commands = super::Offers::Unknown;
+        }
         if !self.chats.iter().any(Chat::is_begun) {
             return;
         }

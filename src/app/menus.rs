@@ -206,6 +206,17 @@ pub fn key_bindings() -> Vec<KeyBinding> {
             message,
         ),
     ]);
+    // While the menu of commands over the message shows some, the arrows
+    // move through it, Tab and Enter take from it and Escape puts it
+    // away. After those of the message, so these win.
+    let commands = Some("CommandMenu");
+    bindings.extend([
+        KeyBinding::new("up", PreviousCommand, commands),
+        KeyBinding::new("down", NextCommand, commands),
+        KeyBinding::new("tab", AcceptCommand, commands),
+        KeyBinding::new("enter", RunCommand, commands),
+        KeyBinding::new("escape", CloseCommands, commands),
+    ]);
     bindings
 }
 

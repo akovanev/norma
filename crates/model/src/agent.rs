@@ -75,6 +75,22 @@ pub struct Model {
     pub more: bool,
 }
 
+/// A command a provider takes in place of a message: `/name`, typed at
+/// the start of one and sent as it is (Claude Code's `/usage`,
+/// `/compact`, a skill of the user's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// What is typed after the slash.
+    pub name: String,
+    /// Other names it is typed by (`cost` for `usage`).
+    pub aliases: Vec<String>,
+    /// A line saying what it does.
+    pub note: String,
+    /// What it takes after its name (`[fable|opus|sonnet|off]`); empty
+    /// for a command that takes nothing.
+    pub hint: String,
+}
+
 /// A tool a model uses: what it is and what it is used on, to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
@@ -127,6 +143,9 @@ pub enum Event {
     },
     /// The models the provider offers.
     Models(Vec<Model>),
+    /// The commands the provider takes, as it says when it starts and
+    /// whenever they change.
+    Commands(Vec<Command>),
     /// A block of the answer so far, whole each time, by the block's key.
     Said { block: String, text: String },
     /// The model used a tool.

@@ -25,7 +25,8 @@ use gpui::{
 
 use super::{
     field::{self, CARET_WIDTH, Spot},
-    layout::ROW_HEIGHT,
+    layout::{ROW_HEIGHT, row_height},
+    settings::{explorer_height, explorer_text},
     sidebar::{Sidebar, SidebarView},
     theme::theme,
     workspace::Workspace,
@@ -44,13 +45,21 @@ use crate::model::{
 /// How long typing has to pause before the folders are searched.
 pub const SEARCH_DELAY: Duration = Duration::from_millis(150);
 /// How tall the part above the results is: the field with its toggles,
-/// and the line that counts what was found.
+/// and the line that counts what was found, at the default size of the
+/// sidebar's text (the heights grow with it; the padding does not).
 /// For tests that click on the rows by position.
 pub const SEARCH_FIELD_HEIGHT: f32 = 26.;
 pub const SEARCH_HEADER_PADDING: f32 = 8.;
 pub const SEARCH_STATUS_HEIGHT: f32 = 22.;
-/// How tall each row of the results is.
+/// How tall each row of the results is, at the default size of the
+/// sidebar's text; [`search_row_height`] is how tall it is drawn.
 pub const SEARCH_ROW_HEIGHT: f32 = ROW_HEIGHT;
+
+/// How tall each row of the results is drawn, at the size of the
+/// sidebar's text chosen: [`SEARCH_ROW_HEIGHT`] at the default.
+pub fn search_row_height() -> f32 {
+    row_height()
+}
 
 /// A row of the results.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -471,12 +480,12 @@ impl Sidebar {
         )
         .child(
             div()
-                .h(px(SEARCH_STATUS_HEIGHT))
+                .h(px(explorer_height(SEARCH_STATUS_HEIGHT)))
                 .flex_none()
                 .px(px(SEARCH_HEADER_PADDING + 2.))
                 .flex()
                 .items_center()
-                .text_size(px(11.))
+                .text_size(explorer_text(11.))
                 .text_color(theme.text_muted)
                 .child(SharedString::from(status)),
         )
@@ -542,7 +551,7 @@ impl Sidebar {
             .on_mouse_down(MouseButton::Left, cx.listener(Self::search_mouse_down))
             .flex_1()
             .min_w_0()
-            .h(px(SEARCH_FIELD_HEIGHT))
+            .h(px(explorer_height(SEARCH_FIELD_HEIGHT)))
             .px_1p5()
             .flex()
             .items_center()
@@ -563,7 +572,7 @@ impl Sidebar {
                 div()
                     .flex_none()
                     .w(px(CARET_WIDTH))
-                    .h(px(14.))
+                    .h(px(explorer_height(14.)))
                     .bg(theme.text)
             }))
             .child(after)
@@ -596,7 +605,7 @@ impl Sidebar {
                 let selected = self.search.selected == Some(index);
                 let row = div()
                     .id(("search-row", index))
-                    .h(px(SEARCH_ROW_HEIGHT))
+                    .h(px(search_row_height()))
                     .w_full()
                     .pr_2()
                     .flex()
@@ -624,7 +633,7 @@ impl Sidebar {
                         row.pl_2()
                             .child(
                                 div()
-                                    .w(px(12.))
+                                    .w(explorer_text(12.))
                                     .flex_none()
                                     .text_color(theme.text_muted)
                                     .child(chevron),
@@ -639,7 +648,7 @@ impl Sidebar {
                                     .flex_1()
                                     .min_w_0()
                                     .truncate()
-                                    .text_size(px(11.))
+                                    .text_size(explorer_text(11.))
                                     .text_color(theme.text_muted)
                                     .child(SharedString::from(folder.to_string())),
                             )
@@ -649,7 +658,7 @@ impl Sidebar {
                                     .px_1p5()
                                     .rounded_md()
                                     .bg(theme.hover)
-                                    .text_size(px(11.))
+                                    .text_size(explorer_text(11.))
                                     .child(SharedString::from(
                                         file_matches.matches.len().to_string(),
                                     )),
@@ -692,15 +701,15 @@ fn toggle(id: &'static str, label: &'static str, on: bool) -> gpui::Stateful<Div
     let hovered = if on { theme.accent } else { theme.hover };
     div()
         .id(id)
-        .min_w(px(22.))
-        .h(px(22.))
+        .min_w(px(explorer_height(22.)))
+        .h(px(explorer_height(22.)))
         .flex_none()
         .flex()
         .items_center()
         .justify_center()
         .rounded_sm()
         .cursor_pointer()
-        .text_size(px(12.))
+        .text_size(explorer_text(12.))
         .when(on, |button| {
             button.bg(theme.accent).text_color(theme.on_accent)
         })

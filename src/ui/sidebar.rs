@@ -17,10 +17,11 @@ use super::{
     git_view::{Git, state_color},
     icons::{FOLDER_OPEN, NEW_FILE, NEW_FOLDER, icon, icon_path},
     layout::{
-        INDENT, ROW_HEIGHT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_HEIGHT, TREE_BUTTON_SIZE,
-        TREE_BUTTONS_RIGHT,
+        INDENT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_HEIGHT, TREE_BUTTON_SIZE, TREE_BUTTONS_RIGHT,
+        row_height,
     },
     search_view::Search,
+    settings::explorer_text,
     theme::{icon_color, theme},
     tree_actions::{ContextMenu, NameInput, TreeCommand},
 };
@@ -375,7 +376,7 @@ impl Sidebar {
                 .px_3()
                 .flex()
                 .items_center()
-                .text_size(px(11.))
+                .text_size(explorer_text(11.))
                 .cursor_pointer()
                 .border_b_2()
                 .map(|button| {
@@ -448,7 +449,7 @@ impl Sidebar {
                     .pr(px(TREE_BUTTONS_RIGHT))
                     .flex()
                     .items_center()
-                    .text_size(px(11.))
+                    .text_size(explorer_text(11.))
                     .text_color(theme.text_muted)
                     .child(div().flex_1().min_w_0().truncate().child(title))
                     // Where `layout::tree_button_center` says they are.
@@ -521,6 +522,9 @@ impl Render for Sidebar {
             .bg(theme.sidebar)
             .border_l_1()
             .border_color(theme.border)
+            // At the size chosen for the sidebar; its rows are as much
+            // taller (`layout::row_height`).
+            .text_size(explorer_text(13.))
             .child(self.render_switch(cx))
             .child(match self.view {
                 SidebarView::Explorer => self.render_tree(cx),
@@ -580,7 +584,7 @@ fn render_row(
     };
     div()
         .id(index)
-        .h(px(ROW_HEIGHT))
+        .h(px(row_height()))
         .w_full()
         .pl(px(8. + INDENT * row.depth as f32))
         .pr_2()
@@ -596,7 +600,7 @@ fn render_row(
         .when(row.depth == 0, |this| this.font_weight(FontWeight::BOLD))
         .child(
             div()
-                .w(px(12.))
+                .w(explorer_text(12.))
                 .flex_none()
                 .text_color(theme.text_muted)
                 .child(chevron),
@@ -621,7 +625,7 @@ fn render_row(
         .children(unsaved.then(|| div().flex_none().child("●")))
         .children(mark.map(|mark| {
             div()
-                .w(px(12.))
+                .w(explorer_text(12.))
                 .flex_none()
                 .flex()
                 .justify_center()

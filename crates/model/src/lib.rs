@@ -25,6 +25,7 @@ pub mod recent;
 pub mod session;
 pub mod settings;
 pub mod slash;
+pub mod svg;
 pub mod symbols;
 pub mod syntax;
 pub mod terminal;

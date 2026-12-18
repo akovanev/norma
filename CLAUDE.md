@@ -90,9 +90,12 @@ both (`default-members`).
   - `file_ops.rs` — create, rename, trash, safe write, and write only if
     the file is unchanged on disk. Blocking.
   - `workspace_file.rs` — `.norma-workspace` files (JSON).
-  - `settings.rs` — what the user chose for the whole app (the theme and
-    the size of the code font, 8 to 32, 13 when unset or out of range),
-    kept in a JSON file between runs.
+  - `settings.rs` — what the user chose for the whole app (the theme,
+    the size of the code font, 8 to 32, 13 when unset or out of range,
+    and the sizes of the text of the sidebar and of the sessions,
+    `explorer_font_size` and `sessions_font_size`, 8 to 20, 13 when
+    unset or out of range, so a file from before them reads 13), kept
+    in a JSON file between runs.
   - `git.rs` — what git says of a folder: runs the `git` program
     (`status --porcelain=v2`), and stages, unstages, discards, commits
     and pushes; and the text git keeps of a file, staged or committed
@@ -121,11 +124,22 @@ both (`default-members`).
   - `agent.rs` and `agent/` — a conversation with a model, whoever runs
     it: a `Session` on threads of its own that only says there is news,
     and the `Event`s every provider is heard as (said, tool used and
-    answered, asked, turn ended, models offered), and how long a turn
+    answered, asked, turn ended, models offered; and what an agent the
+    model started was told, said and did, wrapped, `Event::Subagent`,
+    by the use of the tool that started it, with `Event::Told` for
+    what it was told, so it is never taken for the model's own), and
+    how long a turn
     took as it is shown (`took`: `12s`, `1m 05s`, `1h 02m`).
+    `agent/agents.rs` is the agents a model started in one
+    conversation, as a tree (`Agents`: heard from the same events, each
+    waiting, running, done, failed or stopped, with its model, the
+    tokens of its last call and its time), and `agent::tokens` is a
+    count of tokens as it is shown (`12.3k`).
     `agent/claude.rs` is
     the user's own Claude Code: the `claude` program, talked to in its
-    streaming JSON, a message a line each way. `agent/ollama.rs` is the
+    streaming JSON, a message a line each way; a subagent's lines
+    (`parent_tool_use_id`) come whole and are passed on wrapped in
+    `Event::Subagent`, its words as blocks `sub-N`. `agent/ollama.rs` is the
     models Ollama keeps on this machine, asked over HTTP by
     `agent/http.rs` (one request a connection, no TLS).
     `agent/files.rs` is the tools such a model is given to look at the
@@ -167,6 +181,11 @@ both (`default-members`).
     size, by the `mermaid-rs-renderer` crate (its lenient reading, not
     its strict one, which refuses what Mermaid draws); or what is wrong
     with it. Blocking.
+  - `svg.rs` — an SVG file, for its preview: how big it is at its own
+    size, read by the `usvg` crate (the one GPUI draws SVG with), and
+    the scale that keeps its picture to `MOST_PIXELS` (8 million, as a
+    diagram's); or what is wrong with it. Reads no file it names.
+    Blocking. Whatever the text, an answer, not a panic.
   - `openapi.rs` (and `openapi/tests.rs`) — an OpenAPI or Swagger
     document, JSON or YAML (the `serde_yaml_ng` crate), read for showing:
     its title and servers, its operations by tag with their parameters,
@@ -239,7 +258,12 @@ both (`default-members`).
     `assistant/export.rs` is the menu of the button that exports and
     writing the conversation out as Markdown or as a PDF,
     `assistant/commands.rs` is the menu of Claude Code's commands over
-    the message while one is typed after a slash.
+    the message while one is typed after a slash,
+    `assistant/agents.rs` is the agents at work, every conversation's
+    listed under the sessions, the shown one's in the menu of the
+    button that counts them, and an agent's own tab
+    (`open_agent_tab`), `assistant/effort.rs` is the button beside the model's that
+    says how hard it is to think, and its menu.
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -263,16 +287,24 @@ both (`default-members`).
     draws a preview or a conversation at it (`Zoomed`, `at_zoom`), the
     sizes written for it (`scaled`, `zoomed`), a `list` measured again
     when it changes (`ZoomedList`), and Cmd/Ctrl with the wheel
-    (`WheelSteps`, `wheel_zooms`), which the editor shares.
+    (`WheelSteps`, `wheel_zooms`), which the editor shares; `at_factor`
+    and `ZoomedList::at` for another factor than the zoom's: the
+    assistant's conversation is drawn at `conversation_factor()`, the
+    code font's size (zoomed) over 13.
   - `markdown_view.rs` — Markdown drawn as a document for a preview:
     prepared off the UI thread (`prepare`), a block at a time, with what
     stands for each block to tell one that changed; and its Mermaid
-    diagrams made into pictures (`Diagrams`). The assistant still
+    diagrams made into pictures (`Diagrams`), and the picture of an
+    SVG previewed (`Diagrams::picture`). The assistant still
     draws its answers its own way (`assistant/markdown.rs`), with a
     selection; nothing here is selectable.
   - `settings.rs` — the `SettingsPanel` view, the root of the Settings
     window (Norma → Settings… on macOS, File → Settings… elsewhere): the
-    list of themes, and under it the font size with − and + buttons.
+    list of themes, and under it three groups of − and +: Editor &
+    assistant font size, Explorer font size, Sessions font size
+    (`SizeOf`). Also the sizes of the sidebar's and the sessions' text,
+    read as drawn (`explorer_text`, `explorer_height`, `sessions_text`,
+    `sessions_height`), set by the workspace (`set_list_font_sizes`).
   - `editor/` — the `Editor` view: `mod.rs` (the open files, the panes
     and their tabs, opening, drawing), `panes.rs` (splitting, going from
     pane to pane, moving tabs between them), `tabs.rs` (the row of tabs
@@ -293,8 +325,8 @@ both (`default-members`).
     file, the marks beside the lines that differ from it, and the one
     queue git is asked through), `diff_view.rs` (the tab that shows what
     changed in a file), `views.rs` (what a tab that shows no file is: a comparison or a
-    preview, and what closes and draws them), `preview.rs` (Markdown or
-    a spec drawn beside its text, following it as it is typed, scrolled
+    preview, and what closes and draws them), `preview.rs` (Markdown,
+    a spec or an SVG drawn beside its text, following it as it is typed, scrolled
     and its caret moved),
     `image_view.rs` (a picture file read and drawn), `navigation.rs` (going to a line or a place,
     Back and Forward), `restore.rs` (the panes and tabs as they are
@@ -404,12 +436,27 @@ both (`default-members`).
   are**: `display::font_size()`, and `line_height()` and `char_width()`
   derived from it (20 and 8 at 13), never a number written where it is
   used. The workspace sets it (`set_font_size`, `refresh_windows`). It
-  is the text of files, comparisons and terminals; the rest of the
-  window keeps its sizes. The zoom multiplies what was chosen inside
+  is the text of files, comparisons, terminals and the assistant's
+  conversation (inside `Zoomed`, at `conversation_factor`; not the
+  message, tabs or buttons, and not previews); the rest of the window
+  keeps its sizes, but for the sidebar and the sessions, which have
+  their own. The zoom multiplies what was chosen inside
   `font_size()`, the one place. `Rows` wraps again when the size is not
   the one it wrapped at. At 13 everything is where it was, so the
   places the tests click stay put; a scenario that changes the size
   sets it back, and a new `Workspace` starts at its own (13 in tests).
+- **The sizes of the sidebar's and the sessions' text are read as they
+  are drawn**, as the code font's is (`settings::explorer_text`,
+  `sessions_text`), and every row height there goes through
+  `explorer_height` / `sessions_height` (`layout::row_height`,
+  `search_row_height`, `session_row_height`, `history_heading_height`,
+  `agent_row_height`, `agents_heading_height`), rounded to whole
+  pixels: at 13 each is the old constant, which the tests still import.
+  The bars as tall as the rows of tabs (the sidebar's switch and
+  header, SESSIONS) keep their height; the context menu and the agents
+  menu over the message keep 13. A new `Workspace` sets both back to
+  13. The new groups of the Settings window are clicked by position
+  (`layout::settings_size_button`).
 - **The zoom is remembered for each workspace, and is for the whole
   app** (View → Zoom
   In, Zoom Out, Reset Zoom; Cmd/Ctrl and =, +, -, 0; Cmd/Ctrl and the
@@ -588,7 +635,7 @@ both (`default-members`).
   pixels a side; `forget_picture` takes it out of the windows' store
   (`cx.drop_image`) when the file is closed or read again, or it stays
   there. One that can't be decoded is read as text (`load_text`). An
-  SVG is text. A picture's body has the key context `Picture` and no
+  SVG is text, previewed as a picture. A picture's body has the key context `Picture` and no
   input handler.
 - **A preview follows the text of its file, not the disk.** It names
   the file by `FileId` and is made again on a background thread when
@@ -608,6 +655,25 @@ both (`default-members`).
   theme is made again when drawn (`made_dark`). The renderer is fed
   every start of a diagram as it is typed, and a release build ends on
   a panic: `every_start_of_a_diagram_is_read` is to be kept passing.
+- **An SVG is text, and its preview is a picture.** It opens as text
+  and is edited as any; Open Preview (`Kind::Svg`) draws it in the pane
+  to the right, made again as it is typed, as the other previews are.
+  The picture is made on the preview's background thread (`draw_svg`):
+  its size is read first by `model::svg` (GPUI keeps the size of what
+  it parses to itself and caps only each side, at 8192), then GPUI's
+  renderer (`cx.svg_renderer()`, which knows the system's fonts) draws
+  it at twice that size, or fewer pixels for a large one; never
+  `svg().path` or `svg().data`, which draw a mask in one colour. It is
+  kept by `Diagrams` (`picture`, by the text alone, whatever the
+  theme), so a picture no longer shown, or of a preview closed, is
+  taken out of the windows' store. A text that can't be drawn gives
+  back nothing, so the last picture stays, with why under it. It is
+  drawn as large as it is (zoomed) or as wide as the pane, its sides in
+  proportion, at most 8192 tall, and has no line, so it does not follow
+  the caret. The renderer is fed every start of an SVG:
+  `every_start_of_an_svg_is_read` (model) and
+  `every_start_of_an_svg_is_drawn` (`cargo test --lib svg`) are to be
+  kept passing.
 - **A preview is a `list`, one per tab (`Tab::list`)**, so each pane
   scrolls by itself. When it is made again, the lists are told only
   which items changed (`remeasure_items`, or `splice` when the count
@@ -840,6 +906,84 @@ both (`default-members`).
   words, when a turn begins or ends (`Chat::begin`, `Chat::end`), and
   when it is opened or shut. Blanks a model says between two tools do
   not part them (`run_of`), and are not drawn.
+- **The agents a model starts are heard, not asked for.** Claude Code
+  says of each that it began (`task_started`, with `parent_task_id`
+  when another agent started it), how far it has got (`task_progress`:
+  the tokens of its last call), and that it is over (`task_updated`,
+  `task_notification`); only tasks of the type `local_agent` are
+  agents (a command left running is a task too). `Wire` makes
+  `Event::AgentStarted`, `AgentProgress`, `AgentModel`, `AgentEnded`
+  and `AgentsLive` of them, and each `Chat` keeps an
+  `agent::agents::Agents`, fed every event at the top of `heard`. What
+  a subagent is told, says and does is heard wrapped
+  (`Event::Subagent`) and kept by the conversation, by tool
+  (`Chat::agent_said`), never fed to `Agents`; of the model's own
+  events it gives only the model it runs on and what its tools
+  answered (for a card that asked here). The time of an agent is counted by the executor's clock
+  from when it was heard to begin, as a turn's is.
+- **A conversation is active while its turn is under way or an agent
+  of it still works** (`Chat::active`: `busy` or a live agent), which
+  is what the dot on its tab, the ticker (`keep_ticking`), the line
+  over the message and the lists of agents go by; `busy` alone still
+  says whether a message can be sent. A background agent outlives its
+  turn: the turn's end stops only the agents the model waited for
+  (`Agents::turn_ended`), leaves a question asking while one in the
+  background may have asked it, and once nothing is left at work the
+  agents are forgotten and such a question settled (`tidy_agents`,
+  after every batch heard). **A turn the provider begins by itself**
+  (a `Started` with no turn under way: a background agent is done and
+  Claude Code goes on) begins a turn here, so its end is taken and
+  kept. Stop with no turn under way interrupts all the same, which is
+  what ends the agents in the background (Claude Code kills them on
+  `interrupt`, between turns too); the button that sends is Stop then
+  while there is nothing to send. Wherever a `Session` is dropped the
+  agents go with it.
+- **The agents at work are listed in two places**
+  (`agent_lines`: for each active conversation, in the order of the
+  tabs, its model, then its agents as a tree): Agents, the last thing
+  of the list of sessions, under a line (`render_agents`; shut as the
+  app starts, its heading says how many are at work), lists every
+  conversation; the menu of the button that counts them, the first of
+  those at the right of the row under the message, lists only the
+  conversation shown (`agent_lines(Some(id))`; `active_agents` counts
+  them, `all_active_agents` all), and the button is there only while
+  any of those is at work (`render_agents_button`; the menu is the
+  panel's `Menu`, of the kind `Agents`, so the workspace's cover
+  closes it). A click chooses a row; a double click
+  (`ClickEvent::click_count`) on a model shows its conversation, on an
+  agent its own tab. Under the list's last row is
+  `AGENTS_BOTTOM_PADDING` (14 at the default, through
+  `sessions_height`), which the tests click from. An agent that is
+  done stays listed, ticked, until its conversation is no longer
+  active. The heading and the rows are clicked by position from the
+  bottom of the window in `tests/ui/agents.rs` (`AGENT_ROW_HEIGHT`,
+  `AGENTS_HEADING_HEIGHT`, `AGENTS_BOTTOM_PADDING`), and the button from the right end of the
+  row, left of Stop.
+- **A tab may show an agent's conversation** (`Chat::agent_of`: the
+  parent's `ChatId`, the tool's id, whether it is live). It is made by
+  replaying the parent's `agent_said` and fed as more is heard
+  (`heard_from_agent`). It is read only: no session, and in place of
+  the message a note ("An agent of … · read only") in the key context
+  `AssistantInput`, which swallows what edits and takes Copy. It is
+  never kept (`kept_form`), listed, counted, exported, or given agents
+  of its own; nothing it hears starts a turn. It goes after its parent
+  and the parent's other agent tabs, with the agent's mark
+  (`icons::SUBAGENT`, `working` while live, `idle` after) in place of
+  the dot. While its agent is live its tools are drawn as a turn under
+  way; once not, a tool still running is marked stopped. It closes
+  with its parent (`remove_chat`, which `delete_saved` shares) and on
+  `leave`; closing it does nothing to the agent.
+- **How hard a model thinks is the conversation's, told to Claude
+  Code**: `--effort` as it is started, `apply_flag_settings` with
+  `effortLevel` once it runs (`null` for as it has it set), never
+  written to the user's settings. Only the levels the model lists
+  (`Model::efforts`, from `supportedEffortLevels`) are offered: Claude
+  Code takes any other without a word. The button is after the
+  model's, so where it is depends on the model's name (the test finds
+  it by clicking along the row); it is not there for a model that
+  takes none, nor for Ollama. Kept with the conversation
+  (`chats::Chat::effort`), and new conversations start with the one
+  chosen last.
 - **A conversation is identified by `ChatId`, not by its tab's place**,
   and what a provider says comes later, on its own threads: only that
   there is news crosses over (a channel), and the events are taken on
@@ -891,10 +1035,18 @@ both (`default-members`).
   so only the newest question is answered). The panel says only
   `AssistantEvent::Follow`. A click that ends a selection (a drag, a
   double click, Shift) follows nothing.
-- The assistant starts `ASSISTANT_WIDTH` (800) wide but is drawn no wider
-  than the window leaves beside the sessions, the sidebar and the text
-  (`EDITOR_MIN_WIDTH`, 220, which the buttons at the end of the row of
-  tabs fit in): 420 in the UI test's window, with the sessions hidden. The tests click from `PANEL_WIDTH`, the width as drawn,
+- **Until it is dragged, the assistant takes half of what the sessions
+  and the sidebar leave**, and the text the other half
+  (`Workspace::assistant_width` is `None`; `widths` works it out as it
+  is drawn, so it follows the window, the sessions and the sidebar),
+  never narrower than `ASSISTANT_MIN_WIDTH` nor wider than the window
+  leaves beside the text (`EDITOR_MIN_WIDTH`, 220, which the buttons at
+  the end of the row of tabs fit in). Once dragged it keeps that width
+  (`Some`). The UI test's harness takes it as dragged to 420
+  (`harness::ASSISTANT_WIDTH`, all the room in its window with the
+  sessions hidden) for the scenarios of `Ui::new`, which were written
+  at that width; `assistant::parts` sees the width it starts at. The
+  tests click from `PANEL_WIDTH`, the width as drawn,
   and dragging is measured from it too. The strip that resizes it is
   along its right edge, so a press in a conversation's last 4 pixels
   takes hold of the line instead of selecting.
@@ -1246,6 +1398,35 @@ platform behaviour.
   folded, every line is looked at again after each change, as with Word
   Wrap. After more than 256 changes to the lines between two frames
   (never by typing) the folds are dropped.
+- Agents: only Claude Code's (Ollama starts none). Tried against the
+  real Claude Code 2.1.348 from a probe (two agents side by side, one
+  started by another, one in the background, a question from it after
+  the turn, interrupt between turns), and the lines it wrote are what
+  the model's tests read; the panel itself was only fed events, in the
+  headless window, never run against the real one by hand. The tokens
+  are those of the last call (what the model was given and wrote: how
+  full its context is), not what a turn cost; the model's own are of
+  its last call too, and of a turn begun by `hear` in a test nothing.
+  An agent's model is known once it has used a tool or is done. A
+  workflow's agents and teammates were never tried. There is no way to stop one agent alone.
+  What an agent said is kept only while its conversation is open (not
+  with the chat, not exported), and grows for as long as it is; its
+  thinking and streamed pieces are not shown, it comes whole. A
+  finished agent's tab can be opened only while its row is listed:
+  once nothing is at work and the rows are cleared, only a tab already
+  open still shows it. The agent's tab was only fed events in the
+  headless window, in the dark colours, and from Claude Code's
+  recorded lines through a stand-in; never against the real one by
+  hand. Whether Agents is
+  shown is not remembered, the lists have no keys, and every row is
+  built at each draw. Stop while agents alone are at work says
+  nothing in the conversation. A turn Claude Code begins by itself for
+  a reason other than an agent (a scheduled wake-up) begins a turn
+  here too. Effort: Claude Code only; whether the level took is not
+  read back, and a level chosen for one model is dropped, not mapped,
+  when a model that lacks it is chosen. Ollama's own switch for
+  thinking is not offered. The effort button's place was never
+  clicked by a real mouse.
 - Assistant: two providers. Claude Code is an agent in the open folder
   (the first one, of several); Ollama is a chat that is told the path of
   the folder (a system message, kept up to date when the first folder
@@ -1357,11 +1538,10 @@ declared nowhere, and a plain word (`render`) is not, though it may be.
 Range ends (`#L10-L20`) are dropped. The first click of a double click
 follows the link. The model chosen, the panel's width,
   whether the sessions, the editor or the sidebar are shown, and which
-  chats were open are not remembered. Shown as the app starts, at 800
-  beside the sessions' 280 and the sidebar's 260, it leaves the text
-  what is left of the screen (the window opens over all of it): 388 of
-  a screen 1728 wide, and its least, 220, in one 1560 wide or less
-  (the assistant is then drawn narrower: 340 in a window 1100 wide). Hiding the editor was only tried in
+  chats were open are not remembered. Shown as the app starts,
+  beside the sessions' 280 and the sidebar's 260, it shares what is
+  left of the screen with the text (the window opens over all of it):
+  594 each of a screen 1728 wide, 280 each in a window 1100 wide. Hiding the editor was only tried in
   the headless window; while it is hidden the list of
   what was opened lately is not drawn, and the menu's Save, Undo and
   the like do nothing. The list of sessions has no keys, no search and
@@ -1413,8 +1593,8 @@ follows the link. The model chosen, the panel's width,
   folder to an open set does not update its entry.
 - Pictures and previews: a picture is shown whole and fitted, with no
   zoom or pan; a GIF or WebP shows its first frame only; a picture is
-  never edited. Previews are of Markdown and of OpenAPI/Swagger specs
-  only (no SVG or HTML). Mermaid diagrams are drawn by a crate of
+  never edited. Previews are of Markdown, OpenAPI/Swagger specs
+  and SVG (no HTML). Mermaid diagrams are drawn by a crate of
   Rust, not by Mermaid itself: what it lays out differently, or reads
   differently, shows so (the kinds it knows, its fonts, its colours, not
   the theme a diagram names in `%%{init}%%`); a diagram that can't be
@@ -1466,11 +1646,14 @@ follows the link. The model chosen, the panel's width,
   missing when it was opened is not watched once it appears. If the
   system refuses to watch, nothing says so. Every save of the editor's
   own makes one more reading of that folder.
-- Font size: whole sizes from 8 to 32, one for files, comparisons and
-  terminals together (no size of the terminal's own) and no font family.
-  The preview's and the assistant's code blocks, the assistant's message
-  and the rest of the window keep their own sizes (previews and the
-  assistant's conversation and message zoom, from their own). Characters are
+- Font size: whole sizes from 8 to 32, one for files, comparisons,
+  terminals and the assistant's conversation together (no size of the
+  terminal's own) and no font family; 8 to 20 for the sidebar and for
+  the sessions, each on its own. The icons, indents and the bars over
+  the sidebar and the sessions keep their sizes, so at 20 the labels
+  nearly fill those bars. The preview's text, the assistant's message,
+  tabs and buttons and the rest of the window keep their own sizes
+  (previews and the assistant's message zoom, from their own). Characters are
   reckoned 8/13 of the size wide, rounded up (what Menlo and Consolas
   fit in), not measured: a font with wider characters would wrap late.
   A change made in Settings keeps the line at the top, as a zoom does.

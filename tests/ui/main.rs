@@ -10,6 +10,7 @@
 //! `NORMA_UI_ONLY=<words>` to run only the scenarios with those words in
 //! their name.
 
+mod agents;
 mod assistant;
 mod changes;
 mod context_menu;
@@ -30,6 +31,7 @@ mod searching;
 mod selecting;
 mod source_control;
 mod splitting;
+mod svg;
 mod tabs;
 mod terminals;
 mod theming;
@@ -210,6 +212,14 @@ fn main() {
             theming::font_size,
         ),
         (
+            "font: the sizes of the sidebar and the sessions, chosen in Settings",
+            theming::list_font_sizes,
+        ),
+        (
+            "font: the conversation drawn at the size of the text of files",
+            theming::conversation_font_size,
+        ),
+        (
             "assistant: a conversation drawn as Markdown, with tools",
             assistant::drawing,
         ),
@@ -302,6 +312,29 @@ fn main() {
             "preview scrolling: a spec follows its text",
             preview_scroll::spec_follows,
         ),
+        #[cfg(unix)]
+        (
+            "agents: the tree under the sessions, the menu over the message",
+            agents::tree,
+        ),
+        (
+            "agents: those left at work once a turn is over",
+            agents::background,
+        ),
+        (
+            "agents: an agent's own conversation in a tab of its own",
+            agents::tabs,
+        ),
+        #[cfg(unix)]
+        (
+            "agents: what Claude Code writes of them, read from a program",
+            agents::recorded,
+        ),
+        #[cfg(unix)]
+        (
+            "agents: how hard a model thinks, chosen beside it",
+            agents::effort,
+        ),
         (
             "assistant: links to files, lines and names in the code",
             assistant::links,
@@ -314,6 +347,10 @@ fn main() {
         (
             "reopening: the tabs and the zoom of a workspace come back",
             reopening::tabs_come_back,
+        ),
+        (
+            "svg: an SVG file previewed as a picture",
+            svg::preview_of_an_svg,
         ),
     ];
     let only = std::env::var("NORMA_UI_ONLY").ok();

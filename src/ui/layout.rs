@@ -28,11 +28,16 @@ pub const PANEL_HEADER_HEIGHT: f32 = 30.;
 /// it is dragged.
 pub const SESSIONS_WIDTH: f32 = 280.;
 pub(crate) const SESSIONS_MIN_WIDTH: f32 = 140.;
-/// How wide the assistant, to the left of the text, is until it is
-/// dragged. With the text hidden it takes what the text had too.
-pub const ASSISTANT_WIDTH: f32 = 800.;
 pub(crate) const ASSISTANT_MIN_WIDTH: f32 = 280.;
+/// How tall a row of the tree, of Git and of Search is at the default size
+/// of the sidebar's text; [`row_height`] is how tall it is drawn.
 pub(crate) const ROW_HEIGHT: f32 = 22.;
+
+/// How tall a row of the tree, of Git and of Search is drawn, at the size
+/// of the sidebar's text chosen in Settings: [`ROW_HEIGHT`] at the default.
+pub fn row_height() -> f32 {
+    super::settings::explorer_height(ROW_HEIGHT)
+}
 pub(crate) const INDENT: f32 = 12.;
 pub(crate) const MENU_BAR_HEIGHT: f32 = 28.;
 
@@ -88,8 +93,9 @@ pub fn row_button_x(row_right: f32, button: RowButton) -> f32 {
     row_right - divider - TAB_BUTTON_WIDTH * (from_right + 0.5)
 }
 
-/// The Settings window, which is not resized.
-pub const SETTINGS_SIZE: (f32, f32) = (440., 290.);
+/// The Settings window, which is not resized: room for the themes and
+/// three groups of − and +.
+pub const SETTINGS_SIZE: (f32, f32) = (440., 486.);
 pub(crate) const SETTINGS_PADDING: f32 = 20.;
 /// The name of a group of settings, and the line under it that says what
 /// they are for.
@@ -116,13 +122,25 @@ pub(crate) const SETTINGS_VALUE_WIDTH: f32 = 44.;
 pub(crate) const SETTINGS_ROW_PADDING: f32 = 8.;
 
 /// The middle of the button in the Settings window that makes the font
-/// smaller, or larger with `larger`, under the themes. For tests that
-/// click on them.
+/// of files and of the assistant's conversation smaller, or larger with
+/// `larger`, under the themes. For tests that click on them.
 pub fn settings_font_button(larger: bool) -> (f32, f32) {
-    let y = settings_row_center_y(crate::ui::settings::THEMES.len())
-        + SETTINGS_GROUP_GAP
-        + SETTINGS_HEADING_HEIGHT
-        + SETTINGS_NOTE_HEIGHT;
+    settings_size_button(crate::ui::settings::SizeOf::Code, larger)
+}
+
+/// The middle of the button in the Settings window that makes the text
+/// `of` smaller, or larger with `larger`: the groups of − and + are under
+/// the themes, one under the other, in the order of `SizeOf::ALL`. For
+/// tests that click on them.
+pub fn settings_size_button(of: crate::ui::settings::SizeOf, larger: bool) -> (f32, f32) {
+    use crate::ui::settings::{SizeOf, THEMES};
+    let group = SETTINGS_GROUP_GAP + SETTINGS_HEADING_HEIGHT + SETTINGS_NOTE_HEIGHT;
+    let index = SizeOf::ALL
+        .iter()
+        .position(|listed| *listed == of)
+        .unwrap_or(0);
+    let y =
+        settings_row_center_y(THEMES.len()) + group + (group + SETTINGS_ROW_HEIGHT) * index as f32;
     let mut x = SETTINGS_PADDING + SETTINGS_ROW_PADDING + SETTINGS_STEP_WIDTH / 2.;
     if larger {
         x += SETTINGS_STEP_WIDTH + SETTINGS_VALUE_WIDTH;
@@ -130,11 +148,11 @@ pub fn settings_font_button(larger: bool) -> (f32, f32) {
     (x, y)
 }
 
-/// Vertical centre of the tree row at `index`, before any scrolling. For
-/// tests that click on rows.
+/// Vertical centre of the tree row at `index`, before any scrolling, at the
+/// size of the sidebar's text chosen. For tests that click on rows.
 pub fn row_center_y(index: usize, in_window_menu: bool) -> f32 {
     let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
-    menu_bar + SIDEBAR_SWITCH_HEIGHT + SIDEBAR_HEADER_HEIGHT + ROW_HEIGHT * (index as f32 + 0.5)
+    menu_bar + SIDEBAR_SWITCH_HEIGHT + SIDEBAR_HEADER_HEIGHT + row_height() * (index as f32 + 0.5)
 }
 
 /// The middle of the button at `index` of the row above the tree (0 is New

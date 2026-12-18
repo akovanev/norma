@@ -107,6 +107,9 @@ pub fn models(host: Option<&str>) -> Result<Vec<Model>, String> {
                 note,
                 resolved: String::new(),
                 more: false,
+                // Its models are told to think or not in ways of their
+                // own, a model each: no level is offered.
+                efforts: Vec::new(),
             })
         })
         .collect();

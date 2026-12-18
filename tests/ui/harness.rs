@@ -87,6 +87,10 @@ impl Ui {
                             .assistant()
                             .update(cx, |assistant, cx| assistant.hide(window, cx));
                         workspace.toggle_sessions(cx);
+                        // As wide as it was drawn when those scenarios
+                        // were written; `assistant::parts` sees the width
+                        // it starts at.
+                        workspace.set_assistant_width(Some(ASSISTANT_WIDTH), cx);
                     }
                     // Delete for real instead of filling the Trash with test
                     // files.
@@ -989,6 +993,9 @@ pub fn shortcut(key: char) -> &'static str {
 
 /// How wide the test's window is.
 pub const WINDOW_WIDTH: f32 = 900.;
+/// How wide the assistant is taken to have been dragged in a window of
+/// [`Ui::new`], once shown: all the room the text and the sidebar leave.
+pub const ASSISTANT_WIDTH: f32 = WINDOW_WIDTH - layout::SIDEBAR_WIDTH - 220.;
 /// Left edge of the sidebar, which is at the right of the window, as wide
 /// as it starts.
 pub const SIDEBAR_LEFT: f32 = WINDOW_WIDTH - layout::SIDEBAR_WIDTH;

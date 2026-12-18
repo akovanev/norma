@@ -9,8 +9,10 @@
 //! models Ollama keeps on this machine. A provider is started by the
 //! first message, never by opening a folder or the panel.
 
+mod agents;
 mod commands;
 mod composer;
+mod effort;
 pub mod export;
 mod history;
 mod markdown;
@@ -34,6 +36,7 @@ use gpui::{
     UniformListScrollHandle, Window, anchored, deferred, div, img, list, prelude::*, px, relative,
 };
 
+pub use self::agents::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT};
 pub use self::commands::COMMAND_ROWS;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 use self::{
@@ -51,7 +54,7 @@ use super::{
     resize::follow,
     sides::{Sides, side_buttons},
     theme::theme,
-    zoom::{WheelSteps, ZoomedList, at_zoom, scaled, wheel_zooms},
+    zoom::{WheelSteps, ZoomedList, at_factor, conversation_factor, scaled, wheel_zooms},
 };
 use crate::{
     app::actions::{
@@ -64,7 +67,10 @@ use crate::{
         SelectWordRight, SendMessage, StopAgent, Undo,
     },
     model::{
-        agent::{self, Asks, Command, Event, Leave, Model, Options, Provider, Session, Tool},
+        agent::{
+            self, Asks, Command, Event, Leave, Model, Options, Provider, Session, Tool,
+            agents::Agents,
+        },
         chats,
         code_link::{self, Target},
         session,
@@ -205,6 +211,19 @@ enum Part {
     },
 }
 
+/// What a tab that shows an agent's conversation shows it for: such a
+/// tab is read only, has no provider of its own, and is never kept.
+struct AgentOf {
+    /// The conversation whose model, or one of whose agents, started it.
+    parent: ChatId,
+    /// The use of the tool that started it, which names it for as long
+    /// as its conversation is open ([`agent::agents::Agent::tool`]).
+    tool: String,
+    /// It is still to do something: its tools are drawn as those of a
+    /// turn under way.
+    live: bool,
+}
+
 /// A picture pasted into the message, which is sent with it.
 struct Attached {
     /// Names it while it is read, which is done elsewhere and ends later.
@@ -227,8 +246,24 @@ struct Chat {
     provider: Provider,
     /// The model chosen; `None` for the provider's own choice.
     model: Option<Model>,
+    /// How hard the model is told to think; `None` for as the provider
+    /// has it set.
+    effort: Option<String>,
     /// The model the last turn ran on, as the provider names it.
     running: Option<String>,
+    /// The tokens of the model's last call: what it read and wrote.
+    tokens: u64,
+    /// The agents the model started, while it or any of them is still
+    /// at work. Not kept with the conversation.
+    agents: Agents,
+    /// What each agent the model started was told, said and did, by the
+    /// use of the tool that started it ([`Event::Subagent`]): for as long
+    /// as the conversation is open, after the agent is done too. Not kept
+    /// with the conversation, nor exported.
+    agent_said: HashMap<String, Vec<Event>>,
+    /// The agent whose conversation this tab shows, for a tab that shows
+    /// one: then it is never sent anything, kept or listed.
+    agent_of: Option<AgentOf>,
     /// The provider's end of it, from the first message on.
     session: Option<Session>,
     /// Hears from the session's threads that there is news.
@@ -280,12 +315,25 @@ struct Chat {
     answered: Vec<(String, bool)>,
 }
 
-/// The menu of models, open for a conversation at a place in the window.
+/// A menu of the row under the message, open for a conversation at a
+/// place in the window.
 struct Menu {
     chat: ChatId,
     position: Point<Pixels>,
+    kind: MenuKind,
     /// The older models are listed too.
     more: bool,
+}
+
+/// What a menu of the row under the message lists.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MenuKind {
+    Models,
+    /// How hard the model is to think (`effort.rs`).
+    Effort,
+    /// The agents at work in the conversation it was opened in
+    /// (`agents.rs`).
+    Agents,
 }
 
 /// A row of the menu of models.
@@ -332,8 +380,15 @@ pub struct AssistantPanel {
     /// The conversation and the name the menu of commands was last drawn
     /// for, while it showed commands.
     command_seen: Option<(ChatId, String)>,
-    /// The model chosen last, which new conversations start with.
+    /// The model chosen last, which new conversations start with, and
+    /// how hard it was told to think.
     chosen: Option<Model>,
+    chosen_effort: Option<String>,
+    /// Agents, under the sessions, shows what it lists.
+    agents_open: bool,
+    /// The agent chosen in a list of them: its conversation, and the
+    /// agent in it (`None` for the model itself).
+    agent_chosen: Option<(ChatId, Option<String>)>,
     menu: Option<Menu>,
     /// The menu of a conversation's tab (`export.rs`).
     export_menu: Option<export::ExportMenu>,
@@ -409,6 +464,9 @@ impl AssistantPanel {
             command_scroll: UniformListScrollHandle::new(),
             command_seen: None,
             chosen: None,
+            chosen_effort: None,
+            agents_open: false,
+            agent_chosen: None,
             menu: None,
             export_menu: None,
             focus: cx.focus_handle(),
@@ -452,7 +510,12 @@ impl AssistantPanel {
                 .as_ref()
                 .map_or(Provider::Claude, |model| model.provider),
             model: self.chosen.clone(),
+            effort: self.chosen_effort.clone(),
             running: None,
+            tokens: 0,
+            agents: Agents::default(),
+            agent_said: HashMap::new(),
+            agent_of: None,
             session: None,
             _woken: None,
             resume: None,
@@ -513,10 +576,11 @@ impl AssistantPanel {
     }
 
     /// What is said over the message of the conversation being shown
-    /// while its model answers: "Working…" and for how long, as drawn.
+    /// while its model answers: "Working…" and for how long, as drawn;
+    /// or that agents work on, once its turn is over.
     pub fn working_label(&self, cx: &App) -> Option<String> {
         let chat = self.shown()?;
-        chat.busy
+        chat.active()
             .then(|| working_text(chat, cx.background_executor().now()))
     }
 
@@ -535,9 +599,13 @@ impl AssistantPanel {
     }
 
     /// Draws the panel again each second while a turn is under way in
-    /// any conversation, and not otherwise.
+    /// any conversation, or an agent of one still works, and not
+    /// otherwise.
     fn keep_ticking(&mut self, cx: &mut Context<Self>) {
-        let busy = self.chats.iter().any(|chat| chat.busy);
+        // Called wherever what is at work may have changed: so are the
+        // tabs of the agents.
+        self.refresh_agent_tabs();
+        let busy = self.chats.iter().any(Chat::active);
         if !busy {
             self.ticker = None;
         } else if self.ticker.is_none() {
@@ -545,7 +613,7 @@ impl AssistantPanel {
                 loop {
                     cx.background_executor().timer(TICK).await;
                     let going = this.update(cx, |this, cx| {
-                        if this.chats.iter().any(|chat| chat.busy) {
+                        if this.chats.iter().any(Chat::active) {
                             cx.notify();
                             true
                         } else {
@@ -685,7 +753,10 @@ impl AssistantPanel {
 
     /// The rows of the menu of models, top to bottom, if it is open.
     pub fn menu(&self) -> Option<Vec<MenuRow>> {
-        self.menu.as_ref().map(|menu| self.menu_rows(menu.more))
+        self.menu
+            .as_ref()
+            .filter(|menu| menu.kind == MenuKind::Models)
+            .map(|menu| self.menu_rows(menu.more))
     }
 
     /// What was answered to the tools that asked in the conversation
@@ -818,7 +889,8 @@ impl AssistantPanel {
     /// shown if it is such, or a new one in a tab of its own.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
-        let untouched = |chat: &Chat| chat.parts.is_empty() && !chat.busy;
+        let untouched =
+            |chat: &Chat| chat.parts.is_empty() && !chat.busy && chat.agent_of.is_none();
         if !self.shown().is_some_and(untouched) {
             let chat = self.new_conversation();
             self.chats.push(chat);
@@ -846,7 +918,9 @@ impl AssistantPanel {
     }
 
     /// Closes the conversation at `index`, which ends its provider and
-    /// whatever it was doing. The last one leaves a new one behind.
+    /// whatever it was doing, and closes the tabs of its agents. Closing
+    /// the tab of an agent does nothing to the agent. The last one leaves
+    /// a new one behind.
     pub fn close(&mut self, index: usize, cx: &mut Context<Self>) {
         if index >= self.chats.len() {
             return;
@@ -856,16 +930,94 @@ impl AssistantPanel {
         self.selecting_text = false;
         // It stays in the history, as it is now.
         self.save(index, cx);
-        self.chats.remove(index);
+        self.remove_chat(index);
+        self.keep_ticking(cx);
+        cx.notify();
+    }
+
+    /// Takes the conversation at `index` away, and the tabs of its
+    /// agents with it. The one shown stays shown if it is still there;
+    /// otherwise the one that took its place, or the last. The last one
+    /// leaves a new one behind.
+    fn remove_chat(&mut self, index: usize) {
+        let id = self.chats[index].id;
+        let shown = self.shown().map(|chat| chat.id);
+        self.chats.retain(|chat| {
+            chat.id != id && chat.agent_of.as_ref().is_none_or(|of| of.parent != id)
+        });
         if self.chats.is_empty() {
             let chat = self.new_conversation();
             self.chats.push(chat);
         }
-        if index < self.active || self.active == self.chats.len() {
-            self.active = self.active.saturating_sub(1);
+        self.active = shown
+            .and_then(|shown| self.index_of(shown))
+            .unwrap_or(index.min(self.chats.len() - 1));
+    }
+
+    /// Whether the tab at `index` shows an agent's conversation, read
+    /// only. For tests.
+    pub fn is_agent_tab(&self, index: usize) -> bool {
+        self.chats
+            .get(index)
+            .is_some_and(|chat| chat.agent_of.is_some())
+    }
+
+    /// The tabs of the agents are drawn as at work while their agents
+    /// are, and as done once they are, or once their conversation has
+    /// forgotten them.
+    fn refresh_agent_tabs(&mut self) {
+        for at in 0..self.chats.len() {
+            let Some(of) = &self.chats[at].agent_of else {
+                continue;
+            };
+            let live = self.index_of(of.parent).is_some_and(|parent| {
+                self.chats[parent]
+                    .agents
+                    .of_tool(&of.tool)
+                    .is_some_and(|agent| agent.state.is_live())
+            });
+            let tab = &mut self.chats[at];
+            if let Some(of) = &mut tab.agent_of
+                && of.live != live
+            {
+                of.live = live;
+                // A tool it was running when it ended was stopped with it.
+                if !live {
+                    tab.finish_tools();
+                }
+                tab.turn_changed();
+            }
         }
-        self.keep_ticking(cx);
-        cx.notify();
+    }
+
+    /// What the agent started by the use of `tool` in the conversation at
+    /// `index` was told, said or did: kept for the conversation, and
+    /// shown in the agent's tab if it has one.
+    fn heard_from_agent(&mut self, index: usize, tool: String, event: Event) {
+        let parent = self.chats[index].id;
+        let folder = self.folder.clone();
+        let tab = self.chats.iter_mut().find(|tab| {
+            tab.agent_of
+                .as_ref()
+                .is_some_and(|of| of.parent == parent && of.tool == tool)
+        });
+        if let Some(tab) = tab {
+            tab.hear_from_agent(event.clone(), folder.as_deref());
+        }
+        self.chats[index]
+            .agent_said
+            .entry(tool)
+            .or_default()
+            .push(event);
+    }
+
+    /// The conversation what a test says is heard in: the one shown, or
+    /// for the tab of an agent, the conversation that started it.
+    fn hearing(&self) -> usize {
+        self.shown()
+            .and_then(|chat| chat.agent_of.as_ref())
+            .and_then(|of| self.index_of(of.parent))
+            .unwrap_or(self.active)
     }
 
     // ---- Saying and hearing ----
@@ -888,7 +1040,8 @@ impl AssistantPanel {
     /// Sends the message being typed, which starts a turn.
     pub fn send(&mut self, cx: &mut Context<Self>) {
         let index = self.active;
-        let Some(chat) = self.chats.get(index) else {
+        // Nothing is said to an agent here: its tab is read only.
+        let Some(chat) = self.chats.get(index).filter(|chat| chat.agent_of.is_none()) else {
             return;
         };
         let text = chat.message.text().trim().to_string();
@@ -959,6 +1112,7 @@ impl AssistantPanel {
         let chat = &self.chats[index];
         let mut options = Options::new(chat.provider);
         options.model = chat.model.as_ref().map(|model| model.id.clone());
+        options.effort = chat.effort.clone();
         options.folder = self.folder.clone();
         options.resume = chat.resume.clone();
         options.program = self.claude_program.clone();
@@ -1030,6 +1184,7 @@ impl AssistantPanel {
                 Err(why) => self.chats[index].note(why, true),
             }
         }
+        self.chats[index].tidy_agents();
         if over {
             self.save(index, cx);
         }
@@ -1041,16 +1196,26 @@ impl AssistantPanel {
     /// had said them. For tests, which need no provider for this.
     pub fn hear(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        // Whoever says something is answering.
-        if let Some(chat) = self.shown_mut() {
-            chat.begin(now);
-        }
+        // Whoever says something is answering. With the tab of an agent
+        // shown, it is the conversation that started it that hears.
+        let index = self.hearing();
+        self.chats[index].begin(now);
+        self.hear_unasked(events, cx);
+    }
+
+    /// The same, of what a provider says with no turn under way: an
+    /// agent left at work in the background, or a turn the provider
+    /// begins by itself. For tests.
+    pub fn hear_unasked(&mut self, events: Vec<Event>, cx: &mut Context<Self>) {
+        let now = cx.background_executor().now();
+        let index = self.hearing();
         let mut over = false;
         for event in events {
-            over |= self.heard(self.active, event, now);
+            over |= self.heard(index, event, now);
         }
+        self.chats[index].tidy_agents();
         if over {
-            self.save(self.active, cx);
+            self.save(index, cx);
         }
         self.keep_ticking(cx);
         cx.notify();
@@ -1059,13 +1224,45 @@ impl AssistantPanel {
     /// Takes what the provider of the conversation at `index` said. Says
     /// whether a turn, or the provider, is over.
     fn heard(&mut self, index: usize, event: Event, now: Instant) -> bool {
+        // The tab of an agent has no provider, and hears nothing itself.
+        if self.chats[index].agent_of.is_some() {
+            return false;
+        }
+        // What an agent says is its own, never the model's: not heard by
+        // the agents either, or a tool it uses would be taken for one.
+        if let Event::Subagent { tool, event } = event {
+            self.heard_from_agent(index, tool, *event);
+            return false;
+        }
         let folder = self.folder.clone();
         let chat = &mut self.chats[index];
+        // The end of a turn that is over already is the end of nothing,
+        // for the agents either.
+        let stray = matches!(event, Event::TurnEnded { .. }) && !chat.busy;
+        if !stray {
+            chat.agents.hear(&event, now);
+        }
         match event {
+            Event::Tokens(tokens) => chat.tokens = tokens,
+            // What is said of the agents is taken above.
+            Event::AgentStarted { .. }
+            | Event::AgentProgress { .. }
+            | Event::AgentModel { .. }
+            | Event::AgentEnded { .. }
+            | Event::AgentsLive(_) => {}
+            // Taken above; told is said only of an agent.
+            Event::Subagent { .. } | Event::Told { .. } => {}
             Event::Started {
                 model,
                 conversation,
             } => {
+                // A turn nobody asked for: an agent that worked on in the
+                // background is done, and the model goes on by itself.
+                if !chat.busy && !chat.resuming {
+                    chat.begin(now);
+                    chat.stopping = false;
+                    chat.list.set_follow_mode(FollowMode::Tail);
+                }
                 chat.running = Some(model);
                 chat.resuming = false;
                 // What was said last has been taken: its pictures need
@@ -1083,53 +1280,11 @@ impl AssistantPanel {
             Event::Commands(commands) => {
                 self.commands = Offers::Known(commands);
             }
-            Event::Said { block, text } => {
-                let known = chat.parts.iter().rposition(
-                    |part| matches!(part, Part::Answer { block: known, .. } if *known == block),
-                );
-                match known {
-                    Some(at) => {
-                        if let Part::Answer {
-                            text: shown,
-                            prepared,
-                            ..
-                        } = &mut chat.parts[at]
-                            && *shown != text
-                        {
-                            let was_blank = shown.trim().is_empty();
-                            *prepared = markdown::prepare(&text);
-                            *shown = text;
-                            chat.list.remeasure_items(at..at + 1);
-                            // Its first words: the tools before it are
-                            // drawn as their names from now on.
-                            if was_blank {
-                                chat.turn_changed();
-                            }
-                        }
-                    }
-                    None => {
-                        chat.push(Part::Answer {
-                            prepared: markdown::prepare(&text),
-                            block,
-                            text,
-                        });
-                    }
-                }
-            }
+            Event::Said { block, text } => chat.said_in_block(block, text),
             Event::ToolUsed(tool) => {
                 chat.card(tool, folder.as_deref());
             }
-            Event::ToolAnswered { id, text, failed } => {
-                if let Some((at, card)) = chat.card_of(&id) {
-                    card.answer = (!text.is_empty()).then(|| clipped(&text).into());
-                    card.state = if failed {
-                        ToolState::Failed
-                    } else {
-                        ToolState::Done
-                    };
-                    chat.list.remeasure_items(at..at + 1);
-                }
-            }
+            Event::ToolAnswered { id, text, failed } => chat.tool_answered(&id, &text, failed),
             Event::Asked {
                 request,
                 tool,
@@ -1179,9 +1334,13 @@ impl AssistantPanel {
                 chat.end(now);
                 chat.stopping = false;
                 // A question its turn ended under has nobody left to
-                // hear an answer.
-                chat.settle(None);
-                chat.finish_tools();
+                // hear an answer, unless an agent that works on in the
+                // background asked it.
+                // Nor is a tool of such an agent stopped with the turn.
+                if chat.agents.live() == 0 {
+                    chat.settle(None);
+                    chat.finish_tools();
+                }
                 if stopped {
                     chat.note("Stopped.", false);
                 } else if let Some(why) = failure {
@@ -1244,13 +1403,28 @@ impl AssistantPanel {
         false
     }
 
-    /// Stops the answer that is coming in the conversation being shown.
+    /// Stops the answer that is coming in the conversation being shown,
+    /// and the agents at work for it.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
         let Some(chat) = self.shown_mut() else {
             return;
         };
-        if !chat.busy || chat.stopping {
+        if !chat.active() || chat.stopping {
+            return;
+        }
+        // No turn is under way, only agents left at work in the
+        // background: they are stopped, and say so themselves.
+        if !chat.busy {
+            match &chat.session {
+                Some(session) => session.stop(),
+                None => {
+                    chat.agents.end_all(now);
+                    chat.tidy_agents();
+                }
+            }
+            self.keep_ticking(cx);
+            cx.notify();
             return;
         }
         chat.stopping = true;
@@ -1463,6 +1637,7 @@ impl AssistantPanel {
         self.menu = Some(Menu {
             chat: chat.id,
             position,
+            kind: MenuKind::Models,
             more: false,
         });
         self.ask_models(cx);
@@ -1584,6 +1759,17 @@ impl AssistantPanel {
             if let Some(session) = &chat.session {
                 session.set_model(&model.id);
             }
+            // A level the model does not take is not asked of it.
+            if chat
+                .effort
+                .as_ref()
+                .is_some_and(|effort| !model.efforts.contains(effort))
+            {
+                chat.effort = None;
+                if let Some(session) = &chat.session {
+                    session.set_effort(None);
+                }
+            }
             chat.model = Some(model);
             chat.refused = None;
             let index = self.active;
@@ -1594,6 +1780,7 @@ impl AssistantPanel {
             chat.resume = None;
             chat.running = None;
             chat.provider = model.provider;
+            chat.effort = None;
             chat.model = Some(model);
             chat.refused = None;
         } else {
@@ -1865,37 +2052,50 @@ impl AssistantPanel {
                     }
                 })
         };
-        let tabs =
-            self.chats.iter().enumerate().map(|(index, chat)| {
-                let shown = index == self.active;
-                let id = chat.id;
-                let group = SharedString::from(format!("chat-tab-{}", id.0));
-                let close = close_button(("close-chat", id.0).into(), shown, group.clone())
-                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                        cx.stop_propagation();
-                        if let Some(index) = this.index_of(id) {
-                            this.close(index, cx);
-                        }
-                    }));
-                tab(("chat-tab", id.0).into(), shown, group)
-                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                        if let Some(index) = this.index_of(id) {
-                            this.show(index, window, cx);
-                        }
-                    }))
-                    // A dot before the name: green while its model works,
-                    // grey while it is done, not started or waiting on the
-                    // user.
-                    .child(div().w(px(6.)).h(px(6.)).flex_none().rounded_full().bg(
-                        if chat.working() {
+        let tabs = self.chats.iter().enumerate().map(|(index, chat)| {
+            let shown = index == self.active;
+            let id = chat.id;
+            let group = SharedString::from(format!("chat-tab-{}", id.0));
+            let close = close_button(("close-chat", id.0).into(), shown, group.clone()).on_click(
+                cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    cx.stop_propagation();
+                    if let Some(index) = this.index_of(id) {
+                        this.close(index, cx);
+                    }
+                }),
+            );
+            tab(("chat-tab", id.0).into(), shown, group)
+                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                    if let Some(index) = this.index_of(id) {
+                        this.show(index, window, cx);
+                    }
+                }))
+                // A dot before the name: green while its model works,
+                // grey while it is done, not started or waiting on the
+                // user. The tab of an agent has the mark of one
+                // instead, green while the agent is at work.
+                .child(match &chat.agent_of {
+                    Some(of) => icon(
+                        icons::SUBAGENT,
+                        if of.live { theme.working } else { theme.idle },
+                    )
+                    .size(px(12.))
+                    .into_any_element(),
+                    None => div()
+                        .w(px(6.))
+                        .h(px(6.))
+                        .flex_none()
+                        .rounded_full()
+                        .bg(if chat.working() {
                             theme.working
                         } else {
                             theme.idle
-                        },
-                    ))
-                    .child(div().max_w(px(150.)).truncate().child(chat.name()))
-                    .child(close)
-            });
+                        })
+                        .into_any_element(),
+                })
+                .child(div().max_w(px(150.)).truncate().child(chat.name()))
+                .child(close)
+        });
         div()
             .h(px(PANEL_HEADER_HEIGHT))
             .flex_none()
@@ -2503,6 +2703,9 @@ impl AssistantPanel {
         let reading = chat.attached.iter().any(|one| one.picture.is_none());
         let nothing = chat.message.text().trim().is_empty() && chat.attached.is_empty();
         let can_send = !chat.busy && !nothing && !reading;
+        // With no turn under way and nothing to send, the button stops
+        // the agents left at work in the background.
+        let stops = chat.busy || (chat.active() && !can_send);
         // The pictures that go with the message, over it: each with a
         // mark in its corner that takes it away.
         let attached = (!chat.attached.is_empty()).then(|| {
@@ -2694,6 +2897,7 @@ impl AssistantPanel {
         let model = div()
             .id("assistant-model")
             .h(px(24.))
+            .min_w_0()
             .max_w(px(220.))
             .px_2()
             .flex()
@@ -2726,7 +2930,7 @@ impl AssistantPanel {
             .justify_center()
             .rounded_md()
             .map(|button| {
-                if chat.busy {
+                if stops {
                     let stopping = chat.stopping;
                     let color = if stopping {
                         theme.text_muted
@@ -2760,7 +2964,7 @@ impl AssistantPanel {
                         .child(icon(icons::SEND, theme.text_muted))
                 }
             });
-        let working = chat.busy.then(|| {
+        let working = chat.active().then(|| {
             div()
                 .px_1()
                 .flex()
@@ -2800,12 +3004,23 @@ impl AssistantPanel {
                     .items_center()
                     .justify_between()
                     .gap_2()
-                    .child(model)
+                    .child(
+                        div()
+                            .min_w_0()
+                            .flex()
+                            .items_center()
+                            .gap_1()
+                            .child(model)
+                            .children(self.render_effort_button(chat, cx)),
+                    )
                     .child(
                         div()
                             .flex()
                             .items_center()
                             .gap_2()
+                            // The first of them, so the others stay
+                            // where they are clicked.
+                            .children(self.render_agents_button(cx))
                             .children(self.render_allowing_all(cx))
                             .child(send),
                     ),
@@ -2829,6 +3044,52 @@ impl AssistantPanel {
             .children(over)
             .child(field)
             .children(below)
+    }
+
+    /// What is under the conversation of an agent, in place of the
+    /// message: whose agent it is, and that nothing is said to it here.
+    /// It has the keyboard the message would have, so that what the
+    /// menus do to a text is not done to the file beside it; Copy takes
+    /// what is selected of the conversation.
+    fn render_read_only(&self, of: &AgentOf, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let parent = self
+            .index_of(of.parent)
+            .map_or(SharedString::default(), |at| self.chats[at].name());
+        div()
+            .id("agent-read-only")
+            .flex_none()
+            .px_3()
+            .py_2()
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .border_t_1()
+            .border_color(theme.border)
+            .text_size(px(12.))
+            .text_color(theme.text_muted)
+            .track_focus(&self.focus)
+            .key_context("AssistantInput")
+            .on_action(cx.listener(|this, _: &Copy, _, cx| this.copy(false, cx)))
+            .on_action(|_: &Cut, _, _| {})
+            .on_action(|_: &Paste, _, _| {})
+            .on_action(|_: &Undo, _, _| {})
+            .on_action(|_: &Redo, _, _| {})
+            .on_action(|_: &SelectAll, _, _| {})
+            .on_action(|_: &SendMessage, _, _| {})
+            .on_action(|_: &StopAgent, _, _| {})
+            .on_action(|_: &Find, _, _| {})
+            .on_action(|_: &Replace, _, _| {})
+            .on_action(|_: &FindNext, _, _| {})
+            .on_action(|_: &FindPrevious, _, _| {})
+            .on_action(|_: &GoToDefinition, _, _| {})
+            .on_action(|_: &GoToImplementations, _, _| {})
+            .on_action(|_: &GoToReferences, _, _| {})
+            .on_action(|_: &CloseFile, _, _| {})
+            .child(icon(icons::SUBAGENT, theme.text_muted).size(px(12.)))
+            .child(div().min_w_0().truncate().child(SharedString::from(format!(
+                "An agent of {parent} · read only"
+            ))))
     }
 
     /// While every tool that asks in the folder is allowed (Allow all), a
@@ -3004,10 +3265,14 @@ impl Render for AssistantPanel {
             return panel;
         };
         let menu = self.menu.as_ref().map(|menu| {
-            let most = f32::from(window.viewport_size().height) - 16.;
-            self.render_menu(menu, most.max(MENU_ROW_HEIGHT * 4.), cx)
+            let most = (f32::from(window.viewport_size().height) - 16.).max(MENU_ROW_HEIGHT * 4.);
+            match menu.kind {
+                MenuKind::Models => self.render_menu(menu, most, cx),
+                MenuKind::Effort => self.render_effort_menu(menu, most, cx),
+                MenuKind::Agents => self.render_agents_menu(menu, most, cx),
+            }
         });
-        if chat.parts.is_empty() {
+        if chat.parts.is_empty() && chat.agent_of.is_none() {
             // Nothing said yet: the message is in the middle, under what
             // says what it is for, not alone at the bottom.
             return panel
@@ -3026,14 +3291,16 @@ impl Render for AssistantPanel {
             {
                 let (view, id) = (cx.entity(), chat.id);
                 let zooming = cx.entity();
+                let factor = conversation_factor();
                 conversation
                     .relative()
                     .cursor_text()
-                    // What was said is drawn at the zoom, not the buttons
-                    // and tabs around it.
-                    .child(at_zoom(
+                    // What was said is drawn at the zoom and the size of
+                    // the code font, not the buttons and tabs around it.
+                    .child(at_factor(
+                        factor,
                         div().size_full().text_size(scaled(TEXT_SIZE)).child(
-                            list(chat.list.at_zoom(), move |index, _, cx: &mut App| {
+                            list(chat.list.at(factor), move |index, _, cx: &mut App| {
                                 view.update(cx, |this, cx| this.render_part(id, index, cx))
                             })
                             .size_full(),
@@ -3053,10 +3320,13 @@ impl Render for AssistantPanel {
                         follow(cx.entity(), Self::select_text_to, Self::stop_selecting_text)
                     }))
             };
-        panel
-            .child(conversation)
-            .child(self.render_composer(chat, window, cx))
-            .children(menu)
+        // The tab of an agent is read only: a note where the message
+        // would be.
+        let under = match &chat.agent_of {
+            Some(of) => self.render_read_only(of, cx).into_any_element(),
+            None => self.render_composer(chat, window, cx).into_any_element(),
+        };
+        panel.child(conversation).child(under).children(menu)
     }
 }
 
@@ -3172,7 +3442,7 @@ impl Chat {
             Part::Tool(card) if matches!(card.state, ToolState::Asking(_))
         );
         // Words that have not come yet are no words.
-        let live = self.busy
+        let live = self.under_way()
             && self.parts[run.end..]
                 .iter()
                 .all(|part| matches!(part, Part::Answer { text, .. } if text.trim().is_empty()));
@@ -3258,7 +3528,7 @@ impl Chat {
             .iter()
             .rposition(is_answer)
             .map(|at| turn.start + at);
-        last_words == Some(index) && (turn.end < self.parts.len() || !self.busy)
+        last_words == Some(index) && (turn.end < self.parts.len() || !self.under_way())
     }
 
     /// All the model said in the turn the part at `index` is in.
@@ -3280,10 +3550,28 @@ impl Chat {
         self.list.remeasure_items(turn);
     }
 
-    /// Whether its model is at work: a turn is under way and no tool of
-    /// it waits for the user to answer.
+    /// Whether something is under way in it: a turn, or an agent of an
+    /// earlier turn that works on in the background.
+    fn active(&self) -> bool {
+        self.busy || self.agents.live() > 0
+    }
+
+    /// Once neither the model nor any agent it started is at work, the
+    /// agents are forgotten, and a question one of them left open, which
+    /// nobody is there to hear the answer to, is settled.
+    fn tidy_agents(&mut self) {
+        if self.active() || self.agents.is_empty() {
+            return;
+        }
+        self.agents.clear();
+        self.settle(None);
+        self.finish_tools();
+    }
+
+    /// Whether its model is at work: a turn is under way, or an agent of
+    /// one works on, and no tool waits for the user to answer.
     fn working(&self) -> bool {
-        self.busy
+        self.active()
             && !self.parts[self.turn_of(self.parts.len()).start..]
                 .iter()
                 .any(|part| matches!(part, Part::Tool(card) if matches!(card.state, ToolState::Asking(_))))
@@ -3378,6 +3666,81 @@ impl Chat {
         }))
     }
 
+    /// The block of words `block` is `text` now: a new answer, or more
+    /// of one.
+    fn said_in_block(&mut self, block: String, text: String) {
+        let known = self
+            .parts
+            .iter()
+            .rposition(|part| matches!(part, Part::Answer { block: known, .. } if *known == block));
+        let Some(at) = known else {
+            self.push(Part::Answer {
+                prepared: markdown::prepare(&text),
+                block,
+                text,
+            });
+            return;
+        };
+        if let Part::Answer {
+            text: shown,
+            prepared,
+            ..
+        } = &mut self.parts[at]
+            && *shown != text
+        {
+            let was_blank = shown.trim().is_empty();
+            *prepared = markdown::prepare(&text);
+            *shown = text;
+            self.list.remeasure_items(at..at + 1);
+            // Its first words: the tools before it are drawn as their
+            // names from now on.
+            if was_blank {
+                self.turn_changed();
+            }
+        }
+    }
+
+    /// The tool used as `id` answered `text`.
+    fn tool_answered(&mut self, id: &str, text: &str, failed: bool) {
+        if let Some((at, card)) = self.card_of(id) {
+            card.answer = (!text.is_empty()).then(|| clipped(text).into());
+            card.state = if failed {
+                ToolState::Failed
+            } else {
+                ToolState::Done
+            };
+            self.list.remeasure_items(at..at + 1);
+        }
+    }
+
+    /// What its agent was told, said or did, for the tab of an agent:
+    /// what it was told is drawn as what the user says in any other.
+    fn hear_from_agent(&mut self, event: Event, folder: Option<&Path>) {
+        match event {
+            Event::Told { text } => {
+                self.push(Part::Mine {
+                    text: text.into(),
+                    pictures: Vec::new(),
+                });
+            }
+            Event::Said { block, text } => self.said_in_block(block, text),
+            Event::ToolUsed(tool) => {
+                self.card(tool, folder);
+            }
+            Event::ToolAnswered { id, text, failed } => self.tool_answered(&id, &text, failed),
+            _ => return,
+        }
+        // What is drawn of the tools before, and the button that copies
+        // under the last words, follow what came last.
+        self.turn_changed();
+    }
+
+    /// A turn is under way in it: for the tab of an agent, while the
+    /// agent is still to do something.
+    fn under_way(&self) -> bool {
+        self.busy || self.agent_of.as_ref().is_some_and(|of| of.live)
+    }
+
     /// Tells the provider whether the tool of `request` may run.
     fn answer(&mut self, request: &str, allow: bool) {
         match &self.session {
@@ -3422,8 +3785,11 @@ impl Chat {
 fn working_text(chat: &Chat, now: Instant) -> String {
     let doing = if chat.stopping {
         "Stopping…"
-    } else {
+    } else if chat.busy {
         "Working…"
+    } else {
+        // The turn is over, and agents work on in the background.
+        "Agents at work…"
     };
     match chat.working_for(now) {
         Some(time) => format!("{doing} {time}"),

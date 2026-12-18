@@ -3185,6 +3185,7 @@ dependencies = [
  "serde_yaml_ng",
  "trash",
  "ttf-parser",
+ "usvg",
  "windows-sys 0.61.2",
 ]
 

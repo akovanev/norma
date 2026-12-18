@@ -1,7 +1,9 @@
 //! The zoom outside the text of files: the previews and what is said to
 //! the assistant are drawn larger and smaller with it. The zoom itself is
-//! the editor's (`editor::display::zoom`), one for the whole app; the
-//! sizes chosen in Settings are for the code font, and are not used here.
+//! the editor's (`editor::display::zoom`), one for the whole app. The size
+//! of the code font chosen in Settings is not used for previews; what is
+//! said to the assistant is drawn at it as well ([`conversation_factor`]:
+//! the zoom times the size chosen over the default, so 1 at 13 and 100%).
 //!
 //! What is zoomed is drawn inside [`Zoomed`], which makes a rem as much
 //! larger as the zoom is: its sizes are written in rems ([`scaled`]),
@@ -17,7 +19,8 @@ use gpui::{
     TouchPhase, Window, canvas, prelude::*, px, rems,
 };
 
-use super::editor::display::zoom;
+use super::editor::display::{font_size, zoom};
+use crate::model::settings::DEFAULT_FONT_SIZE;
 
 /// How many pixels a rem is, unzoomed.
 const REM: f32 = 16.;
@@ -27,6 +30,14 @@ const PIXELS_PER_STEP: f32 = 40.;
 /// How much larger than at 100% things are drawn: 1 at 100%.
 pub fn factor() -> f32 {
     zoom() as f32 / 100.
+}
+
+/// How much larger than at 100% and the default size of the code font the
+/// assistant's conversation is drawn: the zoom, and the size chosen in
+/// Settings over the default. Exactly 1 at 13 and 100%.
+pub fn conversation_factor() -> f32 {
+    // The code font's size is the size chosen, zoomed, already.
+    font_size() / DEFAULT_FONT_SIZE as f32
 }
 
 /// `size` pixels at 100%, zoomed: for what is measured and shaped by
@@ -43,8 +54,15 @@ pub fn scaled(size: f32) -> Rems {
 
 /// `child`, drawn at the zoom.
 pub fn at_zoom(child: impl IntoElement) -> Zoomed {
+    at_factor(factor(), child)
+}
+
+/// `child`, drawn `factor` times as large as at 100%: a rem is `factor`
+/// times 16 pixels in it. [`at_zoom`] is this at the zoom's [`factor`].
+pub fn at_factor(factor: f32, child: impl IntoElement) -> Zoomed {
     Zoomed {
         child: child.into_any_element(),
+        rem: px(REM * factor),
     }
 }
 
@@ -52,10 +70,8 @@ pub fn at_zoom(child: impl IntoElement) -> Zoomed {
 /// what is in it. Sizes in pixels inside it stay as they are.
 pub struct Zoomed {
     child: AnyElement,
-}
-
-fn rem() -> Pixels {
-    zoomed(REM)
+    /// How large a rem is inside it.
+    rem: Pixels,
 }
 
 impl Element for Zoomed {
@@ -77,7 +93,9 @@ impl Element for Zoomed {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, ()) {
-        let id = window.with_rem_size(Some(rem()), |window| self.child.request_layout(window, cx));
+        let id = window.with_rem_size(Some(self.rem), |window| {
+            self.child.request_layout(window, cx)
+        });
         (id, ())
     }
 
@@ -90,7 +108,7 @@ impl Element for Zoomed {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_rem_size(Some(rem()), |window| {
+        window.with_rem_size(Some(self.rem), |window| {
             self.child.prepaint(window, cx);
         });
     }
@@ -105,32 +123,39 @@ impl Element for Zoomed {
         window: &mut Window,
         cx: &mut App,
     ) {
-        window.with_rem_size(Some(rem()), |window| self.child.paint(window, cx));
+        window.with_rem_size(Some(self.rem), |window| self.child.paint(window, cx));
     }
 }
 
 /// The state of a `list` drawn at the zoom: the heights it measured are
 /// measured again when the zoom has changed since, keeping the place
-/// scrolled to in proportion. Asked for as it is drawn ([`Self::at_zoom`]),
-/// so that however the zoom changed (a key, the wheel, a workspace opened
-/// again), and whether the list was shown then or not, it is seen to.
+/// scrolled to in proportion. Asked for as it is drawn ([`Self::at_zoom`],
+/// or [`Self::at`] with the factor it is drawn at), so that however the
+/// zoom or the size changed (a key, the wheel, a workspace opened again,
+/// Settings), and whether the list was shown then or not, it is seen to.
 pub struct ZoomedList {
     state: ListState,
-    measured_at: Cell<u32>,
+    /// The factor its items were last measured at.
+    measured_at: Cell<f32>,
 }
 
 impl ZoomedList {
     pub fn new(state: ListState) -> Self {
         Self {
             state,
-            measured_at: Cell::new(zoom()),
+            measured_at: Cell::new(factor()),
         }
     }
 
     /// The state, its items measured again if the zoom changed.
     pub fn at_zoom(&self) -> ListState {
-        let now = zoom();
-        if self.measured_at.replace(now) != now {
+        self.at(factor())
+    }
+
+    /// The state, its items measured again if they were measured at
+    /// another factor than `factor` (that of the [`Zoomed`] it is drawn in).
+    pub fn at(&self, factor: f32) -> ListState {
+        if self.measured_at.replace(factor) != factor {
             self.state.remeasure();
         }
         self.state.clone()

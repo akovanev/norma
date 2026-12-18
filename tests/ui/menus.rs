@@ -1,16 +1,27 @@
 //! The menus and shortcuts that open things.
 
-use orion::ui::{layout, workspace::Picker};
+use orion::ui::{
+    layout,
+    recent::{RECENT_HEADING_HEIGHT, RECENT_LEFT, RECENT_TOP},
+    workspace::Picker,
+};
 
-use crate::harness::{Ui, menu_titles, shortcut};
+use crate::harness::{EDITOR_LEFT, SIDEBAR_LEFT, Ui, menu_titles, shortcut};
 
 pub fn open_folder() {
     let mut ui = Ui::new("menus");
     ui.screenshot("empty");
 
-    // "Open Folder" is reachable from the button, the shortcut and the menu.
-    ui.click(130., 121.);
-    assert_eq!(ui.pickers_shown(), [Picker::OpenFolder], "button");
+    // The sidebar has no button for it: a click where it was does nothing.
+    ui.click(SIDEBAR_LEFT + 130., 121.);
+    assert!(ui.pickers_shown().is_empty());
+    // "Open Folder" is reachable from the list drawn where the text would
+    // be, the shortcut and the menu.
+    ui.click(
+        EDITOR_LEFT + RECENT_LEFT + 20.,
+        layout::MENU_BAR_CENTER_Y * 2. + 30. + RECENT_TOP + RECENT_HEADING_HEIGHT + 13.,
+    );
+    assert_eq!(ui.pickers_shown(), [Picker::OpenFolder], "list");
 
     ui.key(shortcut('o'));
     assert_eq!(ui.pickers_shown(), [Picker::OpenFolder; 2], "shortcut");

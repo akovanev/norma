@@ -9,9 +9,7 @@ use orion::{
 };
 
 use crate::{
-    harness::{
-        SHOW_EXPLORER, SHOW_GIT, TEXT_LEFT, Ui, has_git, layout_sidebar_width, line_y, shortcut,
-    },
+    harness::{EDITOR_LEFT, SHOW_EXPLORER, SHOW_GIT, TEXT_LEFT, Ui, has_git, line_y, shortcut},
     terminals::SAMPLE,
 };
 
@@ -59,7 +57,7 @@ pub fn dark_and_light() {
     ui.screenshot("light");
     // Each part of the window in the light colours.
     ui.click(SHOW_GIT.0, SHOW_GIT.1);
-    ui.click(500., 300.);
+    ui.click(240., 300.);
     ui.key(if cfg!(target_os = "macos") {
         "cmd-f"
     } else {
@@ -88,7 +86,7 @@ pub fn dark_and_light() {
     assert!(holds_settings);
 
     // Keys pressed there are not for the file behind it.
-    ui.click(500., 300.);
+    ui.click(240., 300.);
     ui.type_text("typed");
     let typed = ui.lines();
     ui.aim_at_settings();
@@ -230,7 +228,7 @@ pub fn font_size() {
     ui.draw();
     assert!(ui.row_count() > rows_before, "{rows_before}");
     // The gutter is wider too: a digit of 16 and its padding.
-    let text_left = layout_sidebar_width() + 16. + 28.;
+    let text_left = EDITOR_LEFT + 16. + 28.;
     ui.click(text_left + 1., 28. + 30. + 40. * 2. + 20.);
     assert_eq!(ui.caret(), (2, 0));
     let (columns, rows) = terminal(&mut ui);

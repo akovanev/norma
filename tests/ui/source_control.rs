@@ -1,6 +1,7 @@
 //! What git says of the open folders: colours in the tree, and the list of
 //! changes.
 
+use crate::harness::{SIDEBAR_LEFT, WINDOW_WIDTH};
 use std::{fs, path::Path};
 
 use orion::{
@@ -17,8 +18,8 @@ fn row_y(index: usize) -> f32 {
 }
 
 /// Where to click the button that commits, and the one that pushes.
-const COMMIT: (f32, f32) = (80., 28. + 30. + 22. * 2. + 11.);
-const PUSH: (f32, f32) = (215., 28. + 30. + 22. * 2. + 11.);
+const COMMIT: (f32, f32) = (SIDEBAR_LEFT + 80., 28. + 30. + 22. * 2. + 11.);
+const PUSH: (f32, f32) = (SIDEBAR_LEFT + 215., 28. + 30. + 22. * 2. + 11.);
 
 /// The messages of the commits on `branch` of the repository at `folder`,
 /// newest first.
@@ -115,16 +116,16 @@ pub fn changes() {
     // Clicking a file shows what changed in it; clicking twice shows the
     // file. Above the list are the name of the repository, the message of
     // a commit and the buttons.
-    ui.click(60., row_y(6));
+    ui.click(SIDEBAR_LEFT + 60., row_y(6));
     assert_eq!(ui.tab_titles(), ["README.md ↔ Changes"]);
     assert_eq!(ui.file(), None);
-    ui.double_click(60., row_y(6));
+    ui.double_click(SIDEBAR_LEFT + 60., row_y(6));
     assert!(ui.file().is_some_and(|file| file.starts_with("README.md:")));
     assert_eq!(ui.tab_titles(), ["README.md ↔ Changes", "README.md"]);
 
     // The + at the end of a row stages its file, the − takes it back.
-    ui.mouse_move_free(100., row_y(6));
-    ui.click(260. - 8. - 12. - 4. - 8., row_y(6));
+    ui.mouse_move_free(SIDEBAR_LEFT + 100., row_y(6));
+    ui.click(WINDOW_WIDTH - 8. - 12. - 4. - 8., row_y(6));
     ui.wait_until("README.md to be staged", |ui| {
         ui.git_rows().contains(&"staged: 2".to_string())
     });
@@ -244,7 +245,7 @@ pub fn committing() {
 
     // A right-click on a row offers what can be done with its file.
     let reveal = TreeCommand::Reveal.label();
-    let at = (60., row_y(4));
+    let at = (SIDEBAR_LEFT + 60., row_y(4));
     ui.right_click(at.0, at.1);
     assert_eq!(
         ui.context_menu().unwrap(),
@@ -264,14 +265,14 @@ pub fn committing() {
         ui.git_rows()[..3] == ["project on main", "staged: 1", "M README.md"]
     });
     // What is staged can only be unstaged.
-    ui.right_click(60., row_y(4));
+    ui.right_click(SIDEBAR_LEFT + 60., row_y(4));
     assert_eq!(
         ui.context_menu().unwrap(),
         ["Open File", "Unstage Changes", "-", "Copy Path", reveal]
     );
     // A new file is deleted, since git has nothing to put back.
     close_menu(&mut ui);
-    ui.right_click(60., row_y(7));
+    ui.right_click(SIDEBAR_LEFT + 60., row_y(7));
     assert_eq!(
         ui.context_menu().unwrap(),
         [
@@ -285,14 +286,14 @@ pub fn committing() {
     );
     // A file that is gone can't be shown.
     close_menu(&mut ui);
-    ui.right_click(60., row_y(8));
+    ui.right_click(SIDEBAR_LEFT + 60., row_y(8));
     assert_eq!(
         ui.context_menu().unwrap(),
         ["Stage Changes", "Discard Changes…", "-", "Copy Path"]
     );
     // The headings are for all the files under them.
     close_menu(&mut ui);
-    let at = (60., row_y(5));
+    let at = (SIDEBAR_LEFT + 60., row_y(5));
     ui.right_click(at.0, at.1);
     assert_eq!(
         ui.context_menu().unwrap(),
@@ -300,18 +301,18 @@ pub fn committing() {
     );
     ui.screenshot("group-menu");
     close_menu(&mut ui);
-    let at = (60., row_y(3));
+    let at = (SIDEBAR_LEFT + 60., row_y(3));
     ui.right_click(at.0, at.1);
     assert_eq!(ui.context_menu().unwrap(), ["Unstage All Changes"]);
     ui.click_context_item(at, 0, 0);
     ui.wait_until("README.md to be unstaged", |ui| ui.git_rows() == all_four);
     // Nothing for the name of the repository.
-    ui.right_click(60., row_y(0));
+    ui.right_click(SIDEBAR_LEFT + 60., row_y(0));
     assert_eq!(ui.context_menu(), None);
 
     // Discarding the changes in a file puts it back as git has it, along
     // with what was typed in it a moment ago and not saved yet.
-    let at = (60., row_y(5));
+    let at = (SIDEBAR_LEFT + 60., row_y(5));
     ui.right_click(at.0, at.1);
     ui.click_context_item(at, 0, 0);
     ui.wait_until("notes.txt to be shown", |ui| {
@@ -363,7 +364,7 @@ pub fn committing() {
 
     // The message is typed in the field above the buttons; what is on the
     // clipboard goes in there too, and none of it into the file shown.
-    ui.click(100., row_y(1));
+    ui.click(SIDEBAR_LEFT + 100., row_y(1));
     ui.type_text("change ");
     ui.cx
         .update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("the\nreadme".into())));
@@ -394,7 +395,7 @@ pub fn committing() {
     fs::write(root.join("src/new.rs"), "// new\n").unwrap();
     ui.disk_changed(std::slice::from_ref(&new));
     ui.wait_until("the new file to be listed", |ui| ui.git_rows().len() == 4);
-    ui.click(100., row_y(1));
+    ui.click(SIDEBAR_LEFT + 100., row_y(1));
     ui.type_text("the rest");
     ui.key("enter");
     ui.wait_until("the commit to be made", |ui| ui.git_rows() == clean);

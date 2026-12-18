@@ -180,7 +180,7 @@ pub fn init(cx: &mut App) {
         })
     });
 
-    // The assistant, to the right of the text.
+    // The assistant, to the left of the text.
     cx.on_action(|_: &ToggleAssistant, cx| {
         in_workspace(cx, |workspace, window, cx| {
             workspace.toggle_assistant(window, cx)

@@ -1,5 +1,6 @@
 //! The tree of folders in the sidebar.
 
+use crate::harness::{SIDEBAR_LEFT, WINDOW_WIDTH};
 use orion::{
     model::{file_icon::FileIcon, settings::ThemeChoice},
     ui::{layout, tree_actions::NameFor},
@@ -205,7 +206,7 @@ pub fn icons() {
 
     // A row is still clicked anywhere along it, the icon included.
     let y = ui.row_y("notes.txt");
-    ui.click(8. + 12. + 4. + 12. + 4. + 7., y);
+    ui.click(SIDEBAR_LEFT + 8. + 12. + 4. + 12. + 4. + 7., y);
     assert_eq!(ui.selected_row().as_deref(), Some("notes.txt"));
     assert_eq!(ui.tabs(), ["notes.txt"]);
     ui.screenshot("dark");
@@ -219,8 +220,7 @@ pub fn icons() {
 /// Clicks the button at `index` of the row above the tree: New File, then
 /// New Folder.
 fn click_tree_button(ui: &mut Ui, index: usize) {
-    let width = ui.workspace(|workspace, _, _| workspace.sidebar_width());
-    let (x, y) = layout::tree_button_center(index, width, true);
+    let (x, y) = layout::tree_button_center(index, WINDOW_WIDTH, true);
     ui.click(x, y);
 }
 
@@ -305,7 +305,7 @@ pub fn new_buttons() {
     ui.key("escape");
 
     // The buttons stay at the right end of a sidebar dragged narrower.
-    ui.drag((layout::SIDEBAR_WIDTH - 2., 300.), (178., 300.));
+    ui.drag((SIDEBAR_LEFT + 2., 300.), (SIDEBAR_LEFT + 82., 300.));
     let width = ui.workspace(|workspace, _, _| workspace.sidebar_width());
     assert!(width < layout::SIDEBAR_WIDTH);
     click_tree_button(&mut ui, 1);

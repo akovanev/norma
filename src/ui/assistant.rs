@@ -1,4 +1,4 @@
-//! The assistant, to the right of the text: conversations with a model,
+//! The assistant, to the left of the text: conversations with a model,
 //! one to a tab. What the model says is drawn as Markdown as it comes,
 //! each tool it uses is a card that asks the user's leave where their
 //! settings do, a menu chooses the model, and what sends a message stops
@@ -10,6 +10,7 @@
 //! first message, never by opening a folder or the panel.
 
 mod composer;
+pub mod export;
 mod history;
 mod markdown;
 mod pictures;
@@ -75,6 +76,9 @@ const TOOL_LINES: usize = 60;
 const ASKED_LINES: usize = 16;
 /// How tall a row of the menu of models is.
 pub const MENU_ROW_HEIGHT: f32 = 26.;
+/// How much of the panel's height, under its tabs, is over the message
+/// while nothing was said yet.
+pub const WELCOME_SHARE: f32 = 0.38;
 /// The size of what is said, at 100%: the size of the panel's text.
 const TEXT_SIZE: f32 = 13.;
 /// How big a picture waiting to be sent is drawn over the message, and
@@ -294,6 +298,8 @@ pub struct AssistantPanel {
     /// The model chosen last, which new conversations start with.
     chosen: Option<Model>,
     menu: Option<Menu>,
+    /// The menu of a conversation's tab (`export.rs`).
+    export_menu: Option<export::ExportMenu>,
     /// Keyboard focus of the field a message is typed in.
     focus: FocusHandle,
     /// A selection is being dragged out in the message.
@@ -359,6 +365,7 @@ impl AssistantPanel {
             ollama: Offers::Unknown,
             chosen: None,
             menu: None,
+            export_menu: None,
             focus: cx.focus_handle(),
             selecting: false,
             selecting_text: false,
@@ -1223,13 +1230,14 @@ impl AssistantPanel {
         cx.notify();
     }
 
-    /// Whether the menu of models is open.
+    /// Whether the menu of models is open, or the one of the formats a
+    /// conversation is exported in.
     pub fn menu_is_open(&self) -> bool {
-        self.menu.is_some()
+        self.menu.is_some() || self.open_export_menu().is_some()
     }
 
     pub fn close_menu(&mut self, cx: &mut Context<Self>) {
-        if self.menu.take().is_some() {
+        if self.menu.take().is_some() | self.export_menu.take().is_some() {
             cx.notify();
         }
     }
@@ -1664,6 +1672,8 @@ impl AssistantPanel {
                     .children(tabs)
                     .children(history),
             )
+            // Drawn over the window, taking no room in the row.
+            .children(self.render_export_menu(cx))
             .child(
                 div()
                     .flex_none()
@@ -1671,6 +1681,7 @@ impl AssistantPanel {
                     .flex()
                     .items_center()
                     .gap_1()
+                    .child(self.render_export_button(cx))
                     .child(
                         header_button("chat-history", self.history_open)
                             .tooltip(|_, cx| cx.new(|_| Hint("Chat History")).into())
@@ -1698,8 +1709,37 @@ impl AssistantPanel {
             )
     }
 
-    /// What is shown in place of a conversation in which nothing was
-    /// said yet.
+    /// The button that exports the conversation being shown: it opens
+    /// the menu of formats under it. Always there; greyed out, and a
+    /// click does nothing, where there is nothing to export.
+    fn render_export_button(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let open = self.open_export_menu().is_some();
+        if !self.can_export() {
+            return div()
+                .id("chat-export")
+                .w(px(22.))
+                .h(px(22.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(icon(icons::EXPORT, theme.text_muted.opacity(0.4)));
+        }
+        header_button("chat-export", open)
+            .tooltip(|_, cx| cx.new(|_| Hint("Export Chat")).into())
+            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                this.toggle_export_menu(event.position(), cx)
+            }))
+            .child(icon(
+                icons::EXPORT,
+                if open { theme.text } else { theme.text_muted },
+            ))
+    }
+
+    /// What is over the message in a conversation in which nothing was
+    /// said yet. It takes a set share of the panel's height and stands
+    /// at the bottom of it, so the message under it starts at the same
+    /// place whatever is written here, and grows downwards.
     fn render_welcome(&self, chat: &Chat) -> Div {
         let theme = theme();
         let about = match chat.provider {
@@ -1713,13 +1753,17 @@ impl AssistantPanel {
             }
         };
         div()
-            .size_full()
+            .h(relative(WELCOME_SHARE))
+            .min_h_0()
+            .overflow_hidden()
+            .line_height(relative(1.5))
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
+            .justify_end()
             .gap_2()
             .px_6()
+            .pb_3()
             .child(icon(icons::SPARKLE, theme.accent).size(px(28.)).mb_1())
             .child(
                 div()
@@ -1735,13 +1779,18 @@ impl AssistantPanel {
                     .line_height(relative(1.5))
                     .child(about),
             )
-            .child(
-                div()
-                    .pt_2()
-                    .text_color(theme.text_muted)
-                    .text_size(px(11.))
-                    .child("Enter sends · Shift+Enter starts a line · Esc stops"),
-            )
+    }
+
+    /// The keys of the message, under it while nothing was said yet.
+    fn render_hint(&self) -> Div {
+        div()
+            .flex_none()
+            .px_3()
+            .flex()
+            .justify_center()
+            .text_color(theme().text_muted)
+            .text_size(px(11.))
+            .child("Enter sends · Shift+Enter starts a line · Esc stops")
     }
 
     /// The part at `index` of the conversation `id`, as the list asks
@@ -2331,6 +2380,55 @@ impl AssistantPanel {
                         .child(icon(icons::SEND, theme.text_muted))
                 }
             });
+        let working = chat.busy.then(|| {
+            div()
+                .px_1()
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_size(px(12.))
+                .text_color(theme.text_muted)
+                .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(theme.accent))
+                .child(if chat.stopping {
+                    "Stopping…"
+                } else {
+                    "Working…"
+                })
+        });
+        let refused = chat.refused.as_ref().map(|why| {
+            div()
+                .px_1()
+                .text_size(px(12.))
+                .text_color(theme.warning)
+                .child(why.clone())
+        });
+        let field = div()
+            .rounded_lg()
+            .border_1()
+            .border_color(if focused { theme.accent } else { theme.border })
+            .bg(theme.sidebar)
+            .flex()
+            .flex_col()
+            .children(attached)
+            .child(field)
+            .child(
+                div()
+                    .h(px(32.))
+                    .px(px(6.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .gap_2()
+                    .child(model)
+                    .child(send),
+            );
+        // Why something was not taken is over the message; while nothing
+        // was said yet it is under it, so the message stays where it is.
+        let (over, below) = if chat.parts.is_empty() {
+            (None, refused)
+        } else {
+            (refused, None)
+        };
         div()
             .flex_none()
             .px_3()
@@ -2339,50 +2437,10 @@ impl AssistantPanel {
             .flex()
             .flex_col()
             .gap_1p5()
-            .children(chat.busy.then(|| {
-                div()
-                    .px_1()
-                    .flex()
-                    .items_center()
-                    .gap_1p5()
-                    .text_size(px(12.))
-                    .text_color(theme.text_muted)
-                    .child(div().w(px(6.)).h(px(6.)).rounded_full().bg(theme.accent))
-                    .child(if chat.stopping {
-                        "Stopping…"
-                    } else {
-                        "Working…"
-                    })
-            }))
-            .children(chat.refused.as_ref().map(|why| {
-                div()
-                    .px_1()
-                    .text_size(px(12.))
-                    .text_color(theme.warning)
-                    .child(why.clone())
-            }))
-            .child(
-                div()
-                    .rounded_lg()
-                    .border_1()
-                    .border_color(if focused { theme.accent } else { theme.border })
-                    .bg(theme.sidebar)
-                    .flex()
-                    .flex_col()
-                    .children(attached)
-                    .child(field)
-                    .child(
-                        div()
-                            .h(px(32.))
-                            .px(px(6.))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap_2()
-                            .child(model)
-                            .child(send),
-                    ),
-            )
+            .children(working)
+            .children(over)
+            .child(field)
+            .children(below)
     }
 
     /// The menu of models, opening upwards from where it was asked for.
@@ -2520,7 +2578,7 @@ impl Render for AssistantPanel {
             .flex()
             .flex_col()
             .bg(theme.background)
-            .border_l_1()
+            .border_r_1()
             .border_color(theme.border)
             .child(self.render_header(cx));
         if self.history_open {
@@ -2560,15 +2618,27 @@ impl Render for AssistantPanel {
         let Some(chat) = self.shown() else {
             return panel;
         };
+        let menu = self.menu.as_ref().map(|menu| {
+            let most = f32::from(window.viewport_size().height) - 16.;
+            self.render_menu(menu, most.max(MENU_ROW_HEIGHT * 4.), cx)
+        });
+        if chat.parts.is_empty() {
+            // Nothing said yet: the message is in the middle, under what
+            // says what it is for, not alone at the bottom.
+            return panel
+                .child(self.render_welcome(chat))
+                .child(self.render_composer(chat, window, cx))
+                .child(self.render_hint())
+                .child(div().flex_1().min_h_0())
+                .children(menu);
+        }
         let conversation: Stateful<Div> = div()
             .id(("chat", chat.id.0))
             .flex_1()
             .min_h_0()
             .line_height(relative(1.5));
         let conversation =
-            if chat.parts.is_empty() {
-                conversation.child(self.render_welcome(chat))
-            } else {
+            {
                 let (view, id) = (cx.entity(), chat.id);
                 let zooming = cx.entity();
                 conversation
@@ -2601,10 +2671,7 @@ impl Render for AssistantPanel {
         panel
             .child(conversation)
             .child(self.render_composer(chat, window, cx))
-            .children(self.menu.as_ref().map(|menu| {
-                let most = f32::from(window.viewport_size().height) - 16.;
-                self.render_menu(menu, most.max(MENU_ROW_HEIGHT * 4.), cx)
-            }))
+            .children(menu)
     }
 }
 
@@ -2613,9 +2680,14 @@ impl Chat {
     /// sent: whether the user said it, and what. The words of the model
     /// in one turn are one answer.
     fn said_before(&self) -> Vec<(bool, String)> {
-        let before = &self.parts[..self.parts.len().saturating_sub(1)];
+        Self::said(&self.parts[..self.parts.len().saturating_sub(1)])
+    }
+
+    /// What was said in `parts`, a turn each: whether the user said it,
+    /// and what. Not the tools used, nor the panel's own notes.
+    fn said(parts: &[Part]) -> Vec<(bool, String)> {
         let mut said: Vec<(bool, String)> = Vec::new();
-        for part in before {
+        for part in parts {
             match part {
                 // Pictures are not kept to be said again; ones said with
                 // no words are still a turn of the user's.

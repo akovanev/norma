@@ -129,6 +129,14 @@ both (`default-members`).
     `chats/<hash of the key>/<id>.json` beside the settings, a file each,
     naming the key it was kept for. `Store` writes them, newest turn
     wins; times are in milliseconds. Blocking.
+  - `chat_export.rs` and `chat_export/` — a conversation written out:
+    as Markdown (`markdown`: a rule and `## You` / `## Assistant` over
+    each turn, the answers as they were written, a block of code an
+    answer stopped in closed) and as a PDF (`pdf`), the answers read by
+    `markdown.rs` and laid out on A4 pages (`layout.rs`) in the system's
+    own fonts (`fonts.rs`: Arial and Menlo on macOS, read at each export,
+    only the glyphs used put into the file), written by hand (`file.rs`).
+    Blocking. Whatever the text, an answer, not a panic.
   - `code_link.rs` — what a place in the code named in an answer of the
     assistant is: a path (with `:line`, `:line:column` or `#Lline`) or a
     name (`name()`, `Type::name`), told from the text alone (`of_code`
@@ -161,7 +169,12 @@ both (`default-members`).
     starts at, in any order: for a preview that follows its text.
   - `text_area.rs` — the text of an input of several lines, the caret,
     the selection, undo: the message typed to the assistant.
-  - `text_field.rs`, `paths.rs` — small helpers.
+  - `text_field.rs` — the text of an input of one line, its caret and
+    what is selected in it (an anchor beside the caret; a word as
+    `Buffer::word_at` has it): typing, Backspace and Delete replace the
+    selection. The fields that never select (a name, the palette, a
+    commit's message) use it as before.
+  - `paths.rs` — small helpers.
 - `src/ui/` — the window.
   - `workspace.rs` — root view: the workspace file, pickers, the title,
     watching the disk, quitting. `menu_bar.rs` is its in-window menu bar.
@@ -190,7 +203,7 @@ both (`default-members`).
     click or right click to name one; `session`/`restore` remember them), the +
     and × buttons, the `Screen` element that draws a terminal, keys,
     selection.
-  - `assistant.rs` — the `AssistantPanel` view to the right of the text:
+  - `assistant.rs` — the `AssistantPanel` view to the left of the text:
     conversations in tabs, the list of what was said (GPUI's `list`, so
     only what is in view is built), the cards of the tools with Allow and
     Deny, the menu of models, the button that sends and stops.
@@ -202,7 +215,9 @@ both (`default-members`).
     what was said: places in a conversation, the mark under the text,
     where the texts were painted, what is copied,
     `assistant/pictures.rs` is what a paste into the message is taken
-    as, and a pasted picture made ready to send and to show.
+    as, and a pasted picture made ready to send and to show,
+    `assistant/export.rs` is the menu of the button that exports and
+    writing the conversation out as Markdown or as a PDF.
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -211,6 +226,11 @@ both (`default-members`).
     where a link in an answer of the assistant leads (`follow_code_link`).
   - `resize.rs` — the strips along the lines between parts of the window
     (`grip`) and hearing the mouse while one is dragged (`follow`).
+  - `field.rs` — what the fields of one line with a selection share (the
+    find bar's two and Find in Files'): where a field's text was painted
+    (`Spot`, left by `measure`), so a place under the mouse is a byte of
+    it; what a press, a drag and the keys that move the caret do; Cut
+    and Copy; and the text drawn with what is selected marked (`parts`).
   - `theme.rs` — the dark and the light colours, and which is in use.
   - `zoom.rs` — the zoom outside the text of files: the element that
     draws a preview or a conversation at it (`Zoomed`, `at_zoom`), the
@@ -407,6 +427,12 @@ both (`default-members`).
   from the same pixels (twice its size for a diagram), not made again.
   Settings are written whole, theme and size together (`save_settings`),
   the newest choice winning.
+- **The main window opens over all of the screen that is free**
+  (`WindowBounds::Maximized` in `main.rs`: zoomed on macOS, maximized on
+  Windows, not the full-screen mode of either), with 1100 by 720 to go
+  back to. **With no folder open the sidebar says so and has no button**:
+  a folder is opened from the list drawn where the text would be
+  (`render_recent`), the File menu or the keys.
 - **Only `main.rs` gives the workspace a settings file** (`use_settings`),
   so the UI test never reads or writes the settings of whoever runs it;
   the harness sets the dark theme whatever the system is.
@@ -434,14 +460,24 @@ both (`default-members`).
   to the file behind the panel. Where the main modifier is Ctrl, the
   global shortcuts are bound to `NoAction` in that context so that
   Ctrl+C reaches the shell.
+- **The assistant is at the left of the window, the whole height of it,
+  and the sidebar (Explorer, Git, Search) at the right**; the text and
+  the panel under it are between them (`Workspace::render`). So the
+  assistant's width is measured from the window's left edge and the
+  sidebar's from its right (`render_grip`, `drag_to`), the line along
+  the assistant is at its right and the one along the sidebar at its
+  left, and the tree's menu, opened near the window's edge, is moved
+  left to fit. The UI test names the edges (`harness::SIDEBAR_LEFT`,
+  `EDITOR_LEFT`, `EDITOR_RIGHT`, with the assistant hidden): the text
+  starts at the window's left edge there.
 - **Sizes that are dragged are clamped when drawn too**, not only while
   dragging: the window may have been made smaller since. A grip must be
   the last child of a `relative` element, and is `occlude`d so that the
   press does not also select text under it.
 - The buttons of the terminal panel, the sidebar's switch, the git rows,
   the buttons at the right end of a row of tabs (the preview button, the split button, then
-  in the last pane a line and the sidebar's, the terminal's and the
-  assistant's, each `TAB_BUTTON_WIDTH` wide; `layout::row_button_x`),
+  in the last pane a line and the assistant's, the terminal's and the
+  sidebar's, each `TAB_BUTTON_WIDTH` wide; `layout::row_button_x`),
   the items of the menu of a tab (as the terminal's, `click_context_item`)
   and the rows and buttons of the Settings window
   (`settings_row_center_y`, `settings_font_button`) are
@@ -721,15 +757,57 @@ both (`default-members`).
   so only the newest question is answered). The panel says only
   `AssistantEvent::Follow`. A click that ends a selection (a drag, a
   double click, Shift) follows nothing.
-- The assistant starts `ASSISTANT_WIDTH` (520) wide but is drawn no wider
+- The assistant starts `ASSISTANT_WIDTH` (640) wide but is drawn no wider
   than the window leaves beside the sidebar and the text: 440 in the UI
   test's window. The tests click from `PANEL_WIDTH`, the width as drawn,
-  and dragging is measured from it too.
+  and dragging is measured from it too. The strip that resizes it is
+  along its right edge, so a press in a conversation's last 4 pixels
+  takes hold of the line instead of selecting.
 - The buttons of the assistant (send and stop, the models; history
   and + at the end of its tabs), the rows of its menu and of its
   history, and the buttons of a card are clicked by position in
   `tests/ui/assistant.rs`; the menu opens upwards from where it was
   clicked, and every row but a note is `MENU_ROW_HEIGHT` tall.
+- **While nothing was said in a conversation, the message is in the
+  middle of the panel, not at its bottom**: under the welcome
+  (`render_welcome`), which takes `WELCOME_SHARE` of the panel's height
+  and stands at the bottom of that, so the message starts at the same
+  place whatever the welcome says and grows downwards with its rows and
+  pictures; the keys are named under it (`render_hint`), and why
+  something was refused is under the box there, not over it. Once
+  something is said the message is at the bottom, as wide as before. It
+  is the same `render_composer` in both, so the keyboard and its
+  `Layout` stay. The tests find its buttons through `place` and
+  `click_at` in `tests/ui/assistant.rs` (`box_bottom`: a message of two
+  rows), which ask whether anything was said.
+- **A conversation is exported from a button at the end of the
+  assistant's row of tabs**, left of the one of the kept chats, so that
+  one and + stay where they are clicked (`render_export_button`): a
+  click opens a menu under it (Export as Markdown…, Export as PDF…), a
+  second click puts it away. The button is always there; where nothing
+  was said, or the list of kept chats is shown, it is greyed out, with
+  no hover, and a click does nothing (`can_export`). The menu is the
+  panel's (`export_menu`, named by `ChatId`, drawn `deferred`, so it
+  takes no room in the row); the workspace's cover closes it through
+  `menu_is_open` and `close_menu`, as it does the menu of models. Only
+  what was asked and answered is written (`Chat::said`, which
+  `said_before` shares): no tools, no notes; the answers of a turn are
+  one. The turns are
+  taken on the main thread; the file is made and written on a background
+  thread (`export_to`, by `file_ops::write_file`), at the path the
+  system's panel gave. `ask_export` is the thin wrapper the UI test
+  can't answer; it calls `export_shown`. The colours of a PDF are
+  written in `chat_export/layout.rs`: it is paper, not the window, and
+  has no theme. The button and the items of its menu are clicked by
+  position in `tests/ui/exporting.rs` (`EXPORT`); a suggested file name has no dot but the last
+  (`chat_export::file_name`), since GPUI's save panel on macOS 15 drops
+  the end of `a.md.m`.
+- **Every start of a conversation is exported**:
+  `every_start_of_a_conversation_is_written` is to be kept passing, as
+  the tests that read every start of an answer are. The model's tests
+  expect Arial, Arial Unicode and Menlo on macOS.
+  `ORION_PDF_SAMPLE=<dir> cargo test -p orion-model chat_export` writes
+  a sample PDF and `.md` to look at.
 - **A picture pasted into the message is read once, on a background
   thread** (`pictures::prepare`, started by `attach`): PNG, JPEG, GIF
   and WebP are sent as they were pasted, anything else as a PNG made of
@@ -742,8 +820,8 @@ both (`default-members`).
   thread (`Out::Said` for Claude Code, the turn's thread for Ollama),
   never on the caller's; once sent, the panel keeps the small copy,
   and the bytes only in `last_said`, for saying again. The thumbnails
-  are over the field, so what is clicked by position under it stays
-  where it was; their marks are clicked by position in
+  are over the field, so once something was said what is clicked by
+  position under it stays where it was; their marks are clicked by position in
   `tests/ui/assistant.rs` (`remove_picture`).
 - **Kept chats keep what a picture was, not the picture**
   (`chats::Picture`: kind and size). A chat's file is read whole to
@@ -779,8 +857,10 @@ both (`default-members`).
 - **The sidebar, the panel under the text and the assistant are each
   hidden and shown by a button that is always there**, side by side
   at the right end of the editor's last pane's row of tabs, after its
-  split button and a thin line (`TAB_DIVIDER_MARGIN` each side): the
-  sidebar's, the terminal's, the assistant's. The other panes end with
+  split button and a thin line (`TAB_DIVIDER_MARGIN` each side), in the
+  order of the parts they hide: the assistant's, the terminal's, the
+  sidebar's. The row ends where the sidebar begins, so the three move
+  to the window's edge while the sidebar is hidden. The other panes end with
   their split button alone. Their icon is filled while the part is shown and outlined
   while it is hidden (`Editor::set_sides`, which the workspace keeps up
   to date from its observers; the terminals' fires at every byte, so
@@ -855,10 +935,25 @@ both (`default-members`).
   Closing the folders forgets what was found; adding or removing one
   asks again.
 - **The search field is typed in the sidebar, outside `Editor`**, in the
-  key context `SearchInput` (undo, cut, copy, select all bound to
-  `NoAction`; Paste goes into it), and swallows what acts on the file
+  key context `SearchInput` (undo bound to `NoAction`; Cut, Copy, Paste
+  and Select All are the field's own), and swallows what acts on the file
   (Find, Replace, the Go to actions, Close File). Cmd/Ctrl+Shift+F is
   `NoAction` in `Terminal` where the main modifier is Ctrl.
+- **The fields of the find bar and of Find in Files have a selection**
+  (`ui::field`, over `TextField`): a click puts the caret, a drag
+  selects, a double click takes the word, a triple click everything,
+  Shift with a click or with Left, Right, Home and End extends; Cut,
+  Copy and Select All are handled by the field (in `FindInput` and
+  `SearchInput` only undo and redo are `NoAction`), and typing or Paste
+  replaces what is selected. Where a byte is on screen is known only
+  once the field is painted: a `canvas` no wider than nothing, the
+  first child of the field, shapes the whole text in the field's own
+  font and leaves it in a `Spot`; the field still draws the text before
+  the caret, the caret and the text after it, so nothing moved. The mark
+  is `theme().selection`, drawn only while the field has the keyboard.
+  **A change of selection alone asks nothing again**: only a change of
+  the text starts a search or counts the matches. A drag is heard all
+  over the window (`field::follow_drag`), drawn only while dragging.
 - The SEARCH button is the third of the sidebar's switch, after GIT,
   whose label grows with the count of changes; the toggles and the
   rows of the results are clicked by position in `tests/ui/searching.rs`
@@ -1088,8 +1183,9 @@ declared nowhere, and a plain word (`render`) is not, though it may be.
 Range ends (`#L10-L20`) are dropped. The first click of a double click
 follows the link. The model chosen, the panel's width,
   whether it or the sidebar is shown, and which chats were open are not
-  remembered. Shown as the app starts, at 520 beside the sidebar's 260,
-  it leaves the text about 320 wide in the window's first 1100. Up and Down in the message go
+  remembered. Shown as the app starts, at 640 beside the sidebar's 260,
+  it leaves the text what is left of the screen (the window opens over
+  all of it), and 200 in a window 1100 wide. Up and Down in the message go
   by the rows as drawn; Home and End by the line, not the row. Tried with
   the real Claude Code 2.1 (a streamed answer, a tool allowed by a click,
   Stop, a change of model) and the real Ollama (at the model's layer
@@ -1097,6 +1193,19 @@ follows the link. The model chosen, the panel's width,
   with qwen3.6, from a probe), in the headless window and from a probe; never by hand in the
   real window, nor an input method in the message, nor on Windows, where
   ending Claude Code relies on closing what it reads from.
+- Export: only what was asked and answered, with no date and no name
+  of the model. Pictures are not exported (a message of pictures alone
+  is "(a picture)"; pictures said with words are left out without a
+  word). In a PDF, emoji are the box of a missing glyph, nothing is
+  shaped (Arabic, Indic scripts and combining marks are wrong, nothing
+  runs right to left), a table of many columns runs off the page, code
+  has no colour and its language is not named, and a link to a file or
+  a name in the code is coloured but leads nowhere. The fonts of Windows
+  and Linux were never tried; with none found the PDF is in the reader's
+  own Courier and letters outside Latin are `?`. The system's panel that
+  asks where to save, replacing a file there, and the note of a failure
+  were never seen; the PDF was looked at as a picture made of it, not in
+  Preview. Exporting while an answer comes writes what there is so far.
 - Find in Files: no regular expressions, no replace, no include or
   exclude patterns, no `.gitignore` (it skips what Go to File skips).
   Files that are not UTF-8 are passed over, though the editor opens
@@ -1230,10 +1339,18 @@ follows the link. The model chosen, the panel's width,
   are not indented like the start of their line. Home and End go to the
   ends of the line, not of the row. Text of a width the fonts give no
   exact answer for (some scripts) may wrap a little early or late.
-- The sidebar's name field (New, Rename) and the find bar's field read raw
-  key presses: no selection, no dead keys or input methods, and paste only
-  in the find bar. The editor uses the system input handler and does not
-  have these limits.
+- The sidebar's name field (New, Rename), the find bar's fields and the
+  field of Find in Files read raw key presses: no dead keys or input
+  methods, no undo. The name field has no selection and no paste. In
+  the find bar's fields and in Find in Files there is a selection, but
+  a text longer than the field does not move sideways (what is past
+  its end is out of view, selected or not), a drag on from a double
+  click does not go on by words, Alt/Cmd/Ctrl with an arrow moves one
+  character, and the selection is not shown while the field is without
+  the keyboard. Only seen in the headless window, in the dark colours;
+  never with a real mouse or trackpad, nor Cut, Copy and Select All
+  from the native Edit menu. The editor uses the system input handler
+  and does not have these limits.
 - Find has no regular-expression search, and matches never span lines. It
   searches the whole file on the UI thread each time the words or the text
   change, and stops counting at 10,000 (Replace All replaces them all).
@@ -1272,8 +1389,8 @@ follows the link. The model chosen, the panel's width,
   a file (clicks, arrows) are not places to go back to, only jumps and
   opening or switching files. Go to File lists the open files first, not
   by how recently they were used, honours no `.gitignore`, and lists
-  the folders again each time it is opened. Its field has the find bar's
-  limits (raw keys, no selection, no input methods). The keys of the Go
+  the folders again each time it is opened. Its field has the name
+  field's limits (raw keys, no selection, no input methods). The keys of the Go
   menu were only sent by the headless test, not typed on a real
   keyboard, and Ctrl+Shift+- on macOS is bound as `ctrl-_` from reading
   GPUI's source; the native Go menu was not seen.

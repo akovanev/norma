@@ -1,5 +1,7 @@
 //! Panes side by side, each with its own tabs, and tabs on several rows.
 
+use crate::harness::EDITOR_LEFT;
+use crate::harness::EDITOR_RIGHT;
 use std::fs;
 
 use orion::{
@@ -12,7 +14,7 @@ use crate::harness::{CHAR, Ui, line_y, shortcut};
 /// Left edge of the text of the right-hand one of two panes, for a file
 /// with fewer than ten lines: the tree, the left pane, the line between
 /// them and the line numbers.
-const RIGHT_TEXT_LEFT: f32 = layout::SIDEBAR_WIDTH + 320. + 1. + 36.;
+const RIGHT_TEXT_LEFT: f32 = EDITOR_LEFT + 320. + 1. + 36.;
 
 pub fn side_by_side() {
     let mut ui = Ui::new("splitting");
@@ -32,7 +34,7 @@ pub fn side_by_side() {
     // The button at the end of a pane's row of tabs splits that pane,
     // whichever has the keyboard: the new one is to its right.
     let button_y = layout::MENU_BAR_CENTER_Y * 2. + 15.;
-    let left_pane_right = layout::SIDEBAR_WIDTH + 320.;
+    let left_pane_right = EDITOR_LEFT + 320.;
     ui.click(left_pane_right - layout::TAB_BUTTON_WIDTH / 2., button_y);
     assert_eq!(ui.panes(), [["README.md"], ["README.md"], ["README.md"]]);
     assert_eq!(ui.active_pane(), 1);
@@ -45,7 +47,7 @@ pub fn side_by_side() {
     ui.click(RIGHT_TEXT_LEFT + 1., line_y(0));
     ui.type_text("Hi ");
     assert_eq!(ui.active_pane(), 1);
-    ui.click(layout::SIDEBAR_WIDTH + 36. + 9. * CHAR + 1., line_y(3));
+    ui.click(EDITOR_LEFT + 36. + 9. * CHAR + 1., line_y(3));
     assert_eq!(ui.active_pane(), 0);
     assert_eq!(ui.caret(), (3, 9));
     ui.type_text("!");
@@ -167,7 +169,7 @@ pub fn wrapped_tabs() {
     let (first_left, _, first_y) = ui.tab(0);
     let (_, last_right, last_y) = ui.tab(9);
     assert_eq!(last_y, first_y + 60.);
-    assert!(first_left >= layout::SIDEBAR_WIDTH && last_right <= 900.);
+    assert!(first_left >= EDITOR_LEFT && last_right <= EDITOR_RIGHT);
     ui.screenshot("more-rows");
 
     // A tab on a row further down is clicked and closed like any other.
@@ -180,7 +182,7 @@ pub fn wrapped_tabs() {
     let view_x = if cfg!(target_os = "macos") { 152. } else { 98. };
     ui.click(view_x, layout::MENU_BAR_CENTER_Y);
     ui.screenshot("view-menu");
-    ui.click(600., 400.);
+    ui.click(340., 400.);
 
     ui.action(ToggleWrapTabs);
     let (_, _, first_y) = ui.tab(0);

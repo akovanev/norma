@@ -1,5 +1,6 @@
 //! Changing the text of a file and saving it.
 
+use crate::harness::EDITOR_RIGHT;
 use std::fs;
 
 use gpui::EntityInputHandler;
@@ -93,7 +94,7 @@ pub fn typing() {
 
     // Enter keeps the indent of the line it is typed on, and Tab indents
     // the way the file does: with a tab here.
-    ui.click(880., line_y(2));
+    ui.click(EDITOR_RIGHT - 20., line_y(2));
     ui.key("enter");
     ui.type_text("more");
     assert_eq!(ui.lines()[2..4], ["\tindented with a tab", "\tmore"]);
@@ -192,7 +193,7 @@ pub fn saving() {
     // lines that are added.
     let unicode = root.join("unicode.txt");
     ui.click_row("unicode.txt");
-    ui.click(880., line_y(0));
+    ui.click(EDITOR_RIGHT - 20., line_y(0));
     ui.key("enter");
     ui.type_text("new");
     ui.key(shortcut('s'));

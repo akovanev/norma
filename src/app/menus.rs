@@ -99,9 +99,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         bindings.push(KeyBinding::new(keys, NoAction, typing_a_name));
     }
 
-    // The same while typing what to find, except for pasting, which goes
-    // into the find bar.
-    for keys in [undo, redo, cut, copy, select_all] {
+    // While typing what to find, undoing does nothing; cutting, copying
+    // and selecting all are the field's own, and pasting goes into it.
+    for keys in [undo, redo] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("FindInput")));
     }
     // And in the box Go to File and Go to Line are typed in, where pasting
@@ -114,8 +114,9 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     for keys in [undo, redo, cut, copy, select_all] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("CommitMessage")));
     }
-    // And in the field of Find in Files, where pasting goes into the field.
-    for keys in [undo, redo, cut, copy, select_all] {
+    // And in the field of Find in Files, which cuts, copies, pastes and
+    // selects all in its own text.
+    for keys in [undo, redo] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("SearchInput")));
     }
 

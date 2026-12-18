@@ -5,18 +5,22 @@
 use std::ops::Range;
 
 use gpui::{
-    ClickEvent, Context, Div, FocusHandle, Hsla, KeyDownEvent, MouseButton, SharedString, Stateful,
-    Window, div, prelude::*, px,
+    ClickEvent, Context, Div, FocusHandle, Hsla, KeyDownEvent, MouseButton, MouseDownEvent, Pixels,
+    Stateful, Window, div, prelude::*, px,
 };
 
 use super::{Content, Editor, FileId, Pane, display::line_height, rows::row_top, shown_in};
 use crate::{
+    app::actions::{Copy, Cut, SelectAll},
     model::{
         buffer::{Position, Selection},
         find::{self, MAX_MATCHES, Match, Options},
         text_field::TextField,
     },
-    ui::theme::theme,
+    ui::{
+        field::{self, CARET_WIDTH, Spot},
+        theme::theme,
+    },
 };
 
 /// Height of each row of the find bar.
@@ -36,6 +40,12 @@ pub(super) struct Find {
     pub focus: FocusHandle,
     /// Keyboard focus of the field with what to put instead.
     pub replace_focus: FocusHandle,
+    /// Where the text of each field was painted, for the mouse.
+    spot: Spot,
+    replace_spot: Spot,
+    /// The mouse is held since a press in a field, selecting: in the one
+    /// with what to put instead if `true`.
+    dragging: Option<bool>,
     /// Where the words are in the file being shown, in order.
     pub matches: Vec<Match>,
     /// What `matches` was worked out from: the file, its text at the time,
@@ -53,8 +63,21 @@ impl Find {
             options: Options::default(),
             focus,
             replace_focus,
+            spot: Spot::default(),
+            replace_spot: Spot::default(),
+            dragging: None,
             matches: Vec::new(),
             searched: None,
+        }
+    }
+
+    /// One of the two fields, with where it was painted: the one with what
+    /// to put instead if `replace`.
+    fn field_mut(&mut self, replace: bool) -> (&mut TextField, &Spot) {
+        if replace {
+            (&mut self.replacement, &self.replace_spot)
+        } else {
+            (&mut self.field, &self.spot)
         }
     }
 
@@ -82,6 +105,31 @@ impl Editor {
     /// What is being searched for.
     pub fn find_query(&self) -> &str {
         self.find.field.text()
+    }
+
+    /// What is selected in the field with what to find, or if `replace` in
+    /// the one with what to put instead; empty when nothing is.
+    pub fn find_selected(&self, replace: bool) -> &str {
+        if replace {
+            self.find.replacement.selected_text()
+        } else {
+            self.find.field.selected_text()
+        }
+    }
+
+    /// What to put in place of what is found.
+    pub fn replacement(&self) -> &str {
+        self.find.replacement.text()
+    }
+
+    /// Where in the window the byte `index` of the text of a field of the
+    /// bar is drawn, once it has been. For tests, which click there.
+    pub fn find_text_x(&self, replace: bool, index: usize) -> Option<f32> {
+        if replace {
+            self.find.replace_spot.x_of(index)
+        } else {
+            self.find.spot.x_of(index)
+        }
     }
 
     /// How many places the words were found in; no more than
@@ -124,6 +172,8 @@ impl Editor {
             && let Some(selected) = self.selected_text()
         {
             self.find.field = TextField::new(&selected);
+            // All of it is selected, so that typing takes its place.
+            self.find.field.select_all();
         }
         self.find.open = true;
         self.find.replacing = replacing;
@@ -137,6 +187,7 @@ impl Editor {
             return;
         }
         self.find.open = false;
+        self.find.dragging = None;
         self.forget_matches();
         window.focus(&self.panes[self.active_pane].focus, cx);
         cx.notify();
@@ -378,10 +429,8 @@ impl Editor {
             "enter" if modifiers.shift => self.find_previous(window, cx),
             "enter" => self.find_next(window, cx),
             "escape" => self.close_find(window, cx),
-            "left" => field.move_left(),
-            "right" => field.move_right(),
-            "home" => field.move_to_start(),
-            "end" => field.move_to_end(),
+            // Moving the caret or the selection changes nothing found.
+            key if field::move_key(field, key, modifiers.shift) => {}
             // Tab goes from one field to the other.
             "tab" if self.find.replacing => {
                 let other = if replace {
@@ -415,8 +464,56 @@ impl Editor {
         cx.notify();
     }
 
+    /// A press in one of the fields: the keyboard goes to it and the caret
+    /// where the press was; twice selects a word, three times everything.
+    /// It is not a press on the text under the bar.
+    fn field_mouse_down(
+        &mut self,
+        replace: bool,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let focus = if replace {
+            &self.find.replace_focus
+        } else {
+            &self.find.focus
+        };
+        window.focus(focus, cx);
+        let (field, spot) = self.find.field_mut(replace);
+        let dragging = field::press(field, spot, event);
+        self.find.dragging = dragging.then_some(replace);
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    /// The mouse moved with the button held since a press in a field.
+    fn field_drag_to(&mut self, x: Pixels, cx: &mut Context<Self>) {
+        let Some(replace) = self.find.dragging else {
+            return;
+        };
+        let (field, spot) = self.find.field_mut(replace);
+        field::drag_to(field, spot, x);
+        cx.notify();
+    }
+
+    fn field_stop_dragging(&mut self, cx: &mut Context<Self>) {
+        self.find.dragging = None;
+        cx.notify();
+    }
+
+    /// Cuts what is selected in one of the fields.
+    fn cut_in_field(&mut self, replace: bool, window: &mut Window, cx: &mut Context<Self>) {
+        let (field, _) = self.find.field_mut(replace);
+        if field::cut(field, cx) && !replace {
+            self.find_from_selection(window, cx);
+        }
+        cx.notify();
+    }
+
     /// Types what is on the clipboard, up to its first line break, into
-    /// the field of the find bar that has the keyboard.
+    /// the field of the find bar that has the keyboard, in place of what
+    /// is selected there.
     pub(super) fn paste_into_find(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) else {
             return;
@@ -451,9 +548,13 @@ impl Editor {
             ("find-input", &self.find.field, &self.find.focus, "Find")
         };
         let focused = focus.is_focused(window);
-        let (before, after) = field.around_caret();
+        let (before, after) = field::parts(field, focused);
         let empty = field.text().is_empty();
-        let focus_on_click = focus.clone();
+        let spot = if replace {
+            &self.find.replace_spot
+        } else {
+            &self.find.spot
+        };
         div()
             .id(id)
             .track_focus(focus)
@@ -461,12 +562,28 @@ impl Editor {
             .on_key_down(cx.listener(move |this, event, window, cx| {
                 this.field_key_down(replace, event, window, cx)
             }))
-            // A click puts the keyboard in this field, not in the text
-            // under the bar.
-            .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-                window.focus(&focus_on_click, cx);
-                cx.stop_propagation();
-            })
+            // What is selected is the field's own to cut and copy.
+            .on_action(
+                cx.listener(move |this, _: &Cut, window, cx| {
+                    this.cut_in_field(replace, window, cx)
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &Copy, _, cx| {
+                let (field, _) = this.find.field_mut(replace);
+                field::copy(field, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &SelectAll, _, cx| {
+                this.find.field_mut(replace).0.select_all();
+                cx.notify();
+            }))
+            // A click puts the keyboard and the caret in this field, not
+            // in the text under the bar.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event, window, cx| {
+                    this.field_mouse_down(replace, event, window, cx)
+                }),
+            )
             .w(px(180.))
             .h(px(24.))
             .px_1()
@@ -478,25 +595,17 @@ impl Editor {
             .border_color(if focused { theme.accent } else { border })
             .rounded_sm()
             .cursor_text()
+            // Leaves where the text starts, for the mouse.
+            .child(field::measure(spot, field, CARET_WIDTH))
+            .child(before)
             .child(
                 div()
                     .flex_none()
-                    .whitespace_nowrap()
-                    .child(SharedString::from(before.to_string())),
-            )
-            .child(
-                div()
-                    .flex_none()
-                    .w(px(1.))
+                    .w(px(CARET_WIDTH))
                     .h(px(14.))
                     .when(focused, |caret| caret.bg(theme.text)),
             )
-            .child(
-                div()
-                    .flex_none()
-                    .whitespace_nowrap()
-                    .child(SharedString::from(after.to_string())),
-            )
+            .child(after)
             // Says what the field is for while there is nothing in it.
             .when(empty, |field| {
                 field.child(div().flex_none().text_color(theme.text_muted).child(hint))
@@ -613,6 +722,11 @@ impl Editor {
             )
             .child(find_row)
             .children(replace_row)
+            // Hears the mouse all over the window while it selects in a
+            // field.
+            .children(self.find.dragging.is_some().then(|| {
+                field::follow_drag(cx.entity(), Self::field_drag_to, Self::field_stop_dragging)
+            }))
     }
 
     /// Switches between telling capitals from small letters and not.

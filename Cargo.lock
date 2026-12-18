@@ -3705,11 +3705,13 @@ dependencies = [
  "base64 0.22.1",
  "libc",
  "mermaid-rs-renderer",
+ "miniz_oxide 0.9.1",
  "notify",
  "serde",
  "serde_json",
  "serde_yaml_ng",
  "trash",
+ "ttf-parser",
  "windows-sys 0.61.2",
 ]
 

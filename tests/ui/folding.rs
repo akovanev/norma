@@ -4,7 +4,7 @@ use std::fs;
 
 use orion::app::actions::{Fold, FoldAll, ToggleWordWrap, Unfold, UnfoldAll};
 
-use crate::harness::{Ui, layout_sidebar_width, line_y, shortcut};
+use crate::harness::{EDITOR_LEFT, Ui, line_y, shortcut};
 
 /// Twenty-four lines, the last one empty.
 const CODE: &str = "\
@@ -50,7 +50,7 @@ namespace Shapes
 
 /// Where the gutter of a file of ten to ninety-nine lines ends and its
 /// text starts.
-const TEXT_LEFT: f32 = layout_sidebar_width() + 44.;
+const TEXT_LEFT: f32 = EDITOR_LEFT + 44.;
 /// The middle of the strip of marks that fold, at the end of the gutter.
 const MARK: f32 = TEXT_LEFT - 8.;
 

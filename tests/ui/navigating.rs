@@ -1,6 +1,7 @@
 //! The Go menu: Go to File, Go to Line, Go to Definition, Implementations
 //! and References, and Back and Forward.
 
+use crate::harness::EDITOR_LEFT;
 use std::{fs, path::PathBuf};
 
 use orion::app::actions::{
@@ -8,7 +9,7 @@ use orion::app::actions::{
     ToggleAssistant,
 };
 
-use orion::ui::layout::{MENU_BAR_CENTER_Y, PALETTE_ROW_HEIGHT, PALETTE_TOP, SIDEBAR_WIDTH};
+use orion::ui::layout::{MENU_BAR_CENTER_Y, PALETTE_ROW_HEIGHT, PALETTE_TOP};
 
 use crate::harness::{CHAR, TEXT_LEFT, Ui, line_y};
 
@@ -17,7 +18,7 @@ use crate::harness::{CHAR, TEXT_LEFT, Ui, line_y};
 fn palette_row(index: usize) -> (f32, f32) {
     let top = MENU_BAR_CENTER_Y * 2. + PALETTE_TOP + 1. + 28. + 4.;
     (
-        SIDEBAR_WIDTH + 140.,
+        EDITOR_LEFT + 140.,
         top + PALETTE_ROW_HEIGHT * (index as f32 + 0.5),
     )
 }

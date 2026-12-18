@@ -1,5 +1,6 @@
 //! The right-click menu of the tree.
 
+use crate::harness::SIDEBAR_LEFT;
 use std::fs;
 
 use orion::ui::{layout, tree_actions::TreeCommand, workspace::Picker};
@@ -159,7 +160,7 @@ pub fn workspace_folders() {
 
     // The empty part of the sidebar offers adding a folder, and removing
     // the one the selected row is in.
-    ui.right_click(100., 550.);
+    ui.right_click(SIDEBAR_LEFT + 100., 550.);
     assert_eq!(
         ui.context_menu().unwrap(),
         ["Add Folder to Workspace…", "Remove Folder from Workspace"]
@@ -167,7 +168,7 @@ pub fn workspace_folders() {
     ui.screenshot("at-the-bottom");
     // Opened this low, the menu is moved up to fit in the window, so its
     // items are above where the mouse was.
-    ui.click(120., 510.);
+    ui.click(SIDEBAR_LEFT + 120., 510.);
     assert_eq!(ui.pickers_shown(), [Picker::AddFolders]);
 
     // File > Save Workspace writes to the open workspace file without
@@ -204,6 +205,6 @@ pub fn workspace_folders() {
     });
     assert!(ui.rows().is_empty());
     assert!(root.join("notes.txt").is_file());
-    ui.right_click(100., 550.);
+    ui.right_click(SIDEBAR_LEFT + 100., 550.);
     assert_eq!(ui.context_menu().unwrap(), ["Add Folder to Workspace…"]);
 }

@@ -1,11 +1,12 @@
 //! Find in Files: text looked for in every file of the open folders, from
 //! the sidebar's third view.
 
+use crate::harness::{SHOW_EXPLORER, SIDEBAR_LEFT, WINDOW_WIDTH, shortcut};
 use std::{fs, path::PathBuf};
 
 use orion::app::actions::{FindInFiles, ToggleSidebar};
 use orion::ui::{
-    layout::{MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT, SIDEBAR_WIDTH},
+    layout::{MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT},
     search_view::{
         SEARCH_DELAY, SEARCH_FIELD_HEIGHT, SEARCH_HEADER_PADDING, SEARCH_ROW_HEIGHT,
         SEARCH_STATUS_HEIGHT,
@@ -17,7 +18,10 @@ use crate::harness::Ui;
 
 /// Where to click the SEARCH button of the switch, after EXPLORER and GIT
 /// (no number: the folder is not in a repository).
-const SHOW_SEARCH: (f32, f32) = (150., MENU_BAR_CENTER_Y * 2. + SIDEBAR_SWITCH_HEIGHT / 2.);
+const SHOW_SEARCH: (f32, f32) = (
+    SIDEBAR_LEFT + 150.,
+    MENU_BAR_CENTER_Y * 2. + SIDEBAR_SWITCH_HEIGHT / 2.,
+);
 
 /// Where the toggles beside the field are: Aa, then W at the right end of
 /// the sidebar, inside its padding and the line along its edge.
@@ -25,7 +29,7 @@ const TOGGLES_Y: f32 = MENU_BAR_CENTER_Y * 2.
     + SIDEBAR_SWITCH_HEIGHT
     + SEARCH_HEADER_PADDING
     + SEARCH_FIELD_HEIGHT / 2.;
-const WHOLE_WORD: (f32, f32) = (SIDEBAR_WIDTH - 1. - SEARCH_HEADER_PADDING - 11., TOGGLES_Y);
+const WHOLE_WORD: (f32, f32) = (WINDOW_WIDTH - SEARCH_HEADER_PADDING - 11., TOGGLES_Y);
 const MATCH_CASE: (f32, f32) = (WHOLE_WORD.0 - 22. - 4., TOGGLES_Y);
 
 /// The middle of the row at `index` of the results: under the menu bar,
@@ -36,7 +40,10 @@ fn result_row(index: usize) -> (f32, f32) {
         + SEARCH_HEADER_PADDING
         + SEARCH_FIELD_HEIGHT
         + SEARCH_STATUS_HEIGHT;
-    (100., top + SEARCH_ROW_HEIGHT * (index as f32 + 0.5))
+    (
+        SIDEBAR_LEFT + 100.,
+        top + SEARCH_ROW_HEIGHT * (index as f32 + 0.5),
+    )
 }
 
 fn project(ui: &Ui) -> PathBuf {
@@ -92,7 +99,7 @@ pub fn in_all_folders() {
 
     // The shortcut gives the field the keyboard, from a file too; what is
     // typed goes into the field, not into the file.
-    ui.click(40., 43.);
+    ui.click(SHOW_EXPLORER.0, SHOW_EXPLORER.1);
     ui.click_row("notes.txt");
     let notes = ui.file().unwrap();
     ui.key(if cfg!(target_os = "macos") {
@@ -239,4 +246,171 @@ pub fn in_all_folders() {
     ui.sidebar(|sidebar, _, cx| sidebar.close_folders(cx));
     assert!(rows(&mut ui).is_empty());
     assert_eq!(status(&mut ui), "");
+}
+
+/// Where the byte `index` of the field's text is drawn.
+fn text_x(ui: &mut Ui, index: usize) -> f32 {
+    ui.sidebar(|sidebar, _, _| sidebar.search_text_x(index))
+        .unwrap()
+}
+
+fn query(ui: &mut Ui) -> String {
+    ui.sidebar(|sidebar, _, _| sidebar.search_query().to_string())
+}
+
+fn selected(ui: &mut Ui) -> String {
+    ui.sidebar(|sidebar, _, _| sidebar.search_selected().to_string())
+}
+
+fn asking(ui: &mut Ui) -> bool {
+    ui.sidebar(|sidebar, _, _| sidebar.search_is_under_way())
+}
+
+pub fn selecting_in_the_field() {
+    let mut ui = Ui::new("search-selecting");
+    let root = project(&ui);
+    ui.open_folders(&[&root]);
+    ui.action(FindInFiles);
+    let paste = shortcut('v');
+
+    // Letters of several bytes, pasted: the test's keys are plain ones.
+    let text = "the wörld 😀 needle";
+    ui.copy_text(text);
+    ui.key(paste);
+    assert_eq!(query(&mut ui), text);
+    assert_eq!(selected(&mut ui), "");
+    settle(&mut ui);
+    assert_eq!(status(&mut ui), "No results.");
+    assert!(!asking(&mut ui));
+
+    // A double click takes the word under it, whatever its letters, and
+    // asks nothing again: the text is as it was.
+    let y = TOGGLES_Y;
+    let word = text_x(&mut ui, "the wö".len());
+    ui.double_click(word + 1., y);
+    assert_eq!(selected(&mut ui), "wörld");
+    assert!(!asking(&mut ui));
+    assert!(ui.sidebar(|sidebar, window, _| sidebar.search_has_keyboard(window)));
+    ui.screenshot("word");
+    assert_eq!(ui.copy().as_deref(), Some("wörld"));
+    assert_eq!(query(&mut ui), text);
+
+    // The same at a place written here, read off a picture of the field
+    // and not asked of it: the text is measured as it is drawn.
+    ui.double_click(SIDEBAR_LEFT + 120., y);
+    assert_eq!(selected(&mut ui), "needle");
+
+    // A triple click takes everything; a click puts the caret there and
+    // selects nothing.
+    ui.triple_click(word + 1., y);
+    assert_eq!(selected(&mut ui), text);
+    let after_the = text_x(&mut ui, 3);
+    ui.click(after_the, y);
+    assert_eq!(selected(&mut ui), "");
+    assert_eq!(ui.copy(), None);
+
+    // Shift and the arrows select from the caret, by whole characters;
+    // Shift and a click from where the selection began.
+    for _ in 0..6 {
+        ui.key("shift-right");
+    }
+    assert_eq!(selected(&mut ui), " wörld");
+    ui.key("shift-left");
+    assert_eq!(selected(&mut ui), " wörl");
+    let end = text_x(&mut ui, text.len());
+    ui.shift_click(end + 20., y);
+    assert_eq!(selected(&mut ui), " wörld 😀 needle");
+    ui.key("shift-home");
+    assert_eq!(selected(&mut ui), "the");
+    assert!(!asking(&mut ui));
+
+    // A plain arrow goes to that end of what is selected.
+    ui.key("right");
+    assert_eq!(selected(&mut ui), "");
+    ui.key("shift-end");
+    assert_eq!(selected(&mut ui), " wörld 😀 needle");
+    ui.key("left");
+    ui.key("shift-home");
+    assert_eq!(selected(&mut ui), "the");
+
+    // A drag selects, backwards too, and past the end of the text.
+    let start = text_x(&mut ui, 0);
+    let needle = text_x(&mut ui, text.len() - "needle".len());
+    ui.drag((needle, y), (end + 30., y + 40.));
+    assert_eq!(selected(&mut ui), "needle");
+    ui.screenshot("dragged");
+    ui.drag((needle, y), (start - 3., y));
+    assert_eq!(selected(&mut ui), "the wörld 😀 ");
+    assert_eq!(query(&mut ui), text);
+    assert!(!asking(&mut ui));
+
+    // Backspace takes what is selected, and what is left is looked for.
+    ui.key("backspace");
+    assert_eq!(query(&mut ui), "needle");
+    assert!(asking(&mut ui));
+    settle(&mut ui);
+    assert_eq!(status(&mut ui), "5 results in 3 files");
+
+    // Select All is the field's, not the file's; typing takes its place.
+    ui.key(shortcut('a'));
+    assert_eq!(selected(&mut ui), "needle");
+    assert_eq!(ui.selected(), None);
+    ui.type_text("fill");
+    assert_eq!(query(&mut ui), "fill");
+    // Delete takes a selection too, and a paste goes in its place.
+    ui.type_text("er x");
+    ui.key("shift-left");
+    ui.key("shift-left");
+    ui.key("delete");
+    assert_eq!(query(&mut ui), "filler");
+    ui.key("shift-left");
+    ui.key("shift-left");
+    ui.copy_text(" 39");
+    ui.key(paste);
+    assert_eq!(query(&mut ui), "fill 39");
+    let at = text_x(&mut ui, 1);
+    ui.double_click(at, y);
+    assert_eq!(selected(&mut ui), "fill");
+    ui.copy_text("filler");
+    ui.key(paste);
+    assert_eq!(query(&mut ui), "filler 39");
+    settle(&mut ui);
+    assert_eq!(status(&mut ui), "1 result in 1 file");
+
+    // Cut takes it out and the search starts over.
+    let at = text_x(&mut ui, 8);
+    ui.double_click(at, y);
+    assert_eq!(selected(&mut ui), "39");
+    ui.clear_clipboard();
+    ui.key(shortcut('x'));
+    assert_eq!(ui.clipboard().as_deref(), Some("39"));
+    assert_eq!(query(&mut ui), "filler ");
+    assert!(asking(&mut ui));
+    settle(&mut ui);
+    assert_eq!(status(&mut ui), "39 results in 1 file");
+
+    // What Find in Files takes from the file's selection is all selected,
+    // so that typing takes its place.
+    ui.click(result_row(1).0, result_row(1).1);
+    ui.key("shift-end");
+    let taken = ui.selected().unwrap();
+    assert!(!taken.is_empty());
+    ui.action(FindInFiles);
+    assert_eq!(query(&mut ui), taken);
+    assert_eq!(selected(&mut ui), taken);
+    ui.type_text("needles");
+    assert_eq!(query(&mut ui), "needles");
+    settle(&mut ui);
+    assert_eq!(status(&mut ui), "1 result in 1 file");
+
+    // With nothing selected in the field, Cut and Copy do nothing: not
+    // to the file beside it either, where something is selected.
+    assert_eq!(selected(&mut ui), "");
+    let lines = ui.lines();
+    ui.clear_clipboard();
+    ui.key(shortcut('x'));
+    ui.key(shortcut('c'));
+    assert_eq!(ui.lines(), lines);
+    assert_eq!(ui.clipboard(), None);
+    assert_eq!(ui.selected().as_deref(), Some(taken.as_str()));
 }

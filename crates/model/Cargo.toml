@@ -19,6 +19,12 @@ serde_yaml_ng = "0.10"
 # and resvg.
 mermaid-rs-renderer = { version = "0.3", default-features = false }
 trash = "5.4.2"
+# A conversation written out as a PDF (`chat_export.rs`): reads the
+# system's fonts to put the letters used into the file, and packs it.
+# Both are built already: the first for the diagrams' renderer, the
+# second for the window's pictures.
+ttf-parser = "0.25"
+miniz_oxide = "0.9"
 
 # The terminal: the screen a shell draws on, and the shell's end of the wire
 # on macOS and Windows. Without `serde`, which only its config files need.

@@ -1,5 +1,6 @@
 //! Selecting text and copying it.
 
+use crate::harness::{EDITOR_LEFT, EDITOR_RIGHT};
 use orion::{app::actions::FocusPreviousPane, ui::layout};
 
 use crate::harness::{CHAR, TEXT_LEFT, Ui, line_y, menu_titles, shortcut};
@@ -16,17 +17,20 @@ pub fn with_the_mouse() {
     assert_eq!(ui.copy(), None);
 
     // Dragging along a line selects it; the copy has the real tab in it.
-    ui.drag((TEXT_LEFT + 1., line_y(2)), (880., line_y(2)));
+    ui.drag((TEXT_LEFT + 1., line_y(2)), (EDITOR_RIGHT - 20., line_y(2)));
     assert_eq!(ui.copy().as_deref(), Some("\tindented with a tab"));
     ui.screenshot("line-selected");
 
     // Dragging across lines, and past the end of the text, selects it all.
-    ui.drag((TEXT_LEFT + 1., line_y(0)), (880., 500.));
+    ui.drag((TEXT_LEFT + 1., line_y(0)), (EDITOR_RIGHT - 20., 500.));
     assert_eq!(ui.copy().as_deref(), Some(README));
     ui.screenshot("all-lines-selected");
 
     // Dragging backwards and out of the text area selects just the same.
-    ui.drag((880., line_y(3)), (100., line_y(2)));
+    ui.drag(
+        (EDITOR_RIGHT - 20., line_y(3)),
+        (EDITOR_LEFT + 2., line_y(2)),
+    );
     assert_eq!(
         ui.copy().as_deref(),
         Some("\tindented with a tab\nlast line")
@@ -53,7 +57,7 @@ pub fn with_the_mouse() {
     // In text scrolled sideways, the selection is still what is under the
     // mouse: characters 44 to 49 of line 10 are the word "lorem".
     ui.click_row("notes.txt");
-    ui.scroll(600., 300., -300., 0.);
+    ui.scroll(340., 300., -300., 0.);
     // Three-digit line numbers make the gutter two characters wider.
     let left = TEXT_LEFT + 16. - 300.;
     ui.drag(
@@ -132,7 +136,7 @@ pub fn words_and_lines() {
     ui.click_row("README.md");
     ui.click(TEXT_LEFT + 1., line_y(0));
     ui.key(shortcut('\\'));
-    let right_text_left = layout::SIDEBAR_WIDTH + 320. + 1. + 36.;
+    let right_text_left = EDITOR_LEFT + 320. + 1. + 36.;
     ui.double_click(right_text_left + 14.5 * CHAR, line_y(2));
     assert_eq!(ui.active_pane(), 1);
     assert_eq!(ui.selected().as_deref(), Some("with"));
@@ -149,7 +153,7 @@ pub fn from_the_menu() {
 
     // Edit > Copy in the menu copies the selection; clicking in the menu
     // does not disturb it.
-    ui.drag((TEXT_LEFT + 1., line_y(2)), (880., line_y(2)));
+    ui.drag((TEXT_LEFT + 1., line_y(2)), (EDITOR_RIGHT - 20., line_y(2)));
     ui.clear_clipboard();
     ui.click(edit_title_x, layout::MENU_BAR_CENTER_Y);
     ui.screenshot("edit-menu");

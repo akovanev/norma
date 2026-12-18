@@ -1,13 +1,14 @@
 //! What was opened lately: listed with nothing open and in File → Open
 //! Recent, and opened again from either.
 
+use crate::harness::EDITOR_LEFT;
 use std::{fs, path::Path};
 
 use orion::{
     app::actions::{ClearRecent, OpenRecent},
     model::recent::{Entry, Recent, Store},
     ui::{
-        layout::{self, SIDEBAR_WIDTH},
+        layout,
         recent::{RECENT_LEFT, recent_row_center_y},
     },
 };
@@ -42,7 +43,7 @@ pub fn opened_again() {
 
     // A click on one opens it again, and puts it on top.
     ui.click(
-        SIDEBAR_WIDTH + RECENT_LEFT + 20.,
+        EDITOR_LEFT + RECENT_LEFT + 20.,
         recent_row_center_y(1, true),
     );
     assert_eq!(ui.rows(), ["docs", "guide.md"]);

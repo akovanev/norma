@@ -1,5 +1,6 @@
-//! The main window: menu bar (where the OS has none), folder tree on the
-//! left, and the clicked file on the right.
+//! The main window: menu bar (where the OS has none), then from the left
+//! the list of sessions, the assistant, the editor and the sidebar, with
+//! the terminals under the last three.
 
 use std::{
     io,
@@ -27,8 +28,8 @@ use super::{
     },
     layout::{
         ASSISTANT_MIN_WIDTH, ASSISTANT_WIDTH, EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT,
-        PALETTE_TOP, PANEL_HEIGHT, PANEL_MIN_HEIGHT, SETTINGS_SIZE, SIDEBAR_MIN_WIDTH,
-        SIDEBAR_WIDTH,
+        PALETTE_TOP, PANEL_HEIGHT, PANEL_MIN_HEIGHT, SESSIONS_MIN_WIDTH, SESSIONS_WIDTH,
+        SETTINGS_SIZE, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
     },
     palette::{Palette, PaletteEvent},
     recent::RecentList,
@@ -67,8 +68,24 @@ enum Dragged {
     Sidebar,
     /// Between the text and the panel under it.
     Panel,
-    /// Between the text and the assistant to the right of it.
+    /// Between the assistant and the text to the right of it.
     Assistant,
+    /// Between the list of sessions and what is to the right of it.
+    Sessions,
+}
+
+/// How wide the parts of the window are drawn, and the widest each can
+/// be dragged, in a window of the size it has now. A part that is hidden
+/// is 0 wide.
+struct Widths {
+    sessions: f32,
+    most_sessions: f32,
+    /// As wide as this while the editor is shown; with it hidden the
+    /// assistant takes all there is.
+    assistant: f32,
+    most_assistant: f32,
+    sidebar: f32,
+    most_sidebar: f32,
 }
 
 pub struct Workspace {
@@ -92,11 +109,20 @@ pub struct Workspace {
     watching: Arc<AtomicU64>,
     /// The terminals, in a panel under the text when there are any.
     pub(crate) terminals: Entity<TerminalPanel>,
-    /// The conversations with a model, to the left of the text when
-    /// shown.
+    /// The conversations with a model, to the left of the text: always
+    /// shown (only the UI test's harness hides it).
     pub(crate) assistant: Entity<AssistantPanel>,
-    /// How wide the assistant is, when it is there.
+    /// How wide the assistant is, while the editor is shown beside it.
     assistant_width: f32,
+    /// The list of sessions is shown, at the left of the window.
+    sessions_open: bool,
+    /// How wide it is, when it is shown.
+    sessions_width: f32,
+    /// The editor is shown. Hiding it keeps what is open in it.
+    editor_open: bool,
+    /// How many times the editor had been asked to show something when
+    /// it was last looked at: one more shows it if it is hidden.
+    editor_asked: u64,
     /// How wide the sidebar is, when it is shown.
     sidebar_width: f32,
     /// The sidebar is shown. Hiding it keeps what it shows as it is.
@@ -175,6 +201,14 @@ impl Workspace {
                 this.tab_menu_open = menu;
                 cx.notify();
             }
+            // A file opened from anywhere (the tree, a search, a link
+            // in an answer) is seen: the editor is shown if it is
+            // hidden.
+            let asked = editor.read(cx).asked();
+            if asked != this.editor_asked {
+                this.editor_asked = asked;
+                this.show_editor(cx);
+            }
         })
         .detach();
         let sidebar = cx.new(|cx| Sidebar::new(editor.clone(), cx));
@@ -191,6 +225,7 @@ impl Workspace {
                     // The same terminals, of other folders now.
                     this.save_session(false, cx);
                 }
+                SidebarEvent::KeyboardLeft => this.focus_text(window, cx),
             },
         )
         .detach();
@@ -214,8 +249,8 @@ impl Workspace {
         )
         .detach();
         let assistant = cx.new(AssistantPanel::new);
-        // The assistant takes room from the text when it is shown, and
-        // the button in the row of tabs says whether it is.
+        // What it shows is drawn here too (the list of sessions), and
+        // its row of tabs has the buttons while the editor is hidden.
         cx.observe(&assistant, |this, _, cx| {
             this.tell_sides(cx);
             cx.notify();
@@ -226,9 +261,7 @@ impl Workspace {
             window,
             |this, _, event: &AssistantEvent, window, cx| match event {
                 // The keys go back to the text.
-                AssistantEvent::Left => this.editor.update(cx, |editor, cx| {
-                    editor.focus_pane_at(editor.active_pane(), window, cx)
-                }),
+                AssistantEvent::Left => this.focus_text(window, cx),
                 AssistantEvent::Follow(target) => this.follow_code_link(target.clone(), window, cx),
                 AssistantEvent::Zoom(steps) => {
                     this.editor.update(cx, |editor, cx| editor.zoom(*steps, cx))
@@ -237,7 +270,14 @@ impl Workspace {
         )
         .detach();
         let palette = cx.new(Palette::new);
-        cx.observe(&palette, |_, _, cx| cx.notify()).detach();
+        // It is drawn over the top of the text, so the text is shown.
+        cx.observe(&palette, |this, palette, cx| {
+            if palette.read(cx).is_open() {
+                this.show_editor(cx);
+            }
+            cx.notify()
+        })
+        .detach();
         cx.subscribe_in(
             &palette,
             window,
@@ -269,6 +309,10 @@ impl Workspace {
             terminals,
             assistant,
             assistant_width: ASSISTANT_WIDTH,
+            sessions_open: true,
+            sessions_width: SESSIONS_WIDTH,
+            editor_open: true,
+            editor_asked: 0,
             sidebar_width: SIDEBAR_WIDTH,
             sidebar_open: true,
             panel_height: PANEL_HEIGHT,
@@ -293,7 +337,7 @@ impl Workspace {
         // The zoom is remembered for each workspace, and starts at none.
         set_zoom(100);
         this.apply_font_size(cx);
-        // The buttons say what is shown from the start: the assistant is.
+        // The buttons say what is shown from the start.
         this.tell_sides(cx);
         this
     }
@@ -324,26 +368,93 @@ impl Workspace {
             let elsewhere = self.terminals.read(cx).has_keyboard(window)
                 || self.assistant.read(cx).has_keyboard(window);
             if !elsewhere {
-                self.editor.update(cx, |editor, cx| {
-                    editor.focus_pane_at(editor.active_pane(), window, cx)
-                });
+                self.focus_text(window, cx);
             }
         }
         self.tell_sides(cx);
         cx.notify();
     }
 
-    /// Tells the editor which of the parts around the text are shown, for
-    /// the buttons at the ends of its rows of tabs that hide and show
-    /// them.
+    /// Whether the list of sessions is shown.
+    pub fn sessions_are_open(&self) -> bool {
+        self.sessions_open
+    }
+
+    /// Hides the list of sessions if it is shown, and shows it if it is
+    /// hidden. The keyboard is never in it.
+    pub fn toggle_sessions(&mut self, cx: &mut Context<Self>) {
+        self.sessions_open = !self.sessions_open;
+        self.tell_sides(cx);
+        cx.notify();
+    }
+
+    /// Whether the editor is shown.
+    pub fn editor_is_open(&self) -> bool {
+        self.editor_open
+    }
+
+    /// Hides the editor if it is shown, and shows it if it is hidden.
+    /// What is open in it stays open; the assistant takes its room, and
+    /// the keyboard if the text had it.
+    pub fn toggle_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.editor_open {
+            self.show_editor(cx);
+            return;
+        }
+        // Something is always between the sessions and the sidebar. (The
+        // assistant is hidden only by the UI test's harness.)
+        if !self.assistant.read(cx).is_open() {
+            return;
+        }
+        self.editor_open = false;
+        self.editor
+            .update(cx, |editor, cx| editor.close_tab_menu(cx));
+        self.palette.update(cx, |palette, cx| palette.dismiss(cx));
+        if self.editor.read(cx).has_keyboard(window, cx) {
+            self.focus_text(window, cx);
+        }
+        self.tell_sides(cx);
+        cx.notify();
+    }
+
+    /// Shows the editor if it is hidden.
+    fn show_editor(&mut self, cx: &mut Context<Self>) {
+        if !self.editor_open {
+            self.editor_open = true;
+            self.tell_sides(cx);
+            cx.notify();
+        }
+    }
+
+    /// Gives the keyboard to the text: the file's, or, while the editor
+    /// is hidden, the message to the assistant.
+    pub(crate) fn focus_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor_open {
+            self.editor.update(cx, |editor, cx| {
+                editor.focus_pane_at(editor.active_pane(), window, cx)
+            });
+        } else {
+            self.assistant
+                .update(cx, |assistant, cx| assistant.focus_message(window, cx));
+        }
+    }
+
+    /// Tells the editor which of the parts of the window that can be
+    /// hidden are shown, for the buttons at the end of its last row of
+    /// tabs that hide and show them; and the assistant, which has those
+    /// buttons while the editor is hidden.
     fn tell_sides(&mut self, cx: &mut Context<Self>) {
         let sides = Sides {
-            sidebar: self.sidebar_open,
+            sessions: self.sessions_open,
+            editor: self.editor_open,
             terminal: self.terminals.read(cx).is_open(),
-            assistant: self.assistant.read(cx).is_open(),
+            sidebar: self.sidebar_open,
         };
         self.editor
             .update(cx, |editor, cx| editor.set_sides(sides, cx));
+        let buttons = (!self.editor_open).then_some(sides);
+        self.assistant
+            .update(cx, |assistant, cx| assistant.set_side_buttons(buttons, cx));
     }
 
     // ---- Terminals ----
@@ -383,9 +494,7 @@ impl Workspace {
                 terminals.show(terminals.active(), window, cx)
             });
         } else {
-            self.editor.update(cx, |editor, cx| {
-                editor.focus_pane_at(editor.active_pane(), window, cx)
-            });
+            self.focus_text(window, cx);
         }
     }
 
@@ -404,23 +513,11 @@ impl Workspace {
             .update(cx, |assistant, _| assistant.use_installed());
     }
 
-    /// Shows or hides the assistant.
-    pub fn toggle_assistant(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.assistant
-            .update(cx, |assistant, cx| assistant.toggle(window, cx));
-    }
-
     /// Shows the assistant with a conversation in which nothing was said
     /// yet.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.assistant
             .update(cx, |assistant, cx| assistant.new_chat(window, cx));
-    }
-
-    /// Shows the assistant with the conversations kept for what is open.
-    pub fn show_chat_history(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.assistant
-            .update(cx, |assistant, cx| assistant.show_history(window, cx));
     }
 
     /// Keeps the conversations with the assistant in `folder`, one folder
@@ -618,32 +715,53 @@ impl Workspace {
         self.assistant_width
     }
 
-    /// The widest the sidebar can be in a window of this size: the text
-    /// keeps some room, and so does the assistant while it is shown.
-    fn most_sidebar(&self, window: &Window, cx: &App) -> f32 {
+    /// How wide the list of sessions was last dragged to be.
+    pub fn sessions_width(&self) -> f32 {
+        self.sessions_width
+    }
+
+    /// How wide the parts are drawn in a window of this size: as they
+    /// were dragged, but each no wider than leaves the assistant and the
+    /// text some room. The sidebar is given its room first, then the
+    /// sessions, then the assistant.
+    fn widths(&self, window: &Window, cx: &App) -> Widths {
         let window_width = f32::from(window.viewport_size().width);
+        let text = if self.editor_open {
+            EDITOR_MIN_WIDTH
+        } else {
+            0.
+        };
         let assistant = if self.assistant.read(cx).is_open() {
             ASSISTANT_MIN_WIDTH
         } else {
             0.
         };
-        (window_width - EDITOR_MIN_WIDTH - assistant).max(SIDEBAR_MIN_WIDTH)
-    }
-
-    /// How wide the sidebar is drawn: as it was dragged, but no wider
-    /// than the window has room for.
-    fn shown_sidebar(&self, window: &Window, cx: &App) -> f32 {
-        if !self.sidebar_open {
-            return 0.;
+        let sessions = if self.sessions_open {
+            SESSIONS_MIN_WIDTH
+        } else {
+            0.
+        };
+        let most_sidebar = (window_width - text - assistant - sessions).max(SIDEBAR_MIN_WIDTH);
+        let sidebar = if self.sidebar_open {
+            self.sidebar_width.min(most_sidebar)
+        } else {
+            0.
+        };
+        let most_sessions = (window_width - sidebar - text - assistant).max(SESSIONS_MIN_WIDTH);
+        let sessions = if self.sessions_open {
+            self.sessions_width.min(most_sessions)
+        } else {
+            0.
+        };
+        let most_assistant = (window_width - sessions - sidebar - text).max(ASSISTANT_MIN_WIDTH);
+        Widths {
+            sessions,
+            most_sessions,
+            assistant: self.assistant_width.min(most_assistant),
+            most_assistant,
+            sidebar,
+            most_sidebar,
         }
-        self.sidebar_width.min(self.most_sidebar(window, cx))
-    }
-
-    /// The widest the assistant can be in a window of this size, beside
-    /// the sidebar as it is drawn.
-    fn most_assistant(&self, window: &Window, cx: &App) -> f32 {
-        let window_width = f32::from(window.viewport_size().width);
-        (window_width - self.shown_sidebar(window, cx) - EDITOR_MIN_WIDTH).max(ASSISTANT_MIN_WIDTH)
     }
 
     /// The tallest the panel can be in a window of this size.
@@ -671,21 +789,21 @@ impl Workspace {
             workspace.update(cx, |this, cx| {
                 // How far from the line it was taken hold of, so that the
                 // line does not jump to the pointer.
+                // From where the line is drawn, which a narrow window
+                // may have kept short of the width.
+                let widths = this.widths(window, cx);
                 let offset = match dragged {
                     Dragged::Sidebar => {
-                        // From where the line is drawn, which a narrow
-                        // window may have kept short of the width.
-                        f32::from(window.viewport_size().width - event.position.x)
-                            - this.shown_sidebar(window, cx)
+                        f32::from(window.viewport_size().width - event.position.x) - widths.sidebar
                     }
                     Dragged::Panel => {
                         f32::from(window.viewport_size().height - event.position.y)
                             - this.panel_height
                     }
                     Dragged::Assistant => {
-                        f32::from(event.position.x)
-                            - this.assistant_width.min(this.most_assistant(window, cx))
+                        f32::from(event.position.x) - widths.sessions - widths.assistant
                     }
+                    Dragged::Sessions => f32::from(event.position.x) - widths.sessions,
                 };
                 this.dragged = Some((dragged, offset));
                 cx.notify();
@@ -695,20 +813,26 @@ impl Workspace {
 
     /// The line being dragged goes to `position`.
     fn drag_to(&mut self, position: Point<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let widths = self.widths(window, cx);
         match self.dragged {
             Some((Dragged::Sidebar, offset)) => {
                 let from_right = f32::from(window.viewport_size().width - position.x);
                 self.sidebar_width =
-                    (from_right - offset).clamp(SIDEBAR_MIN_WIDTH, self.most_sidebar(window, cx));
+                    (from_right - offset).clamp(SIDEBAR_MIN_WIDTH, widths.most_sidebar);
             }
             Some((Dragged::Panel, offset)) => {
                 let from_bottom = f32::from(window.viewport_size().height - position.y);
                 self.panel_height =
                     (from_bottom - offset).clamp(PANEL_MIN_HEIGHT, self.most_panel(window));
             }
+            // Its left edge is where the sessions end.
             Some((Dragged::Assistant, offset)) => {
-                self.assistant_width = (f32::from(position.x) - offset)
-                    .clamp(ASSISTANT_MIN_WIDTH, self.most_assistant(window, cx));
+                self.assistant_width = (f32::from(position.x) - widths.sessions - offset)
+                    .clamp(ASSISTANT_MIN_WIDTH, widths.most_assistant);
+            }
+            Some((Dragged::Sessions, offset)) => {
+                self.sessions_width = (f32::from(position.x) - offset)
+                    .clamp(SESSIONS_MIN_WIDTH, widths.most_sessions);
             }
             None => return,
         }
@@ -1417,12 +1541,10 @@ impl Render for Workspace {
         let theme = theme();
         // What was dragged out is kept, but never shown wider or taller
         // than a window that has since been made smaller has room for.
-        let sidebar_width = self.shown_sidebar(window, cx);
-        let assistant_width = self
-            .assistant
-            .read(cx)
-            .is_open()
-            .then(|| self.assistant_width.min(self.most_assistant(window, cx)));
+        let widths = self.widths(window, cx);
+        let assistant_open = self.assistant.read(cx).is_open();
+        let (editor_open, sessions_open, sidebar_open) =
+            (self.editor_open, self.sessions_open, self.sidebar_open);
         let panel_height = self
             .terminals
             .read(cx)
@@ -1435,6 +1557,118 @@ impl Render for Workspace {
             || self.terminals.read(cx).menu_is_open()
             || self.assistant.read(cx).menu_is_open()
             || self.editor.read(cx).tab_menu_is_open();
+        // The sessions are the assistant's kept conversations, drawn in
+        // a part of the window of their own.
+        let sessions = sessions_open.then(|| {
+            let list = self
+                .assistant
+                .update(cx, |assistant, cx| assistant.render_sessions(cx));
+            div()
+                .relative()
+                .w(px(widths.sessions))
+                .flex_none()
+                .h_full()
+                .child(list)
+                .child(self.render_grip("sessions-grip", Edge::Right, Dragged::Sessions, cx))
+        });
+        // As wide as it was dragged beside the editor; with the editor
+        // hidden, all there is up to the sidebar.
+        let assistant = assistant_open.then(|| {
+            div()
+                .relative()
+                .h_full()
+                .map(|part| {
+                    if editor_open {
+                        part.w(px(widths.assistant)).flex_none()
+                    } else {
+                        part.flex_1().min_w_0()
+                    }
+                })
+                .child(self.assistant.clone())
+                .when(sessions_open, |part| {
+                    part.child(self.render_grip(
+                        "assistant-grip-left",
+                        Edge::Left,
+                        Dragged::Sessions,
+                        cx,
+                    ))
+                })
+                .when(editor_open, |part| {
+                    part.child(self.render_grip(
+                        "assistant-grip",
+                        Edge::Right,
+                        Dragged::Assistant,
+                        cx,
+                    ))
+                })
+                .when(!editor_open && sidebar_open, |part| {
+                    part.child(self.render_grip(
+                        "assistant-grip-right",
+                        Edge::Right,
+                        Dragged::Sidebar,
+                        cx,
+                    ))
+                })
+        });
+        // The editor fills what the others leave.
+        let editor = editor_open.then(|| {
+            div()
+                .relative()
+                .flex_1()
+                .min_w_0()
+                .h_full()
+                .flex()
+                .child(self.editor.clone())
+                // With nothing open, what was opened lately, over the
+                // text.
+                .children(self.render_recent(cx))
+                .when(sidebar_open, |part| {
+                    part.child(self.render_grip("editor-grip", Edge::Right, Dragged::Sidebar, cx))
+                })
+                .when(assistant_open, |part| {
+                    part.child(self.render_grip(
+                        "editor-grip-left",
+                        Edge::Left,
+                        Dragged::Assistant,
+                        cx,
+                    ))
+                })
+                .when(!assistant_open && sessions_open, |part| {
+                    part.child(self.render_grip(
+                        "editor-grip-left",
+                        Edge::Left,
+                        Dragged::Sessions,
+                        cx,
+                    ))
+                })
+                // Over the top of the text, above the cover that puts
+                // it away when the rest is clicked.
+                .when(palette_open, |part| {
+                    part.child(
+                        deferred(
+                            div()
+                                .absolute()
+                                .top(px(PALETTE_TOP))
+                                .left_0()
+                                .right_0()
+                                .px_2()
+                                .flex()
+                                .justify_center()
+                                .child(self.palette.clone()),
+                        )
+                        .with_priority(1),
+                    )
+                })
+        });
+        let sidebar = sidebar_open.then(|| {
+            div()
+                .relative()
+                .w(px(widths.sidebar))
+                .flex_none()
+                .h_full()
+                .child(self.sidebar.clone())
+                .child(self.render_grip("sidebar-grip", Edge::Left, Dragged::Sidebar, cx))
+        });
         div()
             .size_full()
             .relative()
@@ -1451,50 +1685,37 @@ impl Render for Workspace {
                     .flex_1()
                     .min_h_0()
                     .flex()
-                    // The assistant is at the left, the whole height of
-                    // the window; the sidebar at the right.
-                    .children(assistant_width.map(|width| {
-                        div()
-                            .relative()
-                            .w(px(width))
-                            .flex_none()
-                            .h_full()
-                            .child(self.assistant.clone())
-                            .child(self.render_grip(
-                                "assistant-grip",
-                                Edge::Right,
-                                Dragged::Assistant,
-                                cx,
-                            ))
-                    }))
+                    // The sessions are at the left, the whole height of
+                    // the window.
+                    .children(sessions)
                     .child(
                         div()
-                            .relative()
                             .flex_1()
                             .min_w_0()
                             .h_full()
                             .flex()
                             .flex_col()
+                            // The assistant, the editor and the sidebar,
+                            // side by side.
                             .child(
-                                // The editor fills the width of a row.
                                 div()
                                     .relative()
                                     .flex_1()
                                     .min_h_0()
                                     .flex()
-                                    .child(self.editor.clone())
-                                    // With nothing open, what was opened
-                                    // lately, over the text.
-                                    .children(self.render_recent(cx))
+                                    .children(assistant)
+                                    .children(editor)
+                                    .children(sidebar)
                                     .children(panel_height.map(|_| {
                                         self.render_grip(
-                                            "editor-grip-bottom",
+                                            "parts-grip-bottom",
                                             Edge::Bottom,
                                             Dragged::Panel,
                                             cx,
                                         )
                                     })),
                             )
+                            // The terminals, under the three of them.
                             .children(panel_height.map(|height| {
                                 div()
                                     .relative()
@@ -1507,58 +1728,8 @@ impl Render for Workspace {
                                         Dragged::Panel,
                                         cx,
                                     ))
-                            }))
-                            .when(self.sidebar_open, |editor| {
-                                editor.child(self.render_grip(
-                                    "editor-grip",
-                                    Edge::Right,
-                                    Dragged::Sidebar,
-                                    cx,
-                                ))
-                            })
-                            .children(assistant_width.map(|_| {
-                                self.render_grip(
-                                    "editor-grip-left",
-                                    Edge::Left,
-                                    Dragged::Assistant,
-                                    cx,
-                                )
-                            }))
-                            // Over the top of the text, above the cover that
-                            // puts it away when the rest is clicked.
-                            .when(palette_open, |column| {
-                                column.child(
-                                    deferred(
-                                        div()
-                                            .absolute()
-                                            .top(px(PALETTE_TOP))
-                                            .left_0()
-                                            .right_0()
-                                            .px_2()
-                                            .flex()
-                                            .justify_center()
-                                            .child(self.palette.clone()),
-                                    )
-                                    .with_priority(1),
-                                )
-                            }),
-                    )
-                    .when(self.sidebar_open, |row| {
-                        row.child(
-                            div()
-                                .relative()
-                                .w(px(sidebar_width))
-                                .flex_none()
-                                .h_full()
-                                .child(self.sidebar.clone())
-                                .child(self.render_grip(
-                                    "sidebar-grip",
-                                    Edge::Left,
-                                    Dragged::Sidebar,
-                                    cx,
-                                )),
-                        )
-                    }),
+                            })),
+                    ),
             )
             // Hears the mouse all over the window while a line is dragged.
             .children(

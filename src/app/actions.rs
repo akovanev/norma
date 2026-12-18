@@ -38,15 +38,28 @@ actions!(
         ShowExplorer,
         ShowGit,
         FindInFiles,
-        ToggleAssistant,
+        ToggleSessions,
+        ToggleEditor,
         NewChat,
-        ShowChatHistory,
         ToggleSidebar
     ]
 );
 
 // In the assistant, while a message is being typed.
-actions!(assistant, [SendMessage, StopAgent, DeleteWordLeft]);
+actions!(
+    assistant,
+    [
+        SendMessage,
+        StopAgent,
+        DeleteWordLeft,
+        // The menu of commands over the message.
+        PreviousCommand,
+        NextCommand,
+        AcceptCommand,
+        RunCommand,
+        CloseCommands
+    ]
+);
 
 // In the Settings window, which is closed by keys of its own.
 actions!(settings, [CloseSettings]);

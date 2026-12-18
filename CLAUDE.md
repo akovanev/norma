@@ -41,9 +41,14 @@ both (`default-members`).
     (`revision`) and remembers the first line changed
     (`take_changed_from`).
   - `syntax.rs` — colouring: a hand-written lexer per language (Python,
-    JavaScript, TypeScript, JSON, HTML, Markdown; Rust, C# and Go in
-    `syntax/`) that reads one line and hands on what the next line starts
-    inside; `Highlighter` keeps those.
+    JavaScript, TypeScript, JSON, HTML, Markdown; Rust, C#, Go and shell
+    scripts in `syntax/`) that reads one line and hands on what the next
+    line starts inside; `Highlighter` keeps those. Shell is by extension
+    (`sh`, `bash`, `zsh`, `ksh`) or whole name (`.bashrc`, `.zshrc`,
+    `.profile`, `.envrc`…), and `sh`, `bash`, `shell`, `zsh` after a fence;
+    a file with no extension goes by its `#!` line (`Language::of_file`,
+    which the editor and the comparison call with the first line); a
+    heredoc's delimiter is carried as its length and a hash.
   - `find.rs` — every place some text is in a buffer, with or without
     regard to capitals and whole words.
   - `wrap.rs` — which rows each line takes when long lines are wrapped,
@@ -116,7 +121,9 @@ both (`default-members`).
   - `agent.rs` and `agent/` — a conversation with a model, whoever runs
     it: a `Session` on threads of its own that only says there is news,
     and the `Event`s every provider is heard as (said, tool used and
-    answered, asked, turn ended, models offered). `agent/claude.rs` is
+    answered, asked, turn ended, models offered), and how long a turn
+    took as it is shown (`took`: `12s`, `1m 05s`, `1h 02m`).
+    `agent/claude.rs` is
     the user's own Claude Code: the `claude` program, talked to in its
     streaming JSON, a message a line each way. `agent/ollama.rs` is the
     models Ollama keeps on this machine, asked over HTTP by
@@ -145,6 +152,12 @@ both (`default-members`).
     `find_folder`), where in its text a
     line and column are (`position_in`) and where a name is declared
     (`find_name`, through `symbols::declarations`).
+  - `slash.rs` — a command typed to the assistant (`/usage`): whether
+    one is being typed at the start of the message (`typed`: the caret
+    in the name after the slash), which of a provider's commands it
+    could be, best first (`matching`: the name or an alias named so,
+    then those it starts, then a part of a name, then letters in
+    order), and the message with the one chosen put in (`complete`).
   - `markdown.rs` — Markdown as an answer is written in it, read into
     blocks, each with its text and where in it the text is styled; for
     a preview, each block of the top with the line it starts at
@@ -206,18 +219,27 @@ both (`default-members`).
   - `assistant.rs` — the `AssistantPanel` view to the left of the text:
     conversations in tabs, the list of what was said (GPUI's `list`, so
     only what is in view is built), the cards of the tools with Allow and
-    Deny, the menu of models, the button that sends and stops.
+    Deny, the menu of models, the button that sends and stops, and
+    over the message while a turn is under way "Working…" with how long
+    it has been (`working_text`), and beside Copy under a turn that
+    ended how long it took; before the name of each tab a dot, green
+    (`theme().working`) while its model works and grey (`idle`) while
+    it is done, not started or waiting for a tool to be answered
+    (`Chat::working`).
     `assistant/markdown.rs` draws an answer, `assistant/composer.rs` is
     the field a message is typed in (an element of its own, and the
     panel's `EntityInputHandler`), `assistant/history.rs` keeps the
-    conversations, lists them in a tab of their own, opens them again
-    and deletes them, `assistant/selection.rs` is what is selected of
+    conversations, lists them as the sessions the workspace draws at
+    the left of the window (`render_sessions`), opens them again and
+    deletes them, `assistant/selection.rs` is what is selected of
     what was said: places in a conversation, the mark under the text,
     where the texts were painted, what is copied,
     `assistant/pictures.rs` is what a paste into the message is taken
     as, and a pasted picture made ready to send and to show,
     `assistant/export.rs` is the menu of the button that exports and
-    writing the conversation out as Markdown or as a PDF.
+    writing the conversation out as Markdown or as a PDF,
+    `assistant/commands.rs` is the menu of Claude Code's commands over
+    the message while one is typed after a slash.
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -231,6 +253,11 @@ both (`default-members`).
     (`Spot`, left by `measure`), so a place under the mouse is a byte of
     it; what a press, a drag and the keys that move the caret do; Cut
     and Copy; and the text drawn with what is selected marked (`parts`).
+  - `sides.rs` — the buttons that hide and show the parts of the
+    window (`side_buttons`: the sessions', the editor's, the
+    terminal's, the sidebar's), which the editor's last row of tabs
+    and, while the editor is hidden, the assistant's row both draw;
+    and which parts are shown (`Sides`).
   - `theme.rs` — the dark and the light colours, and which is in use.
   - `zoom.rs` — the zoom outside the text of files: the element that
     draws a preview or a conversation at it (`Zoomed`, `at_zoom`), the
@@ -416,7 +443,7 @@ both (`default-members`).
   pictures said) and the message's text, rows and caret, which are
   shaped by hand (`zoomed`, `composer::line`, kept in `Layout::line` as
   drawn). Not zoomed: the tabs, the buttons and menu under the message,
-  the thumbnails over it, the welcome, the list of chats. A `list`
+  the thumbnails over it, the welcome, the list of sessions. A `list`
   inside is a `ZoomedList`, which is measured again (`remeasure`, the
   place scrolled to kept in proportion) when drawn at another zoom than
   it was measured at, however the zoom changed. Cmd/Ctrl and the wheel
@@ -460,24 +487,63 @@ both (`default-members`).
   to the file behind the panel. Where the main modifier is Ctrl, the
   global shortcuts are bound to `NoAction` in that context so that
   Ctrl+C reaches the shell.
-- **The assistant is at the left of the window, the whole height of it,
-  and the sidebar (Explorer, Git, Search) at the right**; the text and
-  the panel under it are between them (`Workspace::render`). So the
-  assistant's width is measured from the window's left edge and the
-  sidebar's from its right (`render_grip`, `drag_to`), the line along
-  the assistant is at its right and the one along the sidebar at its
-  left, and the tree's menu, opened near the window's edge, is moved
-  left to fit. The UI test names the edges (`harness::SIDEBAR_LEFT`,
-  `EDITOR_LEFT`, `EDITOR_RIGHT`, with the assistant hidden): the text
+- **From the left: the sessions, the assistant, the editor, the sidebar
+  (Explorer, Git, Search); the panel of terminals is under the last
+  three** (`Workspace::render`). The list of sessions is the whole
+  height of the window, and the panel does not run under it. The
+  assistant is always shown: nothing in the app hides it. The sessions,
+  the editor, the panel and the sidebar are each hidden and shown
+  (`toggle_sessions`, `toggle_editor`, `toggle_terminal`,
+  `toggle_sidebar`; View → Sessions, Editor, Terminal, Sidebar). How
+  wide each part is drawn is worked out in one place, `widths`, which
+  drawing, `render_grip` and `drag_to` all use: the sidebar's width is
+  measured from the window's right edge, the sessions' from its left,
+  and the assistant's from where the sessions end. The tree's menu,
+  opened near the window's edge, is moved left to fit. The UI test
+  names the edges (`harness::SIDEBAR_LEFT`, `EDITOR_LEFT`,
+  `EDITOR_RIGHT`, with the sessions and the assistant hidden): the text
   starts at the window's left edge there.
+- **While the editor is shown the assistant is as wide as it was
+  dragged and the editor has the rest; while it is hidden the assistant
+  has it all.** Hiding the editor keeps what is open in it, gives the
+  keyboard to the message if a text had it, and stops what the menus
+  would do to a text (`in_editor` drops it; "the keys go back to the
+  text" is `Workspace::focus_text`, the message then). **Anything that
+  asks the editor to show something shows the editor**: `Editor::asked`
+  counts those (`open_here`, so `open`, `go_to`, Back and Forward; and
+  `open_diff`), never what is brought back with a workspace, and the
+  workspace's observer of the editor shows it when the count changes;
+  the palette opening shows it too, since it is drawn over the text.
+- **The sessions are the assistant's kept conversations, drawn by the
+  workspace** (`AssistantPanel::render_sessions`, a `Div` whose
+  listeners are the panel's): no view of their own, and never the
+  keyboard. The list is read, on a background thread, when it is drawn
+  and not known (`Listing::Unknown`: at first, and after something else
+  was opened), and kept in order as chats are saved (`save`), not read
+  again. **Those open in a tab are listed first; the rest are under
+  History**, a heading under them that shows what it lists only once
+  clicked (`toggle_history`; shut as the app starts, not remembered).
+  Closing a tab moves its session under History; a click on one there
+  opens it in a tab again (`open_saved`), so it is back among the open
+  ones; the one shown stands out. **Clear all**, at the right of the
+  heading while History is shown, forgets every conversation History
+  lists and never one that is open: it asks first
+  (`confirm_clear_history`, the system's dialog, a thin wrapper), and
+  forgets those listed when it asked (`forget`, which `clear_history`
+  shares; the files are deleted on one background task). The rows
+  (`SESSION_ROW_HEIGHT`) and the heading (`HISTORY_HEADING_HEIGHT`) are
+  clicked by position in `tests/ui/assistant.rs` (`session_row`,
+  `history_heading`), where `with_sessions` shows the list for a look
+  and hides it again.
 - **Sizes that are dragged are clamped when drawn too**, not only while
   dragging: the window may have been made smaller since. A grip must be
   the last child of a `relative` element, and is `occlude`d so that the
   press does not also select text under it.
 - The buttons of the terminal panel, the sidebar's switch, the git rows,
   the buttons at the right end of a row of tabs (the preview button, the split button, then
-  in the last pane a line and the assistant's, the terminal's and the
-  sidebar's, each `TAB_BUTTON_WIDTH` wide; `layout::row_button_x`),
+  in the last pane a line and the sessions', the editor's, the
+  terminal's and the sidebar's, each `TAB_BUTTON_WIDTH` wide;
+  `layout::row_button_x`),
   the items of the menu of a tab (as the terminal's, `click_context_item`)
   and the rows and buttons of the Settings window
   (`settings_row_center_y`, `settings_font_button`) are
@@ -668,13 +734,61 @@ both (`default-members`).
 - **Claude Code is started by the first message, never by opening a
   folder, the panel or the menu of models.** It runs with the folder's
   own settings and hooks, as `claude -p` does, with no question about
-  trusting the folder. The models are asked of one started in the temp
-  folder and ended at once (`claude::models`).
+  trusting the folder. The models and the commands are asked of one
+  started in the temp folder and ended at once (`claude::offered`):
+  when the menu of models opens, or a slash is typed at the start of a
+  message to Claude Code.
+- **The menu of commands is read from the message as it is drawn**
+  (`suggestions`, through `slash::typed`), never kept open or shut by
+  what happened: however the text changed, it follows. Only the row
+  chosen and that Escape put it away (until the message changes,
+  `refresh_commands`) are kept, in the chat's `Suggesting`. The
+  commands are what Claude Code said (`Event::Commands`, from its
+  answer to `initialize` and `commands_changed`): a conversation's
+  own, started in the folder, stands over what the probe in the temp
+  folder said, which knows no folder's commands; leaving forgets them.
+  A command is sent as the message is, as it was typed (an alias
+  too): Claude Code runs it and answers in words, which are drawn as
+  any answer. While the menu shows commands the field's key context
+  is `AssistantInput CommandMenu`, whose Up, Down, Tab, Enter and
+  Escape (bound after the message's, so they win) choose, put in,
+  put in and send if it takes nothing more (`hint` empty) or was
+  typed in full (`/advisor`, `/cost`), and put it away; with only a note shown the keys are the message's. The
+  menu is `deferred`, absolute over the box of the message, so it
+  takes no room; its rows (`uniform_list`, `MENU_ROW_HEIGHT` tall,
+  at most `COMMAND_ROWS` in view) are clicked by position in
+  `tests/ui/assistant.rs` (`command_row`). Not in `menu_is_open`:
+  the workspace's cover would swallow clicks in the message. Ollama
+  takes no commands, so it has no menu.
 - **A tool runs only if Claude Code's own settings allow it or the user
-  clicked Allow**: `--permission-prompt-tool stdio` is always passed,
-  never a flag that skips permissions. A request nothing here answers
-  is refused with an error, or Claude Code waits on it for ever. Allow
-  hands back the input as it was asked (`updatedInput`).
+  clicked Allow or Allow all**: `--permission-prompt-tool stdio` is
+  always passed, never a flag or permission mode that skips
+  permissions. A request nothing here answers is refused with an
+  error, or Claude Code waits on it for ever. Allow hands back the
+  input as it was asked (`updatedInput`).
+- **Allow all is the panel answering, not a flag.** On a card that asks
+  (not one of what may hold secrets) a line over the question, "Or
+  every tool in this folder, without asking", has the button
+  (`allow-all-tools`); a line of its own, so Deny and Allow stay where
+  they are clicked. It allows that request and puts the panel's folder
+  in `agent::Leave`'s `all` (`allow_all`); from then on every `Asked`
+  in that folder, of either provider and every conversation, is
+  answered Allow by the panel as it is heard (`heard`, through
+  `Leave::covers`, which is never true of `Asks::Secret`): the card is
+  made as any other and marked Allowed, then Done when the tool
+  answers, so what ran is still shown. Questions already waiting in
+  the other conversations are answered then too, but for secrets.
+  While it is on, a mark beside Send says "All tools allowed ×"
+  (`render_allowing_all`); a click on it turns it off
+  (`stop_allowing_all`). It is forgotten with the rest of `Leave` when
+  something else is opened (`leave`), applies only while the panel's
+  folder is the one it was given for, and is written nowhere. What it
+  answers is allowed that once (`Session::allow_by_all`): an Ollama
+  tool is not given its own leave by it, so turning it off has every
+  tool ask again. For Claude Code it covers everything Claude Code
+  asks about: Bash, edits, writes, web fetches, MCP tools, and files
+  that may hold secrets too (Claude Code's questions are all
+  `Asks::Once`; only Ollama's are told to be secrets).
 - **A model of Ollama's looks at the open folder only through
   `agent/files.rs`, and each of its tools is asked about first, once
   for the folder**, even though it changes nothing: what is in the
@@ -706,6 +820,26 @@ both (`default-members`).
   path is said from the open folder on and cut at its start, so the name
   of the file is always there. A tool whose input has a field that is
   not drawn is shown whole, as JSON (`agent::tool`).
+- **Tools that come one after another are a run, and a run is drawn
+  as one thing** (`Chat::tool_view`, the one place that says what a
+  tool's part draws; `render_part`, `pieces_of` and `drawn_tools` all
+  ask it). The parts stay as they are, a `Part::Tool` each: only the
+  drawing differs. While the run is the last thing of a turn under way
+  (an answer with no words yet is nothing), only its latest card is
+  drawn, each new tool taking the place of the one before; the card
+  opens as before. Once words came after it, or its turn is over, the
+  run is a line of names, each with a small mark (a tick for done, a
+  cross for failed, denied, stopped or not answered, none while it
+  runs), drawn by the first part of the run; a click on the line shows
+  the cards under it and puts them away again (`toggle_run`,
+  `Chat::open_runs`, by the part the run starts at, kept nowhere). **A
+  card that asks is always drawn**, wherever it is in its run. A part
+  that draws nothing takes no room, not even the row's padding. The
+  run is measured again when something is added after it (`push`,
+  `remeasure_run_before`), when the answer after it gets its first
+  words, when a turn begins or ends (`Chat::begin`, `Chat::end`), and
+  when it is opened or shut. Blanks a model says between two tools do
+  not part them (`run_of`), and are not drawn.
 - **A conversation is identified by `ChatId`, not by its tab's place**,
   and what a provider says comes later, on its own threads: only that
   there is news crosses over (a channel), and the events are taken on
@@ -757,15 +891,17 @@ both (`default-members`).
   so only the newest question is answered). The panel says only
   `AssistantEvent::Follow`. A click that ends a selection (a drag, a
   double click, Shift) follows nothing.
-- The assistant starts `ASSISTANT_WIDTH` (640) wide but is drawn no wider
-  than the window leaves beside the sidebar and the text: 440 in the UI
-  test's window. The tests click from `PANEL_WIDTH`, the width as drawn,
+- The assistant starts `ASSISTANT_WIDTH` (800) wide but is drawn no wider
+  than the window leaves beside the sessions, the sidebar and the text
+  (`EDITOR_MIN_WIDTH`, 220, which the buttons at the end of the row of
+  tabs fit in): 420 in the UI test's window, with the sessions hidden. The tests click from `PANEL_WIDTH`, the width as drawn,
   and dragging is measured from it too. The strip that resizes it is
   along its right edge, so a press in a conversation's last 4 pixels
   takes hold of the line instead of selecting.
-- The buttons of the assistant (send and stop, the models; history
-  and + at the end of its tabs), the rows of its menu and of its
-  history, and the buttons of a card are clicked by position in
+- The buttons of the assistant (send and stop, the models; + at the
+  end of its tabs), the rows of its menu, and the buttons of a card (Allow all on the line over Deny
+  and Allow, `allow_all_button`) and the mark of Allow all beside Send
+  (`ALLOWING_ALL`) are clicked by position in
   `tests/ui/assistant.rs`; the menu opens upwards from where it was
   clicked, and every row but a note is `MENU_ROW_HEIGHT` tall.
 - **While nothing was said in a conversation, the message is in the
@@ -781,11 +917,11 @@ both (`default-members`).
   `click_at` in `tests/ui/assistant.rs` (`box_bottom`: a message of two
   rows), which ask whether anything was said.
 - **A conversation is exported from a button at the end of the
-  assistant's row of tabs**, left of the one of the kept chats, so that
-  one and + stay where they are clicked (`render_export_button`): a
+  assistant's row of tabs**, left of +, which stays where it is clicked
+  (`render_export_button`): a
   click opens a menu under it (Export as Markdown…, Export as PDF…), a
   second click puts it away. The button is always there; where nothing
-  was said, or the list of kept chats is shown, it is greyed out, with
+  was said it is greyed out, with
   no hover, and a click does nothing (`can_export`). The menu is the
   panel's (`export_menu`, named by `ChatId`, drawn `deferred`, so it
   takes no room in the row); the workspace's cover closes it through
@@ -830,6 +966,19 @@ both (`default-members`).
 - **Stop is in the message box, not in a menu**: while an answer comes,
   Send is a button that says Stop. Escape in the message does the same
   (`StopAgent`, bound only in `AssistantInput`).
+- **How long a turn has been under way is counted by the executor's
+  clock** (`cx.background_executor().now()`, which the UI test moves
+  with `advance_clock`), never `Instant::now()`: `Chat::begin` notes when
+  a turn began (once: words coming, or a provider started anew, do not
+  start it again) and `Chat::end` keeps how long it took, by the part
+  its turn starts at; every place a turn ends goes through `end`. It is
+  said on the line of "Working…", so nothing moves as it grows, and
+  once over beside Copy (`worked_for`, not for under a second, so a
+  turn heard whole in a test shows nothing), never as a part: it is in
+  no transcript, export or kept chat. One timer for the panel
+  (`keep_ticking`, `TICK`) draws it again each second while any
+  conversation is busy, and is dropped when none is (a turn's end,
+  Stop, closing its tab, `leave`, `set_place`).
 - **The conversations are kept for what is open (`session::Key`), never
   in the `.norma-workspace` file.** Only `main.rs` says where
   (`use_chats`), so the UI test never reads or writes what is kept for
@@ -846,38 +995,34 @@ both (`default-members`).
   Claude Code by its session (`--resume`, which it keeps per folder, so
   in the folder it began in); Ollama, which keeps nothing, is sent all
   that was said before (`Options::history`, from `Chat::said_before`).
-- **The assistant is shown as the app starts**, and in a new window
-  (`AssistantPanel::open`, the editor's `Sides`, and `tell_sides` at
-  the end of `Workspace::new`), without the keyboard and without
-  starting anything: Claude Code and Ollama are still started by the
-  first message, and the models asked only when their menu opens.
-  Whether it is shown is not remembered. **The UI test's harness hides
-  it** (`Ui::new`), since most scenarios were written for the text as
-  wide as it was without it; `Ui::as_started` leaves it shown.
-- **The sidebar, the panel under the text and the assistant are each
-  hidden and shown by a button that is always there**, side by side
-  at the right end of the editor's last pane's row of tabs, after its
-  split button and a thin line (`TAB_DIVIDER_MARGIN` each side), in the
-  order of the parts they hide: the assistant's, the terminal's, the
-  sidebar's. The row ends where the sidebar begins, so the three move
-  to the window's edge while the sidebar is hidden. The other panes end with
-  their split button alone. Their icon is filled while the part is shown and outlined
-  while it is hidden (`Editor::set_sides`, which the workspace keeps up
-  to date from its observers; the terminals' fires at every byte, so
-  only a change is news). They dispatch `ToggleSidebar`,
-  `ToggleTerminal` and `ToggleAssistant`. **The row of tabs is drawn in
-  a pane with nothing open too**, or there would be nothing to show a
-  hidden part with. These are the only buttons that hide them: the
-  sidebar and the assistant have none of their own.
-- **The list of kept chats is one tab of the assistant, never two**:
-  panel state (`history_tab`, `history_open`), not a `Chat`, so `chats`
-  is still never empty and `active` still names a conversation. It is
-  drawn after the chats' tabs, which stay where they are. Showing a
-  chat (`show`, `new_chat`, `open_saved`, `send`) leaves it; the tab
-  stays until closed. While it is shown there is no message field, so
-  its body tracks the panel's focus (key context `AssistantHistory`)
-  and swallows what would be done to the file beside it; the key that
-  closes a file closes the tab.
+- **The assistant and the sessions are shown as the app starts**, and
+  in a new window, without the keyboard and without starting anything:
+  Claude Code and Ollama are still started by the first message, and
+  the models asked only when their menu opens. Whether the sessions,
+  the editor and the sidebar are shown is not remembered. **The UI
+  test's harness hides the assistant and the sessions** (`Ui::new`,
+  through `AssistantPanel::hide`, which nothing else calls), since most
+  scenarios were written for the text alone; `Ui::toggle_assistant`
+  shows it, `Ui::as_started` leaves both shown, and `Ui::as_started_in`
+  does so in a window with room for every part.
+- **The sessions, the editor, the panel under them and the sidebar are
+  each hidden and shown by a button that is always there**
+  (`sides::side_buttons`), side by side at the right end of the
+  editor's last pane's row of tabs, after its split button and a thin
+  line (`TAB_DIVIDER_MARGIN` each side), in the order of the parts they
+  hide. The row ends where the sidebar begins, so they move to the
+  window's edge while the sidebar is hidden. The other panes end with
+  their split button alone. **While the editor is hidden the same
+  buttons are at the end of the assistant's row of tabs**
+  (`AssistantPanel::set_side_buttons`), which then ends where the
+  editor's did, so they are where they were. Their icon is filled while
+  the part is shown and outlined while it is hidden (`tell_sides`,
+  which the workspace calls from its observers; the terminals' fires at
+  every byte, so only a change is news). They dispatch
+  `ToggleSessions`, `ToggleEditor`, `ToggleTerminal` and
+  `ToggleSidebar`. **The row of tabs is drawn in a pane with nothing
+  open too**, or there would be nothing to show a hidden part with.
+  These are the only buttons that hide them.
 - **What is selected of a conversation is told by part, piece of text
   and byte (`selection::Place`), never by pixels**: parts out of view
   are not built. The texts of an answer are numbered as it is prepared
@@ -918,8 +1063,7 @@ both (`default-members`).
   other folders (`leave_session`) forgets the places to go back to, puts
   the palette away and drops a search under way.
 - Go to Definition, Implementations and References act on the caret in
-  the file, so the terminal and the assistant's message and history
-  swallow them, as they do Find. Ctrl+G, Ctrl+-, Ctrl+_ (Ctrl+Shift+- as
+  the file, so the terminal and the assistant's message swallow them, as they do Find. Ctrl+G, Ctrl+-, Ctrl+_ (Ctrl+Shift+- as
   macOS reports it), F12, Shift+F12 and Cmd/Ctrl+F12 are `NoAction` in
   `Terminal` on every system, and Ctrl+P, Alt+Left and Alt+Right where
   the main modifier is Ctrl, so the shell gets them.
@@ -1108,9 +1252,10 @@ platform behaviour.
   changes) and, if the model uses tools, can list, read and search it,
   each of the three asked about once for the folder and then not again
   until something else is opened or the app is quit (there is no way
-  to take a leave back before that, no "allow once" for what is not a
-  secret, and a question already waiting in another conversation is
-  not answered by allowing the same in this one); it changes nothing
+  to take back the leave of one tool before that, no "allow once" for
+  what is not a secret, and a question already waiting in another
+  conversation is not answered by allowing the same in this one, only
+  by Allow all); it changes nothing
   and runs nothing. What may hold secrets is asked about every time,
   but is told by its name alone: a key pasted into a file called
   anything else is read like any other, and a source file with
@@ -1151,12 +1296,41 @@ platform behaviour.
   Whether a model sees is not asked beforehand; what the server answers
   is shown. Pasting was tried with the test's clipboard only, never
   the system's (a real screenshot, a TIFF from Preview, a bitmap on
-  Windows). No slash
-  commands, no `@` files, no plan mode or questions from the model (those
-  tools are turned off), no "always allow" for Claude Code. Once a tool has been
+  Windows). Slash commands are only suggested for Claude Code (none for
+  Ollama), and before a conversation of Claude Code's has started in
+  the folder, only its own and the user's are listed, not the folder's
+  (`.claude/commands`, its skills): those come once one has started.
+  A command is sent as a message; what it changes is not followed
+  here: after `/clear` what was said stays on screen though Claude
+  Code forgot it, and after `/model` the button still names a model
+  chosen in the menu (with none chosen, it follows from the next turn).
+  Commands that only mean something in Claude Code's own terminal
+  screens are listed as it lists them and answer as it answers them
+  in `-p`. The menu was only seen in the headless window, in the dark
+  colours. No `@` files, no plan mode or questions from the model (those
+  tools are turned off). Allow all is all or nothing for the folder:
+  for Claude Code it lets Bash, edits and every other tool it asks
+  about run unseen until turned off (each still has its card, closed,
+  saying what ran); there is no "always allow" of one tool or one
+  command, nothing of Claude Code's own rules is written, and the mark
+  that turns it off is in the message's row only. A tool Allow all
+  let run is marked Done as one Claude Code's own settings allow is,
+  not told apart. A `.env` or a key Claude Code reads is not asked
+  about under it: only Ollama's tools know secrets. While a turn is
+  under way only the latest tool of a run is shown: the ones before it
+  can't be looked at until words come after them, and a failed one
+  among them shows only then, as a cross on the line of names. That
+  line has no paths, and runs onto more rows when the tools are many;
+  a drag along it opens it, as a click does. Which runs are opened is
+  forgotten with the tab. The grouping was only seen in the headless
+  window. Once a tool has been
   answered, what its card shows is cut at 60 lines, with the rest
-  counted. What the model thinks is not shown, only "Working…", which
-  does not move. A wide block of code moves sideways only by a sideways
+  counted. What the model thinks is not shown, only "Working…" and how
+  long the turn has been under way; how long it took is said beside
+  Copy, so a turn that ended with no answer (stopped or failed before
+  any words) does not say it, and a chat opened again from the list
+  has forgotten it. Each second's tick also redraws the workspace,
+  which observes the panel. A wide block of code moves sideways only by a sideways
   movement (two fingers, or Shift and the wheel): it has no scrollbar. The text of a conversation is selected with the mouse only
   (drag, double and triple click, Shift+click) and copied as plain
   text, the marks of lists put back but not bold, links or headings;
@@ -1182,10 +1356,22 @@ without asking. Whether code is a link is guessed from its text: any
 declared nowhere, and a plain word (`render`) is not, though it may be.
 Range ends (`#L10-L20`) are dropped. The first click of a double click
 follows the link. The model chosen, the panel's width,
-  whether it or the sidebar is shown, and which chats were open are not
-  remembered. Shown as the app starts, at 640 beside the sidebar's 260,
-  it leaves the text what is left of the screen (the window opens over
-  all of it), and 200 in a window 1100 wide. Up and Down in the message go
+  whether the sessions, the editor or the sidebar are shown, and which
+  chats were open are not remembered. Shown as the app starts, at 800
+  beside the sessions' 280 and the sidebar's 260, it leaves the text
+  what is left of the screen (the window opens over all of it): 388 of
+  a screen 1728 wide, and its least, 220, in one 1560 wide or less
+  (the assistant is then drawn narrower: 340 in a window 1100 wide). Hiding the editor was only tried in
+  the headless window; while it is hidden the list of
+  what was opened lately is not drawn, and the menu's Save, Undo and
+  the like do nothing. The list of sessions has no keys, no search and
+  no way to start a chat; whether History is shown is not remembered,
+  Clear all can't be undone and has no way to keep some, its dialog
+  was never seen (only the method behind it was tested), and in a list
+  dragged to its least width the button is cut off; every row of it (at most 200) is built at each
+  draw of the workspace, so at each second's tick of a turn and each
+  byte a shell writes, and its files are read whole whenever something
+  is opened while it is shown. Up and Down in the message go
   by the rows as drawn; Home and End by the line, not the row. Tried with
   the real Claude Code 2.1 (a streamed answer, a tool allowed by a click,
   Stop, a change of model) and the real Ollama (at the model's layer
@@ -1253,7 +1439,8 @@ follows the link. The model chosen, the panel's width,
   preview instead of reaching the shell. Only seen in the headless
   window; the button's tooltip and a link clicked with the mouse were
   never tried.
-- The sizes dragged out (sidebar, panes) are not remembered.
+- The sizes dragged out (sessions, assistant, sidebar, panes) are not
+  remembered.
 - Icons in the tree: one colour each, told from the name alone; none in
   tabs or the git list. The New File and New Folder buttons have no
   tooltip and are always shown. Only seen in the headless window; `main.rs`
@@ -1293,8 +1480,8 @@ follows the link. The model chosen, the panel's width,
   one changed in a window with nothing open is replaced by the
   workspace's as folders are opened. Previews and the assistant's
   conversation and message zoom from their own sizes, not from the size
-  chosen; the assistant's tabs, buttons, menu, welcome and list of
-  chats do not, nor the rest of the window, nor a picture in its tab. A
+  chosen; the assistant's tabs, buttons, menu, welcome and the list of
+  sessions do not, nor the rest of the window, nor a picture in its tab. A
   diagram or a picture said to the assistant is drawn larger from the
   pixels it was made with, so past 200% a diagram blurs. The wheel zooms over the text of a file, a
   preview and a conversation (not a comparison, a terminal or the
@@ -1363,7 +1550,13 @@ follows the link. The model chosen, the panel's width,
   braces; in Go, a capitalised name is a type unless a type or a colon
   follows it (so an exported value is a type), a type of another package
   is told from a field only by what is around it, and a conversion is a
-  function. Only the nine languages listed under Layout.
+  function. In shell scripts, keywords and builtins are coloured only
+  where a command starts as the line tells (not after a `\` carried
+  over, and the word after any `)` counts as one), what is inside `$(…)`
+  and backticks gets no colour of its own (none at all inside double
+  quotes), a `${…}` does not run over lines, `<<` followed by a name in
+  arithmetic is taken for a heredoc, and only the first heredoc of a line
+  is read. Only the ten languages listed under Layout.
 - The first time a line far down a large file is drawn, every line above it
   is lexed on the UI thread (once; edits only redo from the changed line
   to what is on screen). Lines over 20,000 bytes are not coloured.

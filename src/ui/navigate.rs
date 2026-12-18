@@ -241,6 +241,12 @@ impl Workspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if *event == PaletteEvent::Dismissed {
+            // The keys go back to the text.
+            self.focus_text(window, cx);
+            cx.notify();
+            return;
+        }
         self.editor.update(cx, |editor, cx| match event {
             PaletteEvent::Open(path) => {
                 editor.open(path.clone(), cx);
@@ -252,8 +258,7 @@ impl Workspace {
             PaletteEvent::GoTo(place) => {
                 editor.go_to(place.path.clone(), place.position(), window, cx)
             }
-            // The keys go back to the text.
-            PaletteEvent::Dismissed => editor.focus_pane_at(editor.active_pane(), window, cx),
+            PaletteEvent::Dismissed => {}
         });
         cx.notify();
     }

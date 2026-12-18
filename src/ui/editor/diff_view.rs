@@ -173,6 +173,7 @@ impl Editor {
     /// they have there, or in a new one. The same changes are open once,
     /// however often they are asked for.
     pub fn open_diff(&mut self, source: DiffSource, cx: &mut Context<Self>) {
+        self.asked += 1;
         let pane = self.active_pane;
         let known = self.diffs.iter().position(|diff| {
             diff.source.path == source.path && diff.source.staged == source.staged
@@ -554,10 +555,10 @@ impl Editor {
         let Some(diff) = self.diffs.iter_mut().find(|diff| diff.id == id) else {
             return Vec::new();
         };
-        let language = Language::of(&diff.source.path);
         let DiffState::Shown(compared) = &mut diff.state else {
             return Vec::new();
         };
+        let language = Language::of_file(&diff.source.path, compared.new.line(0));
         compared.old_colors.set_language(language);
         compared.new_colors.set_language(language);
         let count = compared.rows.row_count();

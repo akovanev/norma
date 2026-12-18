@@ -65,10 +65,10 @@ impl Chat {
 }
 
 impl AssistantPanel {
-    /// Whether there is anything to export: a conversation is shown,
-    /// not the list of the kept ones, and something was said in it.
+    /// Whether there is anything to export: something was said in the
+    /// conversation shown.
     pub fn can_export(&self) -> bool {
-        !self.history_open && self.shown().is_some_and(|chat| self.has_turns(chat.id))
+        self.shown().is_some_and(|chat| self.has_turns(chat.id))
     }
 
     /// Opens the menu of the formats for the conversation being shown,

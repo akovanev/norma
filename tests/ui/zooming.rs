@@ -8,9 +8,7 @@ use std::fs;
 
 use gpui::{Modifiers, ScrollDelta, point, px};
 use norma::{
-    app::actions::{
-        OpenPreviewToSide, ResetZoom, ShowChatHistory, ToggleAssistant, ZoomIn, ZoomOut,
-    },
+    app::actions::{OpenPreviewToSide, ResetZoom, ZoomIn, ZoomOut},
     model::agent::{Asks, Event, Tool},
     ui::{
         editor::{ZOOM_LABEL_MARGIN, ZOOM_NOTE_TIME},
@@ -372,14 +370,14 @@ pub fn assistant() {
     let root = ui.project();
     ui.open_folders(&[&root]);
     ui.click_row("README.md");
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
     ui.assistant(|assistant, _, cx| {
         assistant.hear(
             vec![
                 said("m1/0", "Saved **by itself**, a second after."),
                 said(
                     "m2/0",
-                    "## Saving\n\nA change is saved a second after the last one.\n\n\
+                    "## Saving\n\nSaved a second after the last one.\n\n\
                      ```rust\nfn save() {}\n```\n",
                 ),
             ],
@@ -390,7 +388,7 @@ pub fn assistant() {
     let selected = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.selected_said());
     let lines = ui.lines();
     // The start of the conversation in view.
-    ui.scroll(440. - 200., 200., 0., 5000.);
+    ui.scroll(420. - 200., 200., 0., 5000.);
     let (_, _, first) = part(&mut ui, 0);
     let (_, _, second) = part(&mut ui, 1);
     ui.screenshot("100");
@@ -402,7 +400,7 @@ pub fn assistant() {
     }
     assert_eq!(zoom(&mut ui), 150);
     ui.cx.advance_clock(ZOOM_NOTE_TIME * 2);
-    ui.scroll(440. - 200., 200., 0., 5000.);
+    ui.scroll(420. - 200., 200., 0., 5000.);
     let (left, top, zoomed_first) = part(&mut ui, 0);
     let (_, _, zoomed_second) = part(&mut ui, 1);
     assert!(about(zoomed_first, first, 1.5), "{first} → {zoomed_first}");
@@ -415,7 +413,7 @@ pub fn assistant() {
     // A drag along the first answer, where it is drawn now, still selects
     // all of it, and that is what is copied.
     let line = top + 1.5 * (12. + 9.);
-    ui.drag((left + 1.5 * 8., line), (440. - 8., line));
+    ui.drag((left + 1.5 * 8., line), (420. - 8., line));
     assert_eq!(selected(&mut ui), "Saved by itself, a second after.");
     assert_eq!(
         ui.copy().as_deref(),
@@ -426,7 +424,7 @@ pub fn assistant() {
     ui.action(ResetZoom);
 
     // Cmd/Ctrl and the wheel over the conversation zoom.
-    let over = (440. - 200., 150.);
+    let over = (420. - 200., 150.);
     ui.scroll_with(
         over.0,
         over.1,
@@ -444,8 +442,8 @@ pub fn assistant() {
     assert_eq!(part(&mut ui, 0).2, first);
 
     // With the keyboard in the message the keys zoom, and type nothing.
-    ui.action(ToggleAssistant);
-    ui.action(ToggleAssistant);
+    ui.toggle_assistant();
+    ui.toggle_assistant();
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
     ui.type_text("hi");
     ui.key(keys("in"));
@@ -459,13 +457,6 @@ pub fn assistant() {
     assert_eq!(zoom(&mut ui), 100);
     assert_eq!(ui.assistant(|assistant, _, _| assistant.message()), "hi");
 
-    // And in the list of chats.
-    ui.action(ShowChatHistory);
-    assert!(ui.assistant(|assistant, _, _| assistant.history_is_open()));
-    ui.key(keys("in"));
-    assert_eq!(zoom(&mut ui), 110);
-    ui.key(keys("reset"));
-    assert_eq!(zoom(&mut ui), 100);
     assert_eq!(ui.lines(), lines);
 
     // A message of one's own, a card that asks, and enough said after to
@@ -526,7 +517,7 @@ pub fn assistant() {
         [("r1".to_string(), true)]
     );
     // The tabs and their buttons are not zoomed: + is where it was.
-    ui.click(440. - 8. - 11., 28. + 15.);
+    ui.click(420. - 8. - 11., 28. + 15.);
     assert_eq!(ui.assistant(|assistant, _, _| assistant.count()), 2);
     ui.assistant(|assistant, window, cx| assistant.show(0, window, cx));
     ui.action(ResetZoom);
@@ -550,10 +541,10 @@ pub fn assistant() {
     ui.action(ResetZoom);
 
     // Scrolled to the middle, what is at the top stays there as it grows.
-    ui.scroll(440. - 200., 200., 0., 5000.);
+    ui.scroll(420. - 200., 200., 0., 5000.);
     let (_, list_top, _) = part(&mut ui, 0);
     let list_top = list_top + 1.;
-    ui.scroll(440. - 200., 200., 0., -500.);
+    ui.scroll(420. - 200., 200., 0., -500.);
     let at_top = |ui: &mut Ui| {
         let parts: Vec<_> = (0..parts)
             .map(|index| {
@@ -582,10 +573,11 @@ pub fn assistant() {
 
 pub fn assistant_at_start() {
     let mut ui = Ui::as_started("zooming-assistant-at-start");
-    // Shown as the app starts, and the button beside it says so; nothing
-    // was started for it, nor asked.
+    // Shown as the app starts, with the list of sessions at its left,
+    // whose button says so; nothing was started for it, nor asked.
     assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
-    assert!(ui.editor(|editor, _, _| editor.sides().assistant));
+    assert!(ui.workspace(|workspace, _, _| workspace.sessions_are_open()));
+    assert!(ui.editor(|editor, _, _| editor.sides().sessions));
     assert!(!ui.assistant(|assistant, _, _| assistant.is_busy()));
     assert!(!ui.assistant(|assistant, _, _| assistant.models_are_settled()));
     assert!(
@@ -602,11 +594,14 @@ pub fn assistant_at_start() {
     ui.click_row("README.md");
     assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
     ui.screenshot("a-file");
-    // Its button, at the end of the row of tabs, hides it.
+    // The first button after the line, at the end of the row of tabs,
+    // hides the sessions; nothing hides the assistant.
     ui.click(
-        layout::row_button_x(EDITOR_RIGHT, layout::RowButton::Assistant),
+        layout::row_button_x(EDITOR_RIGHT, layout::RowButton::Sessions),
         28. + 15.,
     );
-    assert!(!ui.assistant(|assistant, _, _| assistant.is_open()));
-    assert!(!ui.editor(|editor, _, _| editor.sides().assistant));
+    assert!(!ui.workspace(|workspace, _, _| workspace.sessions_are_open()));
+    assert!(!ui.editor(|editor, _, _| editor.sides().sessions));
+    assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
+    ui.screenshot("sessions-hidden");
 }

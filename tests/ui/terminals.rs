@@ -1,6 +1,6 @@
 //! The panel of terminals under the text.
 
-use crate::harness::{EDITOR_LEFT, EDITOR_RIGHT};
+use crate::harness::{EDITOR_LEFT, WINDOW_WIDTH};
 use norma::app::actions::{NewTerminal, Paste, SelectAll, ToggleTerminal, Undo};
 
 use crate::harness::Ui;
@@ -8,8 +8,8 @@ use crate::harness::Ui;
 /// Top of the panel in the 560-high window, until it is dragged.
 const PANEL_TOP: f32 = 560. - 220.;
 /// The buttons at the right end of its row of tabs.
-const NEW: (f32, f32) = (EDITOR_RIGHT - 8. - 22. - 4. - 11., PANEL_TOP + 15.);
-const CLOSE: (f32, f32) = (EDITOR_RIGHT - 8. - 11., PANEL_TOP + 15.);
+const NEW: (f32, f32) = (WINDOW_WIDTH - 8. - 22. - 4. - 11., PANEL_TOP + 15.);
+const CLOSE: (f32, f32) = (WINDOW_WIDTH - 8. - 11., PANEL_TOP + 15.);
 
 /// What programs write is drawn, colours and all. No shell is needed for
 /// this, so it is tried on every system.

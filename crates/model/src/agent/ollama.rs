@@ -144,6 +144,9 @@ struct Shared {
 struct Asking {
     request: Option<String>,
     allowed: Option<bool>,
+    /// What was allowed is the tool's in the folder from now on: not when
+    /// it was allowed by Allow all, which may be turned off.
+    keep: bool,
 }
 
 /// Counts the uses of tools, to name each: by one conversation after
@@ -236,12 +239,14 @@ impl Chat {
         *locked(&self.shared.folder) = folder.map(Path::to_path_buf);
     }
 
-    /// Lets the tool that asked by `request` run, or refuses it. An
-    /// answer to anything but what is asked now is nobody's.
-    pub(crate) fn answer(&self, request: &str, allow: bool) {
+    /// Lets the tool that asked by `request` run, or refuses it; allowed,
+    /// and with `keep`, the tool may be used in the folder from now on.
+    /// An answer to anything but what is asked now is nobody's.
+    pub(crate) fn answer(&self, request: &str, allow: bool, keep: bool) {
         let mut asking = locked(&self.shared.asking);
         if asking.request.as_deref() == Some(request) {
             asking.allowed = Some(allow);
+            asking.keep = keep;
             self.shared.answered.notify_all();
         }
     }
@@ -415,6 +420,7 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
     *locked(&shared.asking) = Asking {
         request: Some(id.clone()),
         allowed: None,
+        keep: false,
     };
     shared.inbox.push(Event::Asked {
         request: id.clone(),
@@ -432,7 +438,7 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
                 break None;
             }
             if let Some(allowed) = asking.allowed {
-                break Some(allowed);
+                break Some((allowed, asking.keep));
             }
             // Woken by an answer or a stop; looks again now and then
             // for whoever listened having gone without either.
@@ -446,10 +452,10 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
     *locked(&shared.asking) = Asking::default();
     match allowed {
         None => "The user stopped before allowing this.".to_string(),
-        Some(false) => "The user did not allow this.".to_string(),
-        Some(true) => {
+        Some((false, _)) => "The user did not allow this.".to_string(),
+        Some((true, keep)) => {
             // A secret is asked about each time.
-            if !call.secret {
+            if keep && !call.secret {
                 shared.leave.give(call.root(), call.title);
             }
             done(&call)
@@ -990,6 +996,23 @@ mod tests {
         session.send("and again", &[]);
         let (_, request) = until_asked(&session, &woken);
         assert!(request.is_some());
+    }
+
+    #[test]
+    fn a_tool_allowed_by_allow_all_is_not_kept_allowed() {
+        let dir = files::tests::project("allow-all");
+        let root = dir.join("project");
+        let (session, woken) = in_folder(looker("read_file", json!({"path": "README.md"})), &root);
+        // Allowed by Allow all, it runs...
+        session.send("read it", &[]);
+        let (_, request) = until_asked(&session, &woken);
+        session.allow_by_all(&request.unwrap());
+        let events = wait_for(&session, &woken, turn_ended);
+        assert_eq!(last_said(&events).1, "# Norma\nA small édítor.\n");
+        // ...and is asked about again, once that is turned off.
+        session.send("read it again", &[]);
+        let (events, request) = until_asked(&session, &woken);
+        assert!(request.is_some(), "{events:?}");
     }
 
     #[test]

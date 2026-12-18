@@ -75,6 +75,22 @@ pub struct Model {
     pub more: bool,
 }
 
+/// A command a provider takes in place of a message: `/name`, typed at
+/// the start of one and sent as it is (Claude Code's `/usage`,
+/// `/compact`, a skill of the user's).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Command {
+    /// What is typed after the slash.
+    pub name: String,
+    /// Other names it is typed by (`cost` for `usage`).
+    pub aliases: Vec<String>,
+    /// A line saying what it does.
+    pub note: String,
+    /// What it takes after its name (`[fable|opus|sonnet|off]`); empty
+    /// for a command that takes nothing.
+    pub hint: String,
+}
+
 /// A tool a model uses: what it is and what it is used on, to show.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Tool {
@@ -127,6 +143,9 @@ pub enum Event {
     },
     /// The models the provider offers.
     Models(Vec<Model>),
+    /// The commands the provider takes, as it says when it starts and
+    /// whenever they change.
+    Commands(Vec<Command>),
     /// A block of the answer so far, whole each time, by the block's key.
     Said { block: String, text: String },
     /// The model used a tool.
@@ -167,26 +186,66 @@ pub enum Asks {
     Secret,
 }
 
-/// What the user let the models that are asked before they look at a
-/// folder do there from now on: which tools, in which folders. Shared by
-/// the conversations it is given to ([`Options::leave`]), and kept only
-/// as long as it is: nothing of it is written anywhere.
+/// What the user let be done without asking, from now on: the tools a
+/// model of Ollama's may use in a folder ([`Asks::Folder`]), and the
+/// folders where every tool that asks, of any provider, is allowed
+/// (Allow all) but for what may hold secrets. Shared by the
+/// conversations it is given to ([`Options::leave`]) and by whoever shows
+/// them, and kept only as long as it is: nothing of it is written
+/// anywhere.
 #[derive(Debug, Clone, Default)]
-pub struct Leave(Arc<Mutex<HashSet<(PathBuf, String)>>>);
+pub struct Leave(Arc<Mutex<Given>>);
+
+#[derive(Debug, Default)]
+struct Given {
+    /// Which tools, in which folders.
+    tools: HashSet<(PathBuf, String)>,
+    /// The folders where everything is allowed.
+    all: HashSet<PathBuf>,
+}
 
 impl Leave {
     /// Whether `tool` may be used in `folder` without asking.
     pub(crate) fn has(&self, folder: &Path, tool: &str) -> bool {
-        locked(&self.0).contains(&(folder.to_path_buf(), tool.to_string()))
+        locked(&self.0)
+            .tools
+            .contains(&(folder.to_path_buf(), tool.to_string()))
     }
 
     pub(crate) fn give(&self, folder: &Path, tool: &str) {
-        locked(&self.0).insert((folder.to_path_buf(), tool.to_string()));
+        locked(&self.0)
+            .tools
+            .insert((folder.to_path_buf(), tool.to_string()));
+    }
+
+    /// Every tool that asks in `folder` is allowed from now on, by every
+    /// conversation, but for what may hold secrets.
+    pub fn allow_all(&self, folder: &Path) {
+        locked(&self.0).all.insert(folder.to_path_buf());
+    }
+
+    /// Whether everything is allowed in `folder`.
+    pub fn allows_all(&self, folder: &Path) -> bool {
+        locked(&self.0).all.contains(folder)
+    }
+
+    /// What asks in `folder` is asked again; what was allowed of each
+    /// tool stays.
+    pub fn stop_allowing_all(&self, folder: &Path) {
+        locked(&self.0).all.remove(folder);
+    }
+
+    /// Whether a question that asks for `asks` in `folder` is answered
+    /// Allow without being asked: never one of what may hold secrets.
+    pub fn covers(&self, folder: &Path, asks: Asks) -> bool {
+        asks != Asks::Secret && self.allows_all(folder)
     }
 
     /// Everything is asked again.
     pub fn forget(&self) {
-        locked(&self.0).clear();
+        let mut given = locked(&self.0);
+        given.tools.clear();
+        given.all.clear();
     }
 }
 
@@ -333,7 +392,17 @@ impl Session {
     pub fn answer(&self, request: &str, allow: bool) {
         match &self.backend {
             Backend::Claude(process) => process.answer(request, allow),
-            Backend::Ollama(chat) => chat.answer(request, allow),
+            Backend::Ollama(chat) => chat.answer(request, allow, true),
+        }
+    }
+
+    /// Lets the tool of the request run because everything is allowed in
+    /// the folder ([`Leave::allow_all`]): this use alone, so that nothing
+    /// stays allowed once that is turned off.
+    pub fn allow_by_all(&self, request: &str) {
+        match &self.backend {
+            Backend::Claude(process) => process.answer(request, true),
+            Backend::Ollama(chat) => chat.answer(request, true, false),
         }
     }
 }
@@ -422,11 +491,37 @@ pub(crate) fn tool(id: &str, name: &str, input: &Value) -> Tool {
     }
 }
 
+/// How long a turn has been under way, or took, as it is shown beside
+/// it: `12s`, `1m 05s`, `1h 02m`. Seconds under an hour, never after.
+pub fn took(seconds: u64) -> String {
+    let (hours, minutes, seconds) = (seconds / 3600, seconds / 60 % 60, seconds % 60);
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use serde_json::json;
 
     use super::*;
+
+    #[test]
+    fn how_long_a_turn_took_is_said_shortly() {
+        assert_eq!(took(0), "0s");
+        assert_eq!(took(9), "9s");
+        assert_eq!(took(59), "59s");
+        assert_eq!(took(60), "1m 00s");
+        assert_eq!(took(65), "1m 05s");
+        assert_eq!(took(3599), "59m 59s");
+        assert_eq!(took(3600), "1h 00m");
+        assert_eq!(took(3720 + 59), "1h 02m");
+        assert_eq!(took(100 * 3600 + 7 * 60), "100h 07m");
+    }
 
     #[test]
     fn a_tool_is_shown_by_what_it_works_on() {
@@ -493,6 +588,36 @@ mod tests {
         };
         assert_eq!(image.base64(), "iVBORw0KGgr/");
         assert_eq!(format!("{image:?}"), "Image(image/png, 9 bytes)");
+    }
+
+    #[test]
+    fn allowing_all_covers_all_but_secrets_in_its_folder_alone() {
+        let leave = Leave::default();
+        let (here, there) = (Path::new("/work"), Path::new("/other"));
+        assert!(!leave.covers(here, Asks::Once));
+        leave.allow_all(here);
+        // Shared by whoever was given it.
+        let shared = leave.clone();
+        for asks in [Asks::Once, Asks::Folder] {
+            assert!(shared.covers(here, asks));
+            assert!(!shared.covers(there, asks));
+        }
+        // What may hold secrets is asked about each time all the same.
+        assert!(!shared.covers(here, Asks::Secret));
+        // Allowing everything gives no tool in particular.
+        assert!(!shared.has(here, "Read"));
+
+        // Turned off, it asks again; what a tool was given stays.
+        leave.give(here, "Read");
+        leave.stop_allowing_all(here);
+        assert!(!shared.covers(here, Asks::Once));
+        assert!(shared.has(here, "Read"));
+
+        // Forgetting forgets both.
+        leave.allow_all(here);
+        leave.forget();
+        assert!(!shared.allows_all(here));
+        assert!(!shared.has(here, "Read"));
     }
 
     #[test]

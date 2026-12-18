@@ -60,7 +60,7 @@ fn family(language: Language) -> Option<Family> {
         Language::Rust => Some(Family::Rust),
         Language::CSharp => Some(Family::CSharp),
         Language::Go => Some(Family::Go),
-        Language::Json | Language::Html | Language::Markdown => None,
+        Language::Json | Language::Html | Language::Markdown | Language::Shell => None,
     }
 }
 

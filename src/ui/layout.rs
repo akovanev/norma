@@ -13,8 +13,9 @@ pub(crate) const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
 pub(crate) const TREE_BUTTON_SIZE: f32 = 22.;
 pub(crate) const TREE_BUTTONS_RIGHT: f32 = 8.;
 /// What is always left for the text, however wide the sidebar and however
-/// tall the panel under the text are dragged.
-pub(crate) const EDITOR_MIN_WIDTH: f32 = 200.;
+/// tall the panel under the text are dragged: the buttons at the end of
+/// its row of tabs fit in it (six of them and a line, 213).
+pub(crate) const EDITOR_MIN_WIDTH: f32 = 220.;
 pub(crate) const EDITOR_MIN_HEIGHT: f32 = 100.;
 /// The narrowest a pane of the editor is dragged to.
 pub(crate) const PANE_MIN_WIDTH: f32 = 120.;
@@ -23,9 +24,13 @@ pub const PANEL_HEIGHT: f32 = 220.;
 pub(crate) const PANEL_MIN_HEIGHT: f32 = 80.;
 /// The row at the top of the panel, with its tabs and buttons.
 pub const PANEL_HEADER_HEIGHT: f32 = 30.;
+/// How wide the list of sessions, at the left of the window, is until
+/// it is dragged.
+pub const SESSIONS_WIDTH: f32 = 280.;
+pub(crate) const SESSIONS_MIN_WIDTH: f32 = 140.;
 /// How wide the assistant, to the left of the text, is until it is
-/// dragged.
-pub const ASSISTANT_WIDTH: f32 = 640.;
+/// dragged. With the text hidden it takes what the text had too.
+pub const ASSISTANT_WIDTH: f32 = 800.;
 pub(crate) const ASSISTANT_MIN_WIDTH: f32 = 280.;
 pub(crate) const ROW_HEIGHT: f32 = 22.;
 pub(crate) const INDENT: f32 = 12.;
@@ -39,8 +44,10 @@ pub const PALETTE_ROW_HEIGHT: f32 = 24.;
 pub const PALETTE_ROWS: usize = 12;
 pub const PALETTE_TOP: f32 = 6.;
 
-/// How wide the button at the end of a pane's row of tabs is.
+/// How wide the button at the end of a pane's row of tabs is, and how
+/// tall.
 pub const TAB_BUTTON_WIDTH: f32 = 34.;
+pub(crate) const TAB_BUTTON_HEIGHT: f32 = 30.;
 /// The room at each side of the line between the split button of the
 /// last pane and the buttons that hide and show the parts around the
 /// text. The line itself is 1 wide.
@@ -51,24 +58,27 @@ pub(crate) const TAB_DIVIDER_MARGIN: f32 = 4.;
 pub enum RowButton {
     Preview,
     Split,
-    Sidebar,
+    Sessions,
+    Editor,
     Terminal,
-    Assistant,
+    Sidebar,
 }
 
 /// The horizontal middle of `button` in the last pane's row of tabs,
 /// which ends at `row_right`: the preview button, the split button, a
-/// line, then the assistant's, the terminal's and the sidebar's, in the
-/// order of the parts they hide. (The
-/// other panes end with their preview and split buttons.) For tests that
-/// click on them.
+/// line, then the sessions', the editor's, the terminal's and the
+/// sidebar's, in the order of the parts they hide. (The other panes end
+/// with their preview and split buttons.) While the editor is hidden the
+/// last four are at the end of the assistant's row of tabs, which then
+/// ends where the editor's did. For tests that click on them.
 pub fn row_button_x(row_right: f32, button: RowButton) -> f32 {
     let from_right = match button {
         RowButton::Sidebar => 0.,
         RowButton::Terminal => 1.,
-        RowButton::Assistant => 2.,
-        RowButton::Split => 3.,
-        RowButton::Preview => 4.,
+        RowButton::Editor => 2.,
+        RowButton::Sessions => 3.,
+        RowButton::Split => 4.,
+        RowButton::Preview => 5.,
     };
     let divider = if matches!(button, RowButton::Split | RowButton::Preview) {
         1. + 2. * TAB_DIVIDER_MARGIN

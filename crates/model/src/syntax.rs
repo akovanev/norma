@@ -1,5 +1,6 @@
 //! Syntax colouring: splits a line of code into tokens by kind, for Python,
-//! JavaScript, TypeScript, JSON, HTML, Markdown, Rust, C# and Go.
+//! JavaScript, TypeScript, JSON, HTML, Markdown, Rust, C#, Go and shell
+//! scripts.
 //!
 //! Each language has a small hand-written lexer that reads one line at a
 //! time. What a line starts inside (a block comment, a triple-quoted
@@ -13,10 +14,11 @@
 mod csharp;
 mod go;
 mod rust;
+mod shell;
 
 use std::{ops::Range, path::Path};
 
-use self::{csharp::Cs, go::Go, rust::Rust};
+use self::{csharp::Cs, go::Go, rust::Rust, shell::Sh};
 use crate::buffer::Buffer;
 
 /// A line longer than this many bytes is not coloured: it would be read in
@@ -34,12 +36,29 @@ pub enum Language {
     Rust,
     CSharp,
     Go,
+    Shell,
 }
 
 impl Language {
-    /// The language of the file at `path`, going by its extension.
+    /// The language of the file at `path`, going by its extension, or by
+    /// its whole name for the files a shell reads as it starts.
     pub fn of(path: &Path) -> Option<Self> {
-        const EXTENSIONS: [(&str, Language); 21] = [
+        const NAMES: [&str; 13] = [
+            ".bashrc",
+            ".bash_profile",
+            ".bash_login",
+            ".bash_logout",
+            ".bash_aliases",
+            ".zshrc",
+            ".zprofile",
+            ".zshenv",
+            ".zlogin",
+            ".zlogout",
+            ".kshrc",
+            ".profile",
+            ".envrc",
+        ];
+        const EXTENSIONS: [(&str, Language); 25] = [
             ("py", Language::Python),
             ("pyi", Language::Python),
             ("pyw", Language::Python),
@@ -61,18 +80,54 @@ impl Language {
             ("cs", Language::CSharp),
             ("csx", Language::CSharp),
             ("go", Language::Go),
+            ("sh", Language::Shell),
+            ("bash", Language::Shell),
+            ("zsh", Language::Shell),
+            ("ksh", Language::Shell),
         ];
-        let extension = path.extension()?.to_str()?;
+        let Some(extension) = path.extension() else {
+            // A name that starts with a dot has no extension.
+            let name = path.file_name()?.to_str()?;
+            return NAMES.contains(&name).then_some(Language::Shell);
+        };
+        let extension = extension.to_str()?;
         EXTENSIONS
             .iter()
             .find(|(name, _)| extension.eq_ignore_ascii_case(name))
             .map(|(_, language)| *language)
     }
 
+    /// The language of the file at `path` whose first line is `first_line`:
+    /// by its name ([`Language::of`]), or, for a name with no extension,
+    /// by the program its `#!` line names (`#!/bin/bash`,
+    /// `#!/usr/bin/env zsh`).
+    pub fn of_file(path: &Path, first_line: &str) -> Option<Self> {
+        if let Some(language) = Self::of(path) {
+            return Some(language);
+        }
+        if path.extension().is_some() {
+            return None;
+        }
+        Self::of_shebang(first_line)
+    }
+
+    /// The language of the program a `#!` line names, if it is a shell.
+    fn of_shebang(line: &str) -> Option<Self> {
+        const SHELLS: [&str; 6] = ["sh", "bash", "zsh", "ksh", "dash", "ash"];
+        let mut words = line.strip_prefix("#!")?.split_ascii_whitespace();
+        let mut program = words.next()?.rsplit('/').next()?;
+        // `env` runs the program named after it, past its options:
+        // `#!/usr/bin/env -S bash -e`.
+        if program == "env" {
+            program = words.find(|word| !word.starts_with('-'))?;
+        }
+        SHELLS.contains(&program).then_some(Language::Shell)
+    }
+
     /// The language called `name` where code is quoted in a text: after
     /// the fence of a block of code in Markdown.
     pub fn named(name: &str) -> Option<Self> {
-        const NAMES: [(&str, Language); 21] = [
+        const NAMES: [(&str, Language); 27] = [
             ("python", Language::Python),
             ("py", Language::Python),
             ("javascript", Language::JavaScript),
@@ -94,6 +149,12 @@ impl Language {
             ("c#", Language::CSharp),
             ("go", Language::Go),
             ("golang", Language::Go),
+            ("sh", Language::Shell),
+            ("bash", Language::Shell),
+            ("shell", Language::Shell),
+            ("zsh", Language::Shell),
+            ("ksh", Language::Shell),
+            ("shellscript", Language::Shell),
         ];
         NAMES
             .iter()
@@ -182,6 +243,7 @@ enum State {
     Rust(Rust),
     Cs(Cs),
     Go(Go),
+    Sh(Sh),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
@@ -355,6 +417,13 @@ fn lex(language: Language, state: State, line: &str, out: &mut Vec<Token>) -> St
                 _ => Go::Code,
             };
             State::Go(go::go(lexer, state))
+        }
+        Language::Shell => {
+            let state = match state {
+                State::Sh(state) => state,
+                _ => Sh::Code,
+            };
+            State::Sh(shell::shell(lexer, state))
         }
     }
 }
@@ -1552,6 +1621,61 @@ mod tests {
         assert_eq!(Language::of(Path::new("main.go")), Some(Language::Go));
         assert_eq!(Language::of(Path::new("main.zig")), None);
         assert_eq!(Language::of(Path::new("Makefile")), None);
+        for name in [
+            "run.sh", "a/b.BASH", "x.zsh", "x.ksh", ".bashrc", "~/.zshrc", ".envrc",
+        ] {
+            assert_eq!(
+                Language::of(Path::new(name)),
+                Some(Language::Shell),
+                "{name}"
+            );
+        }
+        assert_eq!(Language::of(Path::new(".gitignore")), None);
+        assert_eq!(Language::of(Path::new("bashrc")), None);
+        for name in ["sh", "bash", "Shell", "zsh"] {
+            assert_eq!(Language::named(name), Some(Language::Shell), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_script_with_no_extension_goes_by_its_first_line() {
+        let script = Path::new("bin/deploy");
+        for line in [
+            "#!/bin/sh",
+            "#!/bin/bash -e",
+            "#! /usr/local/bin/zsh",
+            "#!/usr/bin/env bash",
+            "#!/usr/bin/env -S bash -eu",
+            "#!/bin/dash",
+        ] {
+            assert_eq!(
+                Language::of_file(script, line),
+                Some(Language::Shell),
+                "{line}"
+            );
+        }
+        for line in [
+            "",
+            "echo hi",
+            "# a comment",
+            "#!/usr/bin/env python3",
+            "#!/usr/bin/env",
+            "#!",
+            "#!/bin/fish",
+        ] {
+            assert_eq!(Language::of_file(script, line), None, "{line}");
+        }
+        // The name wins over the first line, and a name with an extension
+        // that is not known is not coloured whatever its first line says.
+        assert_eq!(
+            Language::of_file(Path::new("x.py"), "#!/bin/bash"),
+            Some(Language::Python)
+        );
+        assert_eq!(Language::of_file(Path::new("x.txt"), "#!/bin/bash"), None);
+        assert_eq!(
+            Language::of_file(Path::new(".zshrc"), ""),
+            Some(Language::Shell)
+        );
     }
 
     #[test]
@@ -1846,6 +1970,10 @@ mod tests {
                 "var é = 'ü' + @\"ñ\"\"ö\" + $\"\"\"✓\"\"\"; // é",
             ),
             (Language::Go, "é := 'ü' + `ñ` + \"ö\\é\" /* ✓ */ 'é // é"),
+            (
+                Language::Shell,
+                "é=ü echo \"ñ $é ${ö}\" 'é' \\é $'✓\\é' <<é # é",
+            ),
         ];
         for (language, line) in samples {
             let mut out = Vec::new();
@@ -2305,6 +2433,181 @@ mod tests {
         assert_eq!(out[0].kind, String);
         highlighter.tokens(&buffer, 2, &mut out);
         assert_eq!(out[0].kind, Variable);
+    }
+
+    #[test]
+    fn shell_words_numbers_and_comments() {
+        has(
+            Language::Shell,
+            "#!/bin/bash\nif [ -f \"$f\" ]; then echo 2>&1 done; fi # end",
+            &[
+                ("#!/bin/bash", Comment),
+                ("if", Control),
+                ("[", Function),
+                ("\"", String),
+                ("$f", Variable),
+                ("then", Control),
+                ("echo", Function),
+                ("2", Number),
+                ("fi", Control),
+                ("# end", Comment),
+            ],
+        );
+        // `done` after `echo` is a word given to it, not the keyword.
+        let found = tokens(Language::Shell, "echo done test");
+        assert!(found.iter().all(|(_, kind)| *kind == Function), "{found:?}");
+        has(
+            Language::Shell,
+            "for name in a b; do\n  local count=1 other\ndone\ncase $x in\n  y) exit 3;;\nesac",
+            &[
+                ("for", Control),
+                ("name", Variable),
+                ("in", Control),
+                ("do", Control),
+                ("local", Keyword),
+                ("count", Variable),
+                ("other", Variable),
+                ("done", Control),
+                ("case", Control),
+                ("$x", Variable),
+                ("esac", Control),
+                ("exit", Control),
+                ("3", Number),
+            ],
+        );
+        has(
+            Language::Shell,
+            "function greet {\n  greet2() { :; }\n}\nPATH=/bin:$PATH make -j 4\n[[ $a == b ]]",
+            &[
+                ("function", Keyword),
+                ("greet", Function),
+                ("greet2", Function),
+                ("PATH", Variable),
+                ("$PATH", Variable),
+                ("4", Number),
+                ("[[", Keyword),
+                ("]]", Keyword),
+            ],
+        );
+        // `make` comes after an assignment, so it is the command; a word
+        // that is not a builtin is plain.
+        let found = tokens(Language::Shell, "A=1 B=\"x\" make all");
+        assert!(!found.iter().any(|(text, _)| text == "make"), "{found:?}");
+        let found = tokens(Language::Shell, "A=1 echo x=2");
+        assert!(found.contains(&("echo".into(), Function)), "{found:?}");
+        assert!(!found.iter().any(|(text, _)| text == "x"), "{found:?}");
+    }
+
+    #[test]
+    fn a_hash_starts_a_comment_only_at_the_start_of_a_word() {
+        let found = tokens(Language::Shell, "echo $# ${#x} a#b \"s\"#t x;#c");
+        assert_eq!(
+            found
+                .iter()
+                .filter(|(_, kind)| *kind == Comment)
+                .collect::<Vec<_>>(),
+            [&("#c".to_string(), Comment)]
+        );
+        has(
+            Language::Shell,
+            "echo $# ${#x} $? $@ $1 $$",
+            &[
+                ("$#", Variable),
+                ("${#x}", Variable),
+                ("$?", Variable),
+                ("$@", Variable),
+                ("$1", Variable),
+                ("$$", Variable),
+            ],
+        );
+    }
+
+    #[test]
+    fn shell_strings_run_over_lines() {
+        has(
+            Language::Shell,
+            "a=\"one \\\" $b\ntwo ${c:-d} three\" 'x $y\nz' $'e\\'f'\ng=$(ls)",
+            &[
+                ("\"one \\\" ", String),
+                ("$b", Variable),
+                ("two ", String),
+                ("${c:-d}", Variable),
+                (" three\"", String),
+                ("'x $y", String),
+                ("z'", String),
+                ("$'e\\'f'", String),
+                ("g", Variable),
+                ("$(", Variable),
+            ],
+        );
+        // A `\` before a quote keeps it from starting a string.
+        let found = tokens(Language::Shell, "echo \\\" it\\'s");
+        assert!(found.iter().all(|(_, kind)| *kind != String), "{found:?}");
+    }
+
+    #[test]
+    fn heredocs_are_strings_up_to_their_delimiter() {
+        let text = "cat <<EOF | sort\nhi $name\n  EOF\nEOF\necho\n\
+                    cat <<-'END'\n\tno $x\n\tEND\nread\ncat << \"Q\"\nQ\ntrue";
+        let lines = tokens_of_text(Language::Shell, text);
+        let kinds = |line: usize| {
+            lines[line]
+                .iter()
+                .map(|token| token.kind)
+                .collect::<Vec<_>>()
+        };
+        // `cat` is no builtin: only the delimiter is coloured.
+        assert_eq!(kinds(0), [String]);
+        assert_eq!(kinds(1), [String, Variable]);
+        // Spaces before the delimiter make it a line of the heredoc.
+        assert_eq!(kinds(2), [String]);
+        assert_eq!(kinds(3), [String]);
+        assert_eq!(kinds(4), [Function]);
+        assert_eq!(kinds(5), [String]);
+        // Quoted, nothing is expanded; with `-`, tabs go before the end.
+        assert_eq!(kinds(6), [String]);
+        assert_eq!(kinds(7), [String]);
+        assert_eq!(kinds(8), [Function]);
+        assert_eq!(kinds(10), [String]);
+        assert_eq!(kinds(11), [Function]);
+        // A here-string and a shift are no heredocs.
+        let lines = tokens_of_text(Language::Shell, "cat <<< x\necho $((1<<2))\necho");
+        assert_eq!(lines[2][0].kind, Function);
+    }
+
+    #[test]
+    fn every_start_of_a_shell_script_is_read() {
+        let text = "#!/bin/sh\né=\"ü $ñ ${ö\" 'é\n✓' $'é\\\n<<-\"É\" a#é \\é $(é) `é`\n\
+                    \tÉ\ncase é in é) é;; esac\nx+=( é ) [[ é ]] <<é\né\n";
+        let states = [
+            State::default(),
+            State::Sh(Sh::Double),
+            State::Sh(Sh::Single),
+            State::Sh(Sh::Heredoc {
+                hash: 0,
+                len: 1,
+                tabs: true,
+                expand: true,
+            }),
+        ];
+        for end in (0..=text.len()).filter(|end| text.is_char_boundary(*end)) {
+            for line in text[..end].split('\n') {
+                for state in states {
+                    let mut out = Vec::new();
+                    lex(Language::Shell, state, line, &mut out);
+                    let mut last = 0;
+                    for token in &out {
+                        assert!(token.range.start >= last, "{line}: {out:?}");
+                        assert!(token.range.start < token.range.end, "{line}: {out:?}");
+                        assert!(token.range.end <= line.len(), "{line}: {out:?}");
+                        assert!(line.is_char_boundary(token.range.start), "{line}");
+                        assert!(line.is_char_boundary(token.range.end), "{line}");
+                        last = token.range.end;
+                    }
+                }
+            }
+            tokens_of_text(Language::Shell, &text[..end]);
+        }
     }
 
     #[test]

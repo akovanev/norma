@@ -231,9 +231,19 @@ fn main() {
             "assistant: the menu of models, Claude Code's and Ollama's",
             assistant::models,
         ),
+        #[cfg(unix)]
+        (
+            "assistant: the commands of Claude Code, suggested after a slash",
+            assistant::commands,
+        ),
         (
             "assistant: a model of Ollama's reads a file, once allowed",
             assistant::reading,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: Allow all, for Claude Code and Ollama, until left",
+            assistant::allowing_all,
         ),
         #[cfg(unix)]
         (
@@ -245,8 +255,8 @@ fn main() {
             assistant::selecting,
         ),
         (
-            "assistant: the list of chats in a tab of its own",
-            assistant::history_tab,
+            "assistant: the list of sessions at the left of the window",
+            assistant::sessions,
         ),
         (
             "assistant: providers that are not there",
@@ -258,8 +268,20 @@ fn main() {
             assistant::history_kept,
         ),
         (
-            "assistant: hiding and showing the sidebar and the assistant",
+            "assistant: hiding and showing the sessions, the editor, the panel and the sidebar",
             assistant::hiding_sides,
+        ),
+        (
+            "assistant: the parts of a window with room for them",
+            assistant::parts,
+        ),
+        (
+            "assistant: how long a turn has been under way, and took",
+            assistant::timing,
+        ),
+        (
+            "assistant: the dot on a tab, green while its model works",
+            assistant::working_dot,
         ),
         ("previewing: a picture in its tab", previewing::pictures),
         ("previewing: Markdown beside its text", previewing::markdown),

@@ -35,6 +35,9 @@ use crate::model::{
 pub enum SidebarEvent {
     /// A folder was taken out of the workspace from the context menu.
     FoldersChanged,
+    /// The keyboard is given back to the text (Escape in Find in Files):
+    /// the workspace knows which text is in view.
+    KeyboardLeft,
 }
 
 /// What the sidebar can show.

@@ -15,6 +15,7 @@ mod resize;
 pub mod search_view;
 pub mod settings;
 pub mod sidebar;
+pub mod sides;
 pub mod terminal;
 pub(crate) mod theme;
 pub mod tree_actions;

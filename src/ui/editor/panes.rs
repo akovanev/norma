@@ -205,6 +205,16 @@ impl Editor {
         }
     }
 
+    /// Whether the keys typed go to the editor: to a text, or to its find
+    /// bar.
+    pub fn has_keyboard(&self, window: &Window, cx: &gpui::App) -> bool {
+        self.finding_has_keyboard(window)
+            || self
+                .panes
+                .iter()
+                .any(|pane| pane.focus.contains_focused(window, cx))
+    }
+
     /// Makes the pane at `index`, counting from the left, the one commands
     /// go to.
     pub fn focus_pane_at(&mut self, index: usize, window: &mut Window, cx: &mut Context<Self>) {

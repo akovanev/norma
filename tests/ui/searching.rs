@@ -4,7 +4,7 @@
 use crate::harness::{SHOW_EXPLORER, SIDEBAR_LEFT, WINDOW_WIDTH, shortcut};
 use std::{fs, path::PathBuf};
 
-use norma::app::actions::{FindInFiles, ToggleSidebar};
+use norma::app::actions::{FindInFiles, GoBack, ToggleSidebar};
 use norma::ui::{
     layout::{MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT},
     search_view::{
@@ -151,13 +151,26 @@ pub fn in_all_folders() {
     settle(&mut ui);
     assert_eq!(status(&mut ui), "5 results in 3 files");
 
-    // A click on a place shows its file there, far down; the keyboard is
-    // in the text.
+    // A click on a place shows its file there, far down, with what was
+    // found selected and the caret at its end; the keyboard is in the
+    // text. The file was not open: it is selected once it is read.
     ui.click(result_row(4).0, result_row(4).1);
     assert!(ui.file().unwrap().starts_with("far.txt:"));
-    assert_eq!(ui.caret(), (39, 4));
+    assert_eq!(ui.caret(), (39, 10));
+    assert_eq!(ui.selected().as_deref(), Some("needle"));
     assert!(!ui.sidebar(|sidebar, window, _| sidebar.search_has_keyboard(window)));
     ui.screenshot("gone-to");
+
+    // In a file already open, it is selected at once; Back goes back to
+    // where the caret was.
+    assert!(ui.tabs().contains(&"notes.txt".to_string()));
+    ui.click(result_row(1).0, result_row(1).1);
+    assert!(ui.file().unwrap().starts_with("notes.txt:"));
+    assert_eq!(ui.caret(), (0, 8));
+    assert_eq!(ui.selected().as_deref(), Some("Needle"));
+    ui.action(GoBack);
+    assert!(ui.file().unwrap().starts_with("far.txt:"));
+    assert_eq!(ui.caret(), (39, 10));
 
     // A click on a file hides its places, and another shows them again.
     ui.click(result_row(0).0, result_row(0).1);
@@ -240,7 +253,8 @@ pub fn in_all_folders() {
     ui.screenshot("two-folders");
     ui.click(result_row(at + 1).0, result_row(at + 1).1);
     assert!(ui.file().unwrap().starts_with("needle.md:"));
-    assert_eq!(ui.caret(), (2, 2));
+    assert_eq!(ui.caret(), (2, 8));
+    assert_eq!(ui.selected().as_deref(), Some("needle"));
 
     // Closing them forgets what was found.
     ui.sidebar(|sidebar, _, cx| sidebar.close_folders(cx));

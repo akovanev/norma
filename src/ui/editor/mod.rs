@@ -86,7 +86,7 @@ use super::{
     zoom::ZoomedList,
 };
 use crate::model::{
-    buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, Position, ReadOnly, Selection},
+    buffer::{self, Buffer, Loaded, MAX_FILE_SIZE, ReadOnly, Selection},
     file_ops::{self, Stamp},
     find as find_model, fold,
     history::History,
@@ -201,8 +201,9 @@ struct Tab {
     scroll: UniformListScrollHandle,
     /// The rows the text is drawn in.
     rows: Rows,
-    /// Where the caret is to go once the file has been read.
-    pending: Option<Position>,
+    /// Where the caret is to go, and what is to be selected with it, once
+    /// the file has been read.
+    pending: Option<Selection>,
     /// The caret is to be brought into view, to the middle, when next
     /// drawn: it was put there from elsewhere.
     center: bool,
@@ -695,9 +696,12 @@ impl Editor {
                         tab.rows.forget();
                         // The caret was sent here before the text was read.
                         if let Some(buffer) = buffer
-                            && let Some(position) = tab.pending.take()
+                            && let Some(selection) = tab.pending.take()
                         {
-                            tab.selection = Selection::caret(buffer.clamp(position));
+                            tab.selection = Selection {
+                                anchor: buffer.clamp(selection.anchor),
+                                head: buffer.clamp(selection.head),
+                            };
                         }
                         // What was folded when the tab was last open.
                         if let Some(buffer) = buffer

@@ -36,7 +36,7 @@ use crate::app::actions::{
     GoToReferences, Paste, Redo, Replace, SelectAll, Undo,
 };
 use crate::model::{
-    buffer::Position,
+    buffer::{Position, Selection},
     find::Options,
     text_field::TextField,
     text_search::{self, MAX_MATCHES, Results},
@@ -359,9 +359,14 @@ impl Sidebar {
             SearchRow::Match(file, at) => {
                 let path = results.files[file].path.clone();
                 let found = &results.files[file].matches[at];
-                let position = Position::new(found.line, found.range.start);
-                self.editor
-                    .update(cx, |editor, cx| editor.go_to(path, position, window, cx));
+                // What was found is selected, the caret at its end.
+                let selection = Selection {
+                    anchor: Position::new(found.line, found.range.start),
+                    head: Position::new(found.line, found.range.end),
+                };
+                self.editor.update(cx, |editor, cx| {
+                    editor.go_to_range(path, selection, window, cx)
+                });
             }
         }
         cx.notify();

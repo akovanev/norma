@@ -1,7 +1,7 @@
 //! The panel of terminals under the text.
 
 use crate::harness::{EDITOR_LEFT, EDITOR_RIGHT};
-use orion::app::actions::{NewTerminal, Paste, SelectAll, ToggleTerminal, Undo};
+use norma::app::actions::{NewTerminal, Paste, SelectAll, ToggleTerminal, Undo};
 
 use crate::harness::Ui;
 
@@ -78,7 +78,7 @@ pub fn drawing() {
     } else {
         "ctrl-z"
     });
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
     assert_eq!(ui.selected(), None);
 
     // Ctrl+` hides and shows the panel; with Shift it opens one more.
@@ -107,7 +107,7 @@ pub fn drawing() {
 
     // With the panel gone the keys are the text's again.
     ui.type_text("x");
-    assert_eq!(ui.lines()[0], "x# Orion");
+    assert_eq!(ui.lines()[0], "x# Norma");
 }
 
 /// A real shell: what is typed reaches it and what it answers is shown.
@@ -130,7 +130,7 @@ pub fn a_shell() {
         ui.screen().iter().any(|line| line == "in_project_42")
     });
     // The keys went to the shell, not to the file.
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
     ui.screenshot("shell");
 
     // Ctrl+C stops what is running.
@@ -173,7 +173,7 @@ pub fn a_shell() {
         !ui.terminals(|terminals, _, _| terminals.is_open())
     });
     ui.type_text("y");
-    assert_eq!(ui.lines()[0], "y# Orion");
+    assert_eq!(ui.lines()[0], "y# Norma");
 }
 
 /// Where the first tab is clicked, and right-clicked for its menu.
@@ -229,7 +229,7 @@ pub fn renaming() {
     ui.key(crate::harness::shortcut('a'));
     assert_eq!(typed(&mut ui).as_deref(), Some("Build 2"));
     assert_eq!(written(&mut ui), b"");
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
     assert_eq!(ui.selected(), None);
     // A click in the field leaves it open.
     ui.click(FIRST_TAB.0, FIRST_TAB.1);
@@ -262,7 +262,7 @@ pub fn renaming() {
     assert_eq!(typed(&mut ui), None);
     assert_eq!(names(&mut ui), ["Build 2!", "2: output"]);
     assert_eq!(written(&mut ui), b"");
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
 
     // A name of nothing, or of blanks, gives the terminal its own back.
     ui.double_click(FIRST_TAB.0, FIRST_TAB.1);
@@ -323,7 +323,7 @@ pub fn remembering() {
     use std::{fs, path::Path};
 
     // Where the app would keep them for whoever runs this is not touched.
-    let kept = std::env::temp_dir().join(format!("orion-ui-sessions-{}", std::process::id()));
+    let kept = std::env::temp_dir().join(format!("norma-ui-sessions-{}", std::process::id()));
     fs::remove_dir_all(&kept).ok();
     let start = |kept: &Path| {
         let mut ui = Ui::new("terminal-memory");
@@ -453,7 +453,7 @@ pub fn remembering() {
 
     // Saved as a workspace, they are remembered for the workspace too,
     // and the file the user saved says nothing of them.
-    let saved = temp.join("team.orion-workspace");
+    let saved = temp.join("team.norma-workspace");
     ui.workspace(|workspace, window, cx| workspace.save_workspace(saved.clone(), window, cx))
         .unwrap();
     let as_saved = fs::read_to_string(&saved).unwrap();

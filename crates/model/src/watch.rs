@@ -152,7 +152,7 @@ mod tests {
 
     #[test]
     fn hears_of_changes_in_watched_folders_only() {
-        let temp = std::env::temp_dir().join(format!("orion-watch-{}", std::process::id()));
+        let temp = std::env::temp_dir().join(format!("norma-watch-{}", std::process::id()));
         fs::create_dir_all(temp.join("watched/deep")).unwrap();
         fs::create_dir_all(temp.join("other")).unwrap();
         // As the app holds its folders: without symbolic links.

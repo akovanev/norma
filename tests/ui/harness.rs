@@ -12,9 +12,9 @@ use gpui::{
     MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, ScrollDelta, ScrollEvent, Window,
     WindowHandle, point, prelude::*, px, size,
 };
-use orion::model::git::PathState;
-use orion::model::settings::ThemeChoice;
-use orion::ui::{
+use norma::model::git::PathState;
+use norma::model::settings::ThemeChoice;
+use norma::ui::{
     assistant::AssistantPanel,
     editor::{AUTO_SAVE_DELAY, Content, Editor},
     git_view::GitRow,
@@ -53,7 +53,7 @@ impl Ui {
     }
 
     fn open(name: &'static str, with_assistant: bool) -> Self {
-        let temp = std::env::temp_dir().join(format!("orion-ui-{name}-{}", std::process::id()));
+        let temp = std::env::temp_dir().join(format!("norma-ui-{name}-{}", std::process::id()));
         fs::create_dir_all(&temp).unwrap();
         // Symbolic links in the path would make it differ from what the app
         // reports back.
@@ -62,10 +62,10 @@ impl Ui {
         let mut cx = HeadlessAppContext::with_platform(
             gpui_platform::current_platform(true).text_system(),
             // The icons, as `main.rs` gives them to the app.
-            Arc::new(orion::ui::icons::Assets),
+            Arc::new(norma::ui::icons::Assets),
             gpui_platform::current_headless_renderer,
         );
-        cx.update(orion::init);
+        cx.update(norma::init);
         let window = cx
             .open_window(size(px(900.), px(560.)), |window, cx| {
                 cx.new(|cx| {
@@ -111,7 +111,7 @@ impl Ui {
         fs::write(root.join("src/main.rs"), "").unwrap();
         fs::write(
             root.join("README.md"),
-            "# Orion\n\n\tindented with a tab\nlast line",
+            "# Norma\n\n\tindented with a tab\nlast line",
         )
         .unwrap();
         fs::write(root.join("logo.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
@@ -152,12 +152,12 @@ impl Ui {
         .unwrap();
         fs::write(
             code.join("package.json"),
-            "{\n  \"name\": \"orion\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"retries\": -3,\n  \"tags\": [\"editor\", null, 1.5e3],\n  // Not strictly JSON.\n  \"scripts\": { \"test\": \"cargo test\" }\n}\n",
+            "{\n  \"name\": \"norma\",\n  \"version\": \"0.1.0\",\n  \"private\": true,\n  \"retries\": -3,\n  \"tags\": [\"editor\", null, 1.5e3],\n  // Not strictly JSON.\n  \"scripts\": { \"test\": \"cargo test\" }\n}\n",
         )
         .unwrap();
         fs::write(
             code.join("index.html"),
-            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <!-- The page\n       of the app. -->\n  <title>Orion &amp; friends</title>\n  <style>\n    body { margin: 0; color: #ccc; /* grey */ }\n  </style>\n  <script>\n    const greet = (name) => `hello ${name}`;\n    document.title = greet('you'); // set\n  </script>\n</head>\n<body class=main data-x='1'>\n  <a href=\"docs.html\"\n     title=\"The docs\">Docs</a><br/>\n</body>\n</html>\n",
+            "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n  <!-- The page\n       of the app. -->\n  <title>Norma &amp; friends</title>\n  <style>\n    body { margin: 0; color: #ccc; /* grey */ }\n  </style>\n  <script>\n    const greet = (name) => `hello ${name}`;\n    document.title = greet('you'); // set\n  </script>\n</head>\n<body class=main data-x='1'>\n  <a href=\"docs.html\"\n     title=\"The docs\">Docs</a><br/>\n</body>\n</html>\n",
         )
         .unwrap();
         fs::write(
@@ -490,7 +490,7 @@ impl Ui {
     }
 
     pub fn screenshot(&mut self, name: &str) {
-        let Some(dir) = std::env::var_os("ORION_SCREENSHOTS") else {
+        let Some(dir) = std::env::var_os("NORMA_SCREENSHOTS") else {
             return;
         };
         let name = format!("{}-{name}", self.name);
@@ -765,7 +765,7 @@ impl Ui {
     /// Tells the window that something else changed `paths` on disk, as
     /// the watcher of the open folders does.
     pub fn disk_changed(&mut self, paths: &[PathBuf]) {
-        let change = orion::model::watch::DiskChange::of(paths.iter().cloned());
+        let change = norma::model::watch::DiskChange::of(paths.iter().cloned());
         self.workspace(|workspace, _, cx| workspace.disk_changed(&change, cx));
     }
 
@@ -857,9 +857,9 @@ impl Ui {
             .current_dir(folder)
             .args([
                 "-c",
-                "user.name=Orion",
+                "user.name=Norma",
                 "-c",
-                "user.email=orion@example.com",
+                "user.email=norma@example.com",
             ])
             .args([
                 "-c",

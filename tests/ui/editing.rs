@@ -17,7 +17,7 @@ fn word_right() -> &'static str {
 }
 
 /// A window with the project open and the caret at the very start of
-/// `README.md`, which reads "# Orion", "", "\tindented with a tab",
+/// `README.md`, which reads "# Norma", "", "\tindented with a tab",
 /// "last line".
 fn editing_readme(name: &'static str) -> (Ui, std::path::PathBuf) {
     let mut ui = Ui::new(name);
@@ -35,7 +35,7 @@ pub fn typing() {
 
     // Typing goes in at the caret, which moves along.
     ui.type_text("Hi ");
-    assert_eq!(ui.lines()[0], "Hi # Orion");
+    assert_eq!(ui.lines()[0], "Hi # Norma");
     assert_eq!(ui.caret(), (0, 3));
     // The file now has unsaved changes, marked on its tab and in the tree.
     assert!(ui.is_dirty(&readme));
@@ -43,16 +43,16 @@ pub fn typing() {
 
     // Enter splits the line; Backspace at the start of a line joins it back.
     ui.key("enter");
-    assert_eq!(ui.lines()[..2], ["Hi ", "# Orion"]);
+    assert_eq!(ui.lines()[..2], ["Hi ", "# Norma"]);
     assert_eq!(ui.caret(), (1, 0));
     ui.key("backspace");
-    assert_eq!(ui.lines()[0], "Hi # Orion");
+    assert_eq!(ui.lines()[0], "Hi # Norma");
     assert_eq!(ui.caret(), (0, 3));
 
     // Delete removes what is after the caret, Backspace what is before.
     ui.key("delete");
     ui.key("backspace");
-    assert_eq!(ui.lines()[0], "Hi Orion");
+    assert_eq!(ui.lines()[0], "Hi Norma");
 
     // The arrow keys move by a character, and across lines at the ends.
     ui.key("left");
@@ -86,7 +86,7 @@ pub fn typing() {
     ui.key("shift-right");
     assert_eq!(ui.copy().as_deref(), Some("Hi"));
     ui.type_text("Hello");
-    assert_eq!(ui.lines()[0], "Hello Orion");
+    assert_eq!(ui.lines()[0], "Hello Norma");
     // With text selected, the left arrow goes to the start of it.
     ui.key("shift-end");
     ui.key("left");
@@ -134,18 +134,18 @@ pub fn undo_and_clipboard() {
 
     // Typing is undone a word at a time, and can be done again.
     ui.type_text("one two");
-    assert_eq!(ui.lines()[0], "one two# Orion");
+    assert_eq!(ui.lines()[0], "one two# Norma");
     ui.key(shortcut('z'));
-    assert_eq!(ui.lines()[0], "one# Orion");
+    assert_eq!(ui.lines()[0], "one# Norma");
     ui.key(shortcut('z'));
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
     // Back to how it was on disk, the file has no unsaved changes.
     assert!(!ui.is_dirty(&readme));
     ui.key(shortcut('z'));
-    assert_eq!(ui.lines()[0], "# Orion");
+    assert_eq!(ui.lines()[0], "# Norma");
     ui.key(shortcut('Z'));
     ui.key(shortcut('Z'));
-    assert_eq!(ui.lines()[0], "one two# Orion");
+    assert_eq!(ui.lines()[0], "one two# Norma");
     assert!(ui.is_dirty(&readme));
 
     // Cut takes the selection out and Paste puts it in at the caret.
@@ -154,20 +154,20 @@ pub fn undo_and_clipboard() {
         ui.key("shift-right");
     }
     ui.key(shortcut('x'));
-    assert_eq!(ui.lines()[0], "two# Orion");
+    assert_eq!(ui.lines()[0], "two# Norma");
     assert_eq!(ui.clipboard().as_deref(), Some("one "));
     ui.key("end");
     ui.key(shortcut('v'));
-    assert_eq!(ui.lines()[0], "two# Orionone ");
+    assert_eq!(ui.lines()[0], "two# Normaone ");
 
     // Pasting several lines makes several lines, and is one undo step.
     ui.cx
         .update(|cx| cx.write_to_clipboard(gpui::ClipboardItem::new_string("a\r\nb\nc".into())));
     ui.key(shortcut('v'));
-    assert_eq!(ui.lines()[..3], ["two# Orionone a", "b", "c"]);
+    assert_eq!(ui.lines()[..3], ["two# Normaone a", "b", "c"]);
     assert_eq!(ui.caret(), (2, 1));
     ui.key(shortcut('z'));
-    assert_eq!(ui.lines()[0], "two# Orionone ");
+    assert_eq!(ui.lines()[0], "two# Normaone ");
 }
 
 pub fn saving() {
@@ -181,7 +181,7 @@ pub fn saving() {
     assert!(!ui.is_dirty(&readme));
     assert_eq!(
         fs::read_to_string(&readme).unwrap(),
-        "Saved # Orion\n\n\tindented with a tab\nlast line"
+        "Saved # Norma\n\n\tindented with a tab\nlast line"
     );
     // Undoing after a save is a change again.
     ui.key(shortcut('z'));
@@ -267,12 +267,12 @@ pub fn unsaved_changes() {
 
     // Coming back, they are there, with the caret and the undo history.
     ui.click_row("README.md");
-    assert_eq!(ui.lines()[0], "Draft # Orion");
+    assert_eq!(ui.lines()[0], "Draft # Norma");
     assert_eq!(ui.caret(), (0, 6));
     ui.key(shortcut('z'));
-    assert_eq!(ui.lines()[0], "Draft# Orion");
+    assert_eq!(ui.lines()[0], "Draft# Norma");
     ui.key(shortcut('Z'));
-    assert_eq!(ui.lines()[0], "Draft # Orion");
+    assert_eq!(ui.lines()[0], "Draft # Norma");
 
     // Opening another folder saves the open files and closes them.
     let docs = ui.docs();
@@ -282,7 +282,7 @@ pub fn unsaved_changes() {
     assert!(
         fs::read_to_string(&readme)
             .unwrap()
-            .starts_with("Draft # Orion")
+            .starts_with("Draft # Norma")
     );
     assert!(fs::read_to_string(&notes).unwrap().starts_with("xnote 1 "));
 
@@ -296,7 +296,7 @@ pub fn unsaved_changes() {
     assert!(
         fs::read_to_string(&readme)
             .unwrap()
-            .starts_with("Final Draft # Orion")
+            .starts_with("Final Draft # Norma")
     );
 
     // A save that is still going on is waited for, not raced.
@@ -311,7 +311,7 @@ pub fn unsaved_changes() {
     assert!(
         fs::read_to_string(&readme)
             .unwrap()
-            .starts_with("Final Late Draft # Orion")
+            .starts_with("Final Late Draft # Norma")
     );
 
     // A file that something else has changed on disk is not replaced: the
@@ -330,7 +330,7 @@ pub fn unsaved_changes() {
     assert!(
         fs::read_to_string(&readme)
             .unwrap()
-            .starts_with("Final Late Mine Draft # Orion")
+            .starts_with("Final Late Mine Draft # Norma")
     );
     assert!(may_close(&mut ui));
 }
@@ -346,11 +346,11 @@ pub fn composing_and_read_only() {
         editor.replace_text_in_range(None, "é", window, cx);
         assert_eq!(editor.marked_text_range(window, cx), None);
     });
-    assert_eq!(ui.lines()[0], "é# Orion");
+    assert_eq!(ui.lines()[0], "é# Norma");
     assert_eq!(ui.caret(), (0, 2));
     // The system counts in UTF-16 units: replacing unit 1 to 2 is the "#".
     ui.editor(|editor, window, cx| editor.replace_text_in_range(Some(1..2), "=", window, cx));
-    assert_eq!(ui.lines()[0], "é= Orion");
+    assert_eq!(ui.lines()[0], "é= Norma");
 
     // A file that is not UTF-8 is shown but can't be changed or saved, as
     // that would destroy what could not be read.

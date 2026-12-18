@@ -343,7 +343,7 @@ fn every_start_of_a_line_is_scanned_safely() {
 }
 
 fn temp(name: &str) -> PathBuf {
-    let dir = std::env::temp_dir().join(format!("orion-symbols-{name}-{}", std::process::id()));
+    let dir = std::env::temp_dir().join(format!("norma-symbols-{name}-{}", std::process::id()));
     fs::remove_dir_all(&dir).ok();
     fs::create_dir_all(&dir).unwrap();
     dir

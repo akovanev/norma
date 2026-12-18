@@ -2,7 +2,7 @@
 
 use std::fs;
 
-use orion::{
+use norma::{
     app::actions::OpenSettings,
     model::settings::{self, Settings, ThemeChoice},
     ui::{layout, settings::THEMES},

@@ -12,7 +12,7 @@ pub fn kinds_of_file() {
     ui.click_row("README.md");
     assert_eq!(
         ui.file().as_deref(),
-        Some("README.md: # Orion||\tindented with a tab|last line")
+        Some("README.md: # Norma||\tindented with a tab|last line")
     );
     ui.screenshot("text-file");
 

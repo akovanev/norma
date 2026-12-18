@@ -350,14 +350,14 @@ pub(crate) mod tests {
 
     /// A folder with a project in it, and a file beside the project.
     pub(crate) fn project(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("orion-files-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("norma-files-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&dir);
         let root = dir.join("project");
         fs::create_dir_all(root.join("src")).unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
-        fs::write(root.join("README.md"), "# Orion\nA small édítor.\n").unwrap();
-        fs::write(root.join("src/main.rs"), "fn main() {\n    orion();\n}\n").unwrap();
-        fs::write(root.join(".git/config"), "orion\n").unwrap();
+        fs::write(root.join("README.md"), "# Norma\nA small édítor.\n").unwrap();
+        fs::write(root.join("src/main.rs"), "fn main() {\n    norma();\n}\n").unwrap();
+        fs::write(root.join(".git/config"), "norma\n").unwrap();
         fs::write(root.join("logo.png"), [0xff, 0xd8, 0x00]).unwrap();
         fs::write(dir.join("secret.txt"), "outside").unwrap();
         dir
@@ -381,7 +381,7 @@ pub(crate) mod tests {
         );
         assert_eq!(
             run(&root, "read_file", json!({"path": "README.md"})).unwrap(),
-            "# Orion\nA small édítor.\n"
+            "# Norma\nA small édítor.\n"
         );
         // What can't be read says why.
         for (arguments, why) in [
@@ -465,8 +465,8 @@ pub(crate) mod tests {
         let root = dir.join("project");
         // Not in `.git`, nor in what is not text.
         assert_eq!(
-            run(&root, "search_text", json!({"pattern": "ORION"})).unwrap(),
-            "README.md:1: # Orion\nsrc/main.rs:2: orion();"
+            run(&root, "search_text", json!({"pattern": "NORMA"})).unwrap(),
+            "README.md:1: # Norma\nsrc/main.rs:2: norma();"
         );
         assert_eq!(
             run(
@@ -523,9 +523,9 @@ pub(crate) mod tests {
     fn a_use_that_reaches_a_secret_says_so() {
         let dir = project("secret");
         let root = dir.join("project");
-        fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
+        fs::write(root.join(".env"), "KEY=norma-key\n").unwrap();
         fs::create_dir_all(root.join(".ssh")).unwrap();
-        fs::write(root.join(".ssh/config"), "Host orion\n").unwrap();
+        fs::write(root.join(".ssh/config"), "Host norma\n").unwrap();
         let secret =
             |name: &str, arguments: Value| prepare(&root, name, &arguments).unwrap().secret;
         assert!(secret("read_file", json!({"path": ".env"})));
@@ -540,7 +540,7 @@ pub(crate) mod tests {
         // The names in a folder are not what is in them.
         assert!(!secret("list_folder", json!({})));
         assert!(!secret("search_text", json!({"pattern": "key"})));
-        // Nor is what the folder is in: `orion-files-secret-…` here.
+        // Nor is what the folder is in: `norma-files-secret-…` here.
         let full = root.join("README.md");
         assert!(is_secret(&full));
         assert!(!secret(
@@ -564,17 +564,17 @@ pub(crate) mod tests {
     fn a_search_of_a_folder_passes_secrets_over() {
         let dir = project("passed");
         let root = dir.join("project");
-        fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
+        fs::write(root.join(".env"), "KEY=norma-key\n").unwrap();
         fs::create_dir_all(root.join("deploy/.aws")).unwrap();
-        fs::write(root.join("deploy/.aws/credentials"), "orion-key\n").unwrap();
+        fs::write(root.join("deploy/.aws/credentials"), "norma-key\n").unwrap();
         fs::write(
             root.join("deploy/notes.txt"),
-            "the orion-key is elsewhere\n",
+            "the norma-key is elsewhere\n",
         )
         .unwrap();
         assert_eq!(
-            run(&root, "search_text", json!({"pattern": "orion-key"})).unwrap(),
-            "deploy/notes.txt:1: the orion-key is elsewhere\n\
+            run(&root, "search_text", json!({"pattern": "norma-key"})).unwrap(),
+            "deploy/notes.txt:1: the norma-key is elsewhere\n\
              (2 files that may hold secrets were not looked through.)"
         );
         // Nor through a link called something else.
@@ -585,10 +585,10 @@ pub(crate) mod tests {
                 run(
                     &root,
                     "search_text",
-                    json!({"pattern": "orion-key", "path": "deploy"})
+                    json!({"pattern": "norma-key", "path": "deploy"})
                 )
                 .unwrap(),
-                "deploy/notes.txt:1: the orion-key is elsewhere\n\
+                "deploy/notes.txt:1: the norma-key is elsewhere\n\
                  (2 files that may hold secrets were not looked through.)"
             );
         }
@@ -610,7 +610,7 @@ pub(crate) mod tests {
                 json!({"pattern": "key", "path": ".env"})
             )
             .unwrap(),
-            ".env:1: KEY=orion-key"
+            ".env:1: KEY=norma-key"
         );
         assert_eq!(
             run(
@@ -619,7 +619,7 @@ pub(crate) mod tests {
                 json!({"pattern": "key", "path": "deploy/.aws"})
             )
             .unwrap(),
-            "deploy/.aws/credentials:1: orion-key"
+            "deploy/.aws/credentials:1: norma-key"
         );
     }
 

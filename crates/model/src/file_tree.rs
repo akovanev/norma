@@ -788,7 +788,7 @@ mod tests {
 
     #[test]
     fn read_dir_lists_one_level_and_hides_git() {
-        let root = std::env::temp_dir().join(format!("orion-test-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("norma-test-{}", std::process::id()));
         fs::create_dir_all(root.join("sub/deep")).unwrap();
         fs::create_dir_all(root.join(".git")).unwrap();
         fs::write(root.join("b.txt"), "").unwrap();

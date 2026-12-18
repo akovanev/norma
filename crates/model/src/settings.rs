@@ -89,17 +89,17 @@ fn font_size_or_default<'de, D: serde::Deserializer<'de>>(from: D) -> Result<u32
 }
 
 /// Where the settings are kept on this system, if it says where such
-/// things go: `~/Library/Application Support/Orion` on macOS, `%APPDATA%\Orion`
-/// on Windows, `$XDG_CONFIG_HOME/orion` or `~/.config/orion` elsewhere.
+/// things go: `~/Library/Application Support/Norma` on macOS, `%APPDATA%\Norma`
+/// on Windows, `$XDG_CONFIG_HOME/norma` or `~/.config/norma` elsewhere.
 pub fn default_file() -> Option<PathBuf> {
     let folder = if cfg!(target_os = "macos") {
-        home()?.join("Library/Application Support/Orion")
+        home()?.join("Library/Application Support/Norma")
     } else if cfg!(windows) {
-        PathBuf::from(env::var_os("APPDATA")?).join("Orion")
+        PathBuf::from(env::var_os("APPDATA")?).join("Norma")
     } else {
         match env::var_os("XDG_CONFIG_HOME") {
-            Some(config) if !config.is_empty() => PathBuf::from(config).join("orion"),
-            _ => home()?.join(".config/orion"),
+            Some(config) if !config.is_empty() => PathBuf::from(config).join("norma"),
+            _ => home()?.join(".config/norma"),
         }
     };
     Some(folder.join("settings.json"))
@@ -134,7 +134,7 @@ mod tests {
     use super::*;
 
     fn temp_file(name: &str) -> PathBuf {
-        let folder = env::temp_dir().join(format!("orion-settings-{name}-{}", std::process::id()));
+        let folder = env::temp_dir().join(format!("norma-settings-{name}-{}", std::process::id()));
         fs::remove_dir_all(&folder).ok();
         folder.join("nested/settings.json")
     }

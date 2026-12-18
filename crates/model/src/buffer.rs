@@ -946,7 +946,7 @@ mod tests {
 
     #[test]
     fn load_tells_text_from_binary() {
-        let dir = std::env::temp_dir().join(format!("orion-buffer-test-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("norma-buffer-test-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         fs::write(dir.join("text.txt"), "héllo\nworld\n").unwrap();
         fs::write(dir.join("image.png"), b"\x89PNG\r\n\x1a\n\0\0\0\rIHDR").unwrap();
@@ -989,7 +989,7 @@ mod tests {
 
     #[test]
     fn load_refuses_files_over_the_size_limit() {
-        let path = std::env::temp_dir().join(format!("orion-large-test-{}", std::process::id()));
+        let path = std::env::temp_dir().join(format!("norma-large-test-{}", std::process::id()));
         let file = File::create(&path).unwrap();
         // A sparse file: the size is set without writing the data.
         file.set_len(MAX_FILE_SIZE + 1).unwrap();

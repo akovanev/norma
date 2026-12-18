@@ -4,12 +4,12 @@
 use crate::harness::EDITOR_LEFT;
 use std::{fs, path::PathBuf};
 
-use orion::app::actions::{
+use norma::app::actions::{
     GoBack, GoForward, GoToDefinition, GoToFile, GoToImplementations, GoToLine, GoToReferences,
     ToggleAssistant,
 };
 
-use orion::ui::layout::{MENU_BAR_CENTER_Y, PALETTE_ROW_HEIGHT, PALETTE_TOP};
+use norma::ui::layout::{MENU_BAR_CENTER_Y, PALETTE_ROW_HEIGHT, PALETTE_TOP};
 
 use crate::harness::{CHAR, TEXT_LEFT, Ui, line_y};
 

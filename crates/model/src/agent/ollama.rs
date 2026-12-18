@@ -267,7 +267,7 @@ fn system(folder: &Path, tools: bool) -> String {
          user writes to you."
     };
     format!(
-        "The user is working in the folder {} in Orion, a code editor. {can}",
+        "The user is working in the folder {} in Norma, a code editor. {can}",
         folder.display()
     )
 }
@@ -878,7 +878,7 @@ mod tests {
             events[0],
             Event::ToolAnswered {
                 id: tool.id.clone(),
-                text: "# Orion\nA small édítor.\n".to_string(),
+                text: "# Norma\nA small édítor.\n".to_string(),
                 failed: false,
             }
         );
@@ -889,7 +889,7 @@ mod tests {
         assert_eq!(block, "ollama-1-2");
         let (system, answered) = last_said(&events);
         assert!(system.contains("You can list its folders"));
-        assert_eq!(answered, "# Orion\nA small édítor.\n");
+        assert_eq!(answered, "# Norma\nA small édítor.\n");
         assert_eq!(events.last(), Some(&Event::TurnEnded { failure: None }));
     }
 
@@ -967,7 +967,7 @@ mod tests {
             &events[1],
             Event::ToolAnswered { failed: false, .. }
         ));
-        assert_eq!(last_said(&events).1, "# Orion\nA small édítor.\n");
+        assert_eq!(last_said(&events).1, "# Norma\nA small édítor.\n");
 
         // Nor in another conversation given the same leave, of another
         // file; another tool is.
@@ -1052,7 +1052,7 @@ mod tests {
     fn a_secret_is_asked_about_each_time() {
         let dir = files::tests::project("secrets");
         let root = dir.join("project");
-        fs::write(root.join(".env"), "KEY=orion-key\n").unwrap();
+        fs::write(root.join(".env"), "KEY=norma-key\n").unwrap();
         // Two conversations with one leave between them.
         let leave = Leave::default();
         let start = |address: String| {
@@ -1083,7 +1083,7 @@ mod tests {
             );
             session.answer(&request.unwrap(), true);
             let events = wait_for(&session, &woken, turn_ended);
-            assert_eq!(last_said(&events).1, "KEY=orion-key\n");
+            assert_eq!(last_said(&events).1, "KEY=norma-key\n");
         }
         // Allowing it allowed nothing else either.
         let (reader, reader_woken) = start(looker("read_file", json!({"path": "README.md"})));

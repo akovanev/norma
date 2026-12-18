@@ -3,17 +3,17 @@
 
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
-use orion::{
+use norma::{
     model::{chats, recent, session, settings},
     ui::{icons::Assets, workspace::Workspace},
 };
 
 fn main() {
     // Before the system reads what it puts in the menus.
-    orion::app::keep_edit_menu_plain();
+    norma::app::keep_edit_menu_plain();
 
-    // `orion <folder>...` opens those folders straight away, and
-    // `orion <file>.orion-workspace` opens that workspace.
+    // `norma <folder>...` opens those folders straight away, and
+    // `norma <file>.norma-workspace` opens that workspace.
     let paths: Vec<_> = std::env::args_os()
         .skip(1)
         .filter_map(|arg| std::path::absolute(arg).ok())
@@ -28,8 +28,8 @@ fn main() {
 
     // The icons are inside the program; this is where they are found.
     application().with_assets(Assets).run(move |cx: &mut App| {
-        orion::init(cx);
-        orion::app::show_in_dock();
+        norma::init(cx);
+        norma::app::show_in_dock();
 
         // The window opens over all of the screen that is free (zoomed
         // on macOS, maximized on Windows); these are the bounds it goes
@@ -39,7 +39,7 @@ fn main() {
             window_bounds: Some(WindowBounds::Maximized(bounds)),
             window_min_size: Some(size(px(480.), px(320.))),
             titlebar: Some(TitlebarOptions {
-                title: Some("Orion".into()),
+                title: Some("Norma".into()),
                 ..Default::default()
             }),
             ..Default::default()

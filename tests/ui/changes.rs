@@ -4,7 +4,7 @@
 use crate::harness::{EDITOR_RIGHT, SIDEBAR_LEFT};
 use std::{fs, path::Path};
 
-use orion::{
+use norma::{
     app::actions::{FoldAll, SplitEditor, ToggleWordWrap, UnfoldAll},
     model::{git::Change, settings::ThemeChoice},
 };
@@ -257,9 +257,9 @@ pub fn conflicts() {
         .current_dir(&root)
         .args([
             "-c",
-            "user.name=Orion",
+            "user.name=Norma",
             "-c",
-            "user.email=orion@example.com",
+            "user.email=norma@example.com",
         ])
         .args(["merge", "other"])
         .env(
@@ -311,7 +311,7 @@ pub fn comparing() {
     let new = root.join("src/ui/new.rs");
     // One file changed, one changed and staged, one renamed, one new, one
     // removed, and one that is not text.
-    fs::write(&readme, "# Orion\n\nchanged\n").unwrap();
+    fs::write(&readme, "# Norma\n\nchanged\n").unwrap();
     let notes = fs::read_to_string(root.join("notes.txt")).unwrap();
     let notes = notes.replacen("note 150 ", "NOTE 150 ", 1);
     fs::write(root.join("notes.txt"), notes).unwrap();
@@ -354,7 +354,7 @@ pub fn comparing() {
     assert_eq!(
         shown(&mut ui),
         [
-            " # Orion",
+            " # Norma",
             " ",
             "-\tindented with a tab",
             "-last line",
@@ -372,7 +372,7 @@ pub fn comparing() {
     ui.key(shortcut('s'));
     ui.wait_for_auto_save();
     assert_eq!(shown(&mut ui).len(), 6);
-    assert_eq!(fs::read_to_string(&readme).unwrap(), "# Orion\n\nchanged\n");
+    assert_eq!(fs::read_to_string(&readme).unwrap(), "# Norma\n\nchanged\n");
     assert!(ui.editor(|editor, _, _| editor.unsaved_paths().is_empty()));
     // Finding, selecting and copying are for files.
     ui.clear_clipboard();
@@ -392,7 +392,7 @@ pub fn comparing() {
     ui.click(open_file.0, open_file.1);
     ui.wait_until("README.md to be shown", |ui| {
         ui.file()
-            .is_some_and(|file| file == "README.md: # Orion||changed|")
+            .is_some_and(|file| file == "README.md: # Norma||changed|")
     });
     assert_eq!(ui.tab_titles(), ["README.md ↔ Changes", "README.md"]);
     // What is typed in the file and not saved yet is part of what changed.
@@ -403,14 +403,14 @@ pub fn comparing() {
     assert_eq!(ui.tab_titles(), ["README.md ↔ Changes", "README.md"]);
     ui.wait_until("the unsaved change to be shown", |ui| {
         ui.diff_rows()
-            .is_some_and(|rows| rows.contains(&"+x# Orion".to_string()))
+            .is_some_and(|rows| rows.contains(&"+x# Norma".to_string()))
     });
     // The file is saved as ever, by itself, with the other tab in front.
     ui.wait_for_auto_save();
     assert!(!ui.is_dirty(&readme));
     assert_eq!(
         fs::read_to_string(&readme).unwrap(),
-        "x# Orion\n\nchanged\n"
+        "x# Norma\n\nchanged\n"
     );
 
     // A row under Staged Changes shows what is staged against the last
@@ -478,7 +478,7 @@ pub fn comparing() {
     ui.disk_changed(&[root.join(".git/index")]);
     ui.wait_until("the comparison to follow", |ui| {
         ui.diff_rows().is_some_and(|rows| {
-            rows == ["x# Orion", "", "changed", ""].map(|row| format!(" {row}"))
+            rows == ["x# Norma", "", "changed", ""].map(|row| format!(" {row}"))
         })
     });
     ui.screenshot("no-changes");

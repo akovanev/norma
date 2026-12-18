@@ -33,7 +33,7 @@ use super::{Event, Image, Inbox, Model, Options, Provider, locked, shown_answer,
 const TERMINAL_TOOLS: &str = "AskUserQuestion,EnterPlanMode,ExitPlanMode";
 /// The key of the request for what Claude Code offers, which its answer
 /// carries back.
-const INITIALIZE: &str = "orion-initialize";
+const INITIALIZE: &str = "norma-initialize";
 /// How many of its last lines of errors an ending that failed says.
 const ERROR_LINES: usize = 8;
 /// How long, at most, an ending waits for the last of its errors to be read.
@@ -545,7 +545,7 @@ impl Process {
 
     fn next_request(&self, what: &str) -> String {
         let number = self.shared.requests.fetch_add(1, Ordering::SeqCst) + 1;
-        format!("orion-{what}-{number}")
+        format!("norma-{what}-{number}")
     }
 
     pub(crate) fn send(&self, words: &str, images: &[Image]) {
@@ -956,7 +956,7 @@ mod tests {
         let heard = events(
             &mut wire,
             &[
-                r#"{"type":"control_response","response":{"subtype":"success","request_id":"orion-stop-1","response":{"still_queued":[]}}}"#,
+                r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-stop-1","response":{"still_queued":[]}}}"#,
                 r#"{"type":"user","message":{"role":"user","content":[{"type":"text","text":"[Request interrupted by user]"}]},"parent_tool_use_id":null}"#,
                 r#"{"type":"result","subtype":"error_during_execution","is_error":true,"stop_reason":null,"errors":["[ede_diagnostic] result_type=user"]}"#,
                 r#"{"type":"result","subtype":"success","is_error":true,"result":"Credit balance is too low"}"#,
@@ -988,7 +988,7 @@ mod tests {
     #[test]
     fn the_models_it_offers() {
         let mut wire = Wire::default();
-        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"orion-initialize","response":{"commands":[],"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work"},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","overflow":true},{"displayName":"No value"}]}}}"#;
+        let line = r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[],"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)","description":"Opus 5.5 · For complex work"},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5","description":"Fastest"},{"value":"claude-opus-4-6","displayName":"Opus 4.6","overflow":true},{"displayName":"No value"}]}}}"#;
         let heard = events(&mut wire, &[line]);
         let [Event::Models(models)] = heard.as_slice() else {
             panic!("{heard:?}");
@@ -1014,7 +1014,7 @@ mod tests {
         );
         assert_eq!(models[0].note, "Opus 5.5 · For complex work");
         // The answer to any other request is not an offer.
-        let other = r#"{"type":"control_response","response":{"subtype":"success","request_id":"orion-model-2","response":{}}}"#;
+        let other = r#"{"type":"control_response","response":{"subtype":"success","request_id":"norma-model-2","response":{}}}"#;
         assert_eq!(wire.read(other), []);
     }
 
@@ -1023,7 +1023,7 @@ mod tests {
         for line in [
             message("two\nlines \"quoted\"", &[]),
             initialize(),
-            request("orion-stop-1", json!({"subtype": "interrupt"})),
+            request("norma-stop-1", json!({"subtype": "interrupt"})),
         ] {
             assert!(!line.contains('\n'), "{line}");
             serde_json::from_str::<Value>(&line).unwrap();
@@ -1144,7 +1144,7 @@ done
         let script = r#"
 while IFS= read -r line; do
   case "$line" in
-    *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"orion-initialize","response":{"models":[{"value":"default","displayName":"Default"}]}}}' ;;
+    *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"models":[{"value":"default","displayName":"Default"}]}}}' ;;
     *'"type":"user"'*)
       echo '{"type":"system","subtype":"init","session_id":"s-1","model":"stand-in-1"}'
       echo '{"type":"control_request","request_id":"ask-1","request":{"subtype":"can_use_tool","tool_name":"Bash","input":{"command":"ls"},"tool_use_id":"toolu_1"}}'
@@ -1250,7 +1250,7 @@ echo 'bye' >&2
     #[test]
     fn dropping_the_session_ends_the_program_and_what_it_started() {
         use super::super::Session;
-        let folder = std::env::temp_dir().join(format!("orion-claude-{}", std::process::id()));
+        let folder = std::env::temp_dir().join(format!("norma-claude-{}", std::process::id()));
         std::fs::create_dir_all(&folder).unwrap();
         // The program starts another, and both say they are there.
         // Each becomes its `sleep` (`exec`): one started after the pid was
@@ -1292,7 +1292,7 @@ echo 'bye' >&2
     #[cfg(unix)]
     #[test]
     fn the_models_alone_are_asked_of_a_program_that_is_then_ended() {
-        let script = r#"while IFS= read -r line; do case "$line" in *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"orion-initialize","response":{"models":[{"value":"opus","displayName":"Opus"}]}}}' ;; esac; done"#;
+        let script = r#"while IFS= read -r line; do case "$line" in *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"models":[{"value":"opus","displayName":"Opus"}]}}}' ;; esac; done"#;
         let program = (
             "/bin/sh".to_string(),
             vec!["-c".to_string(), script.to_string()],

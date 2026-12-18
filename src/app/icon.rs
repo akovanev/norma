@@ -1,6 +1,6 @@
 //! The app's own picture where the system shows running apps.
 
-/// Shows Orion's icon in the Dock and the app switcher of macOS.
+/// Shows Norma's icon in the Dock and the app switcher of macOS.
 ///
 /// An app in a bundle gets its icon from the bundle; one started as a
 /// plain program (`cargo run`) has the system's blank one until it says
@@ -14,7 +14,7 @@ pub fn show_in_dock() {
 
         /// Half the size of the largest the Dock draws, twice over for a
         /// dense screen. Made by `assets/icon/make.sh`.
-        static PICTURE: &[u8] = include_bytes!("../../assets/icon/orion-512.png");
+        static PICTURE: &[u8] = include_bytes!("../../assets/icon/norma-512.png");
 
         // SAFETY: plain Foundation and AppKit calls with the argument
         // types they are declared with, on the main thread. The data is

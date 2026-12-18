@@ -4,7 +4,7 @@ use gpui::actions;
 
 // Reach the app wherever the keyboard focus is.
 actions!(
-    orion,
+    norma,
     [
         OpenFolder,
         AddFolder,
@@ -89,7 +89,7 @@ actions!(
 // Going from place to place: the Go menu. They reach the app wherever the
 // keyboard focus is, as the first ones do.
 actions!(
-    orion,
+    norma,
     [
         GoBack,
         GoForward,
@@ -103,24 +103,24 @@ actions!(
 
 // Folding parts of the text away under their first line. They reach the
 // app wherever the keyboard focus is, as the first ones do.
-actions!(orion, [Fold, Unfold, FoldAll, UnfoldAll]);
+actions!(norma, [Fold, Unfold, FoldAll, UnfoldAll]);
 
 // Drawing the text larger and smaller, in every window: View → Zoom. They
 // reach the app wherever the keyboard focus is, as the first ones do.
-actions!(orion, [ZoomIn, ZoomOut, ResetZoom]);
+actions!(norma, [ZoomIn, ZoomOut, ResetZoom]);
 
 // Showing a file as a document beside it: Markdown, or an API's spec.
-actions!(orion, [OpenPreviewToSide]);
+actions!(norma, [OpenPreviewToSide]);
 
 // What was opened lately: File → Open Recent. They reach the app wherever
 // the keyboard focus is, as the first ones do.
-actions!(orion, [ClearRecent]);
+actions!(norma, [ClearRecent]);
 
 /// Opens again what was opened lately: one item of File → Open Recent.
 /// Carries the entry itself, not its place in the list, which may have
 /// changed by the time the action is handled.
 #[derive(Clone, PartialEq, gpui::Action)]
-#[action(namespace = orion, no_json)]
+#[action(namespace = norma, no_json)]
 pub struct OpenRecent {
     pub entry: crate::model::recent::Entry,
 }

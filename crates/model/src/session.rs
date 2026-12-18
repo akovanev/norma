@@ -4,7 +4,7 @@
 //! UI.
 //!
 //! This is the app's own memory, not the user's: it is kept in the app's
-//! folder beside the settings, never in the `.orion-workspace` file, which
+//! folder beside the settings, never in the `.norma-workspace` file, which
 //! is only written when the user saves it.
 //!
 //! There is one small JSON file for each workspace file, and for each set
@@ -19,7 +19,7 @@
 //!     { "folder": "/work/app", "number": 1 },
 //!     { "folder": "/work/app/api", "name": "server", "number": 2 }
 //!   ],
-//!   "workspace": "/work/team.orion-workspace",
+//!   "workspace": "/work/team.norma-workspace",
 //!   "panes": [
 //!     { "active": 1, "tabs": [
 //!       { "path": "/work/app/README.md", "head": [0, 0] },
@@ -539,7 +539,7 @@ mod tests {
 
     fn temp_folder(name: &str) -> PathBuf {
         let folder =
-            std::env::temp_dir().join(format!("orion-session-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("norma-session-{name}-{}", std::process::id()));
         fs::remove_dir_all(&folder).ok();
         fs::create_dir_all(&folder).unwrap();
         fs::canonicalize(folder).unwrap()
@@ -611,7 +611,7 @@ mod tests {
         let (a, b) = (temp.join("a"), temp.join("b"));
         let store = Store::new(temp.join("sessions"));
         let workspace = Key::of(
-            Some(&temp.join("team.orion-workspace")),
+            Some(&temp.join("team.norma-workspace")),
             std::slice::from_ref(&a),
         )
         .unwrap();
@@ -623,7 +623,7 @@ mod tests {
         // A workspace file is the same whatever folders it lists today.
         assert_eq!(
             workspace,
-            Key::of(Some(&temp.join("team.orion-workspace")), &[]).unwrap()
+            Key::of(Some(&temp.join("team.norma-workspace")), &[]).unwrap()
         );
 
         let named = |name: &str| Session {
@@ -660,7 +660,7 @@ mod tests {
         assert_eq!(store.load(&one), None);
         fs::write(
             &other,
-            "{\"workspace\": \"/x.orion-workspace\", \"terminals\": [{\"number\": 1}]}",
+            "{\"workspace\": \"/x.norma-workspace\", \"terminals\": [{\"number\": 1}]}",
         )
         .unwrap();
         assert_eq!(store.load(&one), None);

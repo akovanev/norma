@@ -625,7 +625,7 @@ mod tests {
 
     #[test]
     fn files_are_found_from_any_root_or_by_their_end() {
-        let base = std::env::temp_dir().join(format!("orion-code-link-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("norma-code-link-{}", std::process::id()));
         let (one, two) = (base.join("one"), base.join("two"));
         fs::create_dir_all(one.join("src/ui")).unwrap();
         fs::create_dir_all(two.join("lib")).unwrap();
@@ -664,7 +664,7 @@ mod tests {
 
     #[test]
     fn a_member_is_looked_for_where_its_type_is_declared() {
-        let base = std::env::temp_dir().join(format!("orion-code-name-{}", std::process::id()));
+        let base = std::env::temp_dir().join(format!("norma-code-name-{}", std::process::id()));
         fs::create_dir_all(&base).unwrap();
         let (a, b) = (base.join("a.rs"), base.join("b.py"));
         fs::write(

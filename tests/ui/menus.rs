@@ -1,6 +1,6 @@
 //! The menus and shortcuts that open things.
 
-use orion::ui::{
+use norma::ui::{
     layout,
     recent::{RECENT_HEADING_HEIGHT, RECENT_LEFT, RECENT_TOP},
     workspace::Picker,

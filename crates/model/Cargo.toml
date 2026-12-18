@@ -1,8 +1,8 @@
 [package]
-name = "orion-model"
+name = "norma-model"
 version = "0.1.0"
 edition = "2024"
-description = "What Orion knows and does, without the window: text, folders, files."
+description = "What Norma knows and does, without the window: text, folders, files."
 
 # No UI framework in here, so all of it is tested without a window.
 [dependencies]

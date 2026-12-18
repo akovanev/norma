@@ -6,9 +6,9 @@
 
 use std::{cell::RefCell, fs, path::PathBuf, rc::Rc};
 
-use orion::app::actions::ToggleAssistant;
-use orion::model::agent::{Event, Tool};
-use orion::ui::assistant::export::Format;
+use norma::app::actions::ToggleAssistant;
+use norma::model::agent::{Event, Tool};
+use norma::ui::assistant::export::Format;
 
 use crate::harness::Ui;
 

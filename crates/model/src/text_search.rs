@@ -209,7 +209,7 @@ mod tests {
 
     fn temp(name: &str) -> PathBuf {
         let dir =
-            std::env::temp_dir().join(format!("orion-text-search-{name}-{}", std::process::id()));
+            std::env::temp_dir().join(format!("norma-text-search-{name}-{}", std::process::id()));
         fs::remove_dir_all(&dir).ok();
         fs::create_dir_all(&dir).unwrap();
         dir

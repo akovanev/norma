@@ -3,20 +3,20 @@
 #
 #     sh assets/icon/make.sh
 #
-# orion.png      1024 pixels, what the others are made from
-# orion-512.png  what the app shows in the Dock on macOS (`app/icon.rs`)
-# orion.ico      what the Windows executable carries (`build.rs`)
+# norma.png      1024 pixels, what the others are made from
+# norma-512.png  what the app shows in the Dock on macOS (`app/icon.rs`)
+# norma.ico      what the Windows executable carries (`build.rs`)
 set -e
 cd "$(dirname "$0")"
-swift draw.swift orion.png
-sips -z 512 512 orion.png --out orion-512.png >/dev/null
+swift draw.swift norma.png
+sips -z 512 512 norma.png --out norma-512.png >/dev/null
 
 tmp=$(mktemp -d)
 for size in 16 24 32 48 64 128 256; do
-    sips -z $size $size orion.png --out "$tmp/$size.png" >/dev/null
+    sips -z $size $size norma.png --out "$tmp/$size.png" >/dev/null
 done
 # An .ico is a list of pictures; each may be a PNG file as it is.
-python3 - "$tmp" orion.ico <<'PY'
+python3 - "$tmp" norma.ico <<'PY'
 import struct, sys
 folder, out = sys.argv[1], sys.argv[2]
 sizes = [16, 24, 32, 48, 64, 128, 256]

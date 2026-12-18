@@ -210,7 +210,7 @@ pub fn write_file(path: &Path, contents: &[u8]) -> io::Result<Stamp> {
     // Unique to this write, so that two saves of one file don't collide.
     static WRITES: AtomicU64 = AtomicU64::new(0);
     let temporary = target.with_file_name(format!(
-        ".{name}.orion-{}-{}",
+        ".{name}.norma-{}-{}",
         std::process::id(),
         WRITES.fetch_add(1, Ordering::Relaxed)
     ));
@@ -315,7 +315,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("orion-ops-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("norma-ops-{name}-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         dir
     }
@@ -554,7 +554,7 @@ mod tests {
     #[ignore]
     fn moves_a_file_to_the_trash() {
         let dir = temp_dir("trash");
-        let file = dir.join("orion-trash-test.txt");
+        let file = dir.join("norma-trash-test.txt");
         fs::write(&file, "safe to delete").unwrap();
         let result = trash(&file);
         let still_there = file.exists();

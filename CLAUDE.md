@@ -619,9 +619,7 @@ both (`default-members`).
   editor's (`tab_menu`, named by pane and `FileId`, drawn `deferred` in
   that pane's row); the workspace draws the cover that swallows the
   clicks around it (`tab_menu_is_open`, heard through its observer of
-  the editor) and closes it. A tab shows the pointing hand. Copy Path,
-  under a line after the Close items, puts the file's path on the
-  clipboard; a tab that shows a view has no Copy Path.
+  the editor) and closes it. A tab shows the pointing hand.
 
 - **A tab may show a view, not a file: a comparison (`diff_view`) or a
   preview (`preview`).** Its `Tab::file` is then the id of a `DiffView`

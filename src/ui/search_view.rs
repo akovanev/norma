@@ -55,6 +55,10 @@ pub const SEARCH_STATUS_HEIGHT: f32 = 22.;
 /// sidebar's text; [`search_row_height`] is how tall it is drawn.
 pub const SEARCH_ROW_HEIGHT: f32 = ROW_HEIGHT;
 
+/// How wide a digit of a place's line number is reckoned, at the default
+/// size of the sidebar's text (the numbers are drawn at 11).
+const LINE_NUMBER_DIGIT: f32 = 7.;
+
 /// How tall each row of the results is drawn, at the size of the
 /// sidebar's text chosen: [`SEARCH_ROW_HEIGHT`] at the default.
 pub fn search_row_height() -> f32 {
@@ -689,8 +693,30 @@ impl Sidebar {
                         } else {
                             text
                         };
+                        // The numbers of a file's places are right-aligned
+                        // to the widest of them; `min_w` with `flex_none`
+                        // lets a wider one grow rather than be cut.
+                        let digits = results.files[file]
+                            .matches
+                            .iter()
+                            .map(|found| found.line + 1)
+                            .max()
+                            .unwrap_or(1)
+                            .to_string()
+                            .len();
                         row.pl(px(28.))
                             .text_color(theme.text_muted)
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .min_w(explorer_text(LINE_NUMBER_DIGIT * digits as f32))
+                                    .mr_1()
+                                    .text_right()
+                                    .text_size(explorer_text(11.))
+                                    // Dimmer than the snippet in both themes.
+                                    .text_color(theme.idle)
+                                    .child(SharedString::from((found.line + 1).to_string())),
+                            )
                             .child(div().min_w_0().truncate().child(text))
                     }
                 }

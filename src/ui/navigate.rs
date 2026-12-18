@@ -9,7 +9,7 @@ use gpui::{Context, Window, prelude::*};
 
 use super::{palette::PaletteEvent, sidebar::SidebarView, workspace::Workspace};
 use crate::model::{
-    buffer::Position,
+    buffer::{Position, Selection},
     code_link::{self, Target},
     file_list,
     symbols::{self, MAX_PLACES, Place, Query},
@@ -20,8 +20,9 @@ const MAX_READ: u64 = 8 * 1024 * 1024;
 
 /// What the path of a link was found to be.
 enum Found {
-    /// A file, and where in it, if a line was written.
-    File(PathBuf, Option<Position>),
+    /// A file, and what to select in it (the caret alone, at a line, or
+    /// whole lines of a range), if a line was written.
+    File(PathBuf, Option<Selection>),
     Folder(PathBuf),
 }
 
@@ -87,7 +88,8 @@ impl Workspace {
     }
 
     /// Goes where a link in an answer leads, found on a background thread:
-    /// a file of the open folders (at its line, if it says one), or where
+    /// a file of the open folders (at its line, if it says one, or with the
+    /// lines of a range selected whole), or where
     /// a name is declared in them, as Go to Definition does. What is not
     /// found is said in the palette. Only the newest question is answered:
     /// it shares its count with the name search.
@@ -102,7 +104,12 @@ impl Workspace {
         self.symbol_search += 1;
         let search = self.symbol_search;
         match target {
-            Target::File { path, line, column } => {
+            Target::File {
+                path,
+                line,
+                column,
+                end,
+            } => {
                 let written = path.clone();
                 cx.spawn_in(window, async move |this, cx| {
                     let found = cx
@@ -111,22 +118,38 @@ impl Workspace {
                                 return code_link::find_folder(&path, &roots).map(Found::Folder);
                             };
                             // Where the line's text starts, or the column,
-                            // is read from the text; a file too large to
-                            // read is gone to at the start of the line.
-                            let position = line.map(|line| {
-                                open.iter()
+                            // or where the lines of a range end, is read
+                            // from the text; in a file too large to read,
+                            // the caret goes to the start of the line, and
+                            // a range to the start of the line after it
+                            // (the editor keeps it inside the text).
+                            let selection = line.map(|line| {
+                                let text = open
+                                    .iter()
                                     .find(|(open, _)| *open == file)
                                     .map(|(_, text)| text.clone())
                                     .or_else(|| {
                                         let size = std::fs::metadata(&file).ok()?.len();
                                         (size <= MAX_READ).then_some(())?;
                                         std::fs::read_to_string(&file).ok()
-                                    })
-                                    .map_or(Position::new(line.saturating_sub(1), 0), |text| {
-                                        code_link::position_in(&text, line, column)
-                                    })
+                                    });
+                                match (text, end) {
+                                    (Some(text), Some(end)) => {
+                                        code_link::lines_in(&text, line, end)
+                                    }
+                                    (Some(text), None) => Selection::caret(code_link::position_in(
+                                        &text, line, column,
+                                    )),
+                                    (None, Some(end)) => Selection {
+                                        anchor: Position::new(line.saturating_sub(1), 0),
+                                        head: Position::new(end, 0),
+                                    },
+                                    (None, None) => {
+                                        Selection::caret(Position::new(line.saturating_sub(1), 0))
+                                    }
+                                }
                             });
-                            Some(Found::File(file, position))
+                            Some(Found::File(file, selection))
                         })
                         .await;
                     this.update_in(cx, |this, window, cx| {
@@ -134,9 +157,11 @@ impl Workspace {
                             return;
                         }
                         match found {
-                            Some(Found::File(file, Some(position))) => this
-                                .editor
-                                .update(cx, |editor, cx| editor.go_to(file, position, window, cx)),
+                            Some(Found::File(file, Some(selection))) => {
+                                this.editor.update(cx, |editor, cx| {
+                                    editor.go_to_range(file, selection, window, cx)
+                                })
+                            }
                             Some(Found::File(file, None)) => {
                                 this.editor.update(cx, |editor, cx| {
                                     editor.open(file, cx);

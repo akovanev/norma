@@ -11,7 +11,7 @@
 use std::path::{Component, Path, PathBuf};
 
 use crate::{
-    buffer::Position,
+    buffer::{Position, Selection},
     file_icon::FileIcon,
     file_list,
     symbols::{self, Place},
@@ -22,11 +22,14 @@ use crate::{
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Target {
     /// A file, as it was written: from one of the open folders, or from
-    /// the root of the disk. The line and the column count from 1.
+    /// the root of the disk. The line and the column count from 1. `end`
+    /// is the last line of a range (`#L10-L20`, `:10-20`), which is then
+    /// selected whole, from `line` on; never before `line`.
     File {
         path: String,
         line: Option<usize>,
         column: Option<usize>,
+        end: Option<usize>,
     },
     /// A name declared somewhere in the code, and the type (or module) it
     /// was written in, as in `Type::name` or `Type.name`. `near` is the
@@ -118,7 +121,12 @@ pub fn of_address(address: &str) -> Option<Target> {
 /// `text` as a path and where in the file, if it is one. With `strict`,
 /// only what plainly looks like a path counts.
 fn file(text: &str, strict: bool) -> Option<Target> {
-    let (path, line, column) = split_place(text);
+    let Written {
+        path,
+        line,
+        column,
+        end,
+    } = split_place(text);
     if path.is_empty() || path.starts_with('-') {
         return None;
     }
@@ -129,32 +137,58 @@ fn file(text: &str, strict: bool) -> Option<Target> {
         path: path.to_string(),
         line,
         column,
+        end,
     })
 }
 
-/// A path and the line and column after it: `#L10`, `#L10-L20`,
-/// `#L10C5`, `:10`, `:10:5`, `:10-20`. Read from the right, digits only,
-/// so `C:\a.rs` stays a path.
-fn split_place(text: &str) -> (&str, Option<usize>, Option<usize>) {
+/// A path as written, and where in it: what [`split_place`] reads.
+struct Written<'a> {
+    path: &'a str,
+    line: Option<usize>,
+    column: Option<usize>,
+    /// The last line of a range, never before `line`.
+    end: Option<usize>,
+}
+
+/// A path and the line and column after it, and the last line of a range:
+/// `#L10`, `#L10-L20`, `#L10-20`, `#L10C5`, `:10`, `:10:5`, `:10-20`. Read
+/// from the right, digits only, so `C:\a.rs` stays a path. A range written
+/// backwards (`#L20-L10`) is the same lines; an end that is not a number
+/// is no end.
+fn split_place(text: &str) -> Written<'_> {
+    let place = |path, line: Option<usize>, column, end: Option<usize>| {
+        // Lines from `line` to `end`, whichever way they were written.
+        let (line, end) = match (line, end) {
+            (Some(line), Some(end)) => (Some(line.min(end)), Some(line.max(end))),
+            _ => (line, None),
+        };
+        Written {
+            path,
+            line,
+            column,
+            end,
+        }
+    };
     if let Some((path, fragment)) = text.split_once('#') {
         let fragment = fragment.strip_prefix('L').unwrap_or("");
-        let first = fragment.split(['-', 'C']).next().unwrap_or("");
-        let column = fragment
-            .split_once('C')
-            .and_then(|(_, column)| number(column.split('-').next().unwrap_or("")));
-        return (path, number(first), column);
+        let (start, end) = fragment.split_once('-').unwrap_or((fragment, ""));
+        let (first, column) = start.split_once('C').unwrap_or((start, ""));
+        // `L20`, `L20C3`: the end's column is not kept.
+        let end = end.strip_prefix('L').unwrap_or(end);
+        let end = end.split_once('C').map_or(end, |(line, _)| line);
+        return place(path, number(first), number(column), number(end));
     }
     let Some((rest, last)) = text.rsplit_once(':') else {
-        return (text, None, None);
+        return place(text, None, None, None);
     };
     // `:10-20` is from line 10 to 20.
-    let last = last.split_once('-').map_or(last, |(from, _)| from);
+    let (last, end) = last.split_once('-').unwrap_or((last, ""));
     let Some(last) = number(last) else {
-        return (text, None, None);
+        return place(text, None, None, None);
     };
     match rest.rsplit_once(':') {
-        Some((path, line)) if number(line).is_some() => (path, number(line), Some(last)),
-        _ => (rest, Some(last), None),
+        Some((path, line)) if number(line).is_some() => place(path, number(line), Some(last), None),
+        _ => place(rest, Some(last), None, number(end)),
     }
 }
 
@@ -412,6 +446,28 @@ pub fn position_in(text: &str, line: usize, column: Option<usize>) -> Position {
     Position::new(at, offset)
 }
 
+/// Lines `from` to `to` (both from 1, `to` not before `from`) of `text`
+/// selected whole, as a triple click selects a line: from the start of
+/// the first to the start of the line after the last, or the end of the
+/// text when the last is the last of the text. Lines past the end are the
+/// last one, line 0 the first.
+pub fn lines_in(text: &str, from: usize, to: usize) -> Selection {
+    let text = text.strip_prefix('\u{feff}').unwrap_or(text);
+    let lines: Vec<&str> = text.split('\n').collect();
+    let first = from.max(1).min(lines.len()) - 1;
+    let last = to.max(from).max(1).min(lines.len()) - 1;
+    let head = if last + 1 < lines.len() {
+        Position::new(last + 1, 0)
+    } else {
+        let found = lines[last].strip_suffix('\r').unwrap_or(lines[last]);
+        Position::new(last, found.len())
+    };
+    Selection {
+        anchor: Position::new(first, 0),
+        head,
+    }
+}
+
 /// Where `name` is declared in `files`. Declared in several places, and
 /// written as a member of `owner` (`Type::name`), those in the files
 /// where `owner` is declared are the only ones, if there are any; of
@@ -456,6 +512,16 @@ mod tests {
             path: path.to_string(),
             line,
             column,
+            end: None,
+        })
+    }
+
+    fn lines(path: &str, line: usize, end: usize) -> Option<Target> {
+        Some(Target::File {
+            path: path.to_string(),
+            line: Some(line),
+            column: None,
+            end: Some(end),
         })
     }
 
@@ -475,12 +541,9 @@ mod tests {
         );
         assert_eq!(of_code("src/x.rs:3"), file("src/x.rs", Some(3), None));
         assert_eq!(of_code("src/x.rs:3:7"), file("src/x.rs", Some(3), Some(7)));
-        assert_eq!(of_code("src/x.rs:3-9"), file("src/x.rs", Some(3), None));
+        assert_eq!(of_code("src/x.rs:3-9"), lines("src/x.rs", 3, 9));
         assert_eq!(of_code("src/x.rs#L12"), file("src/x.rs", Some(12), None));
-        assert_eq!(
-            of_code("src/x.rs#L12-L20"),
-            file("src/x.rs", Some(12), None)
-        );
+        assert_eq!(of_code("src/x.rs#L12-L20"), lines("src/x.rs", 12, 20));
         assert_eq!(of_code("main.rs"), file("main.rs", None, None));
         assert_eq!(of_code("Cargo.toml"), file("Cargo.toml", None, None));
         assert_eq!(of_code("README.md:4"), file("README.md", Some(4), None));
@@ -577,10 +640,7 @@ mod tests {
             of_address("src/main.rs#L3C4"),
             file("src/main.rs", Some(3), Some(4))
         );
-        assert_eq!(
-            of_address("src/main.rs#L3-L9"),
-            file("src/main.rs", Some(3), None)
-        );
+        assert_eq!(of_address("src/main.rs#L3-L9"), lines("src/main.rs", 3, 9));
         assert_eq!(of_address("CLAUDE"), file("CLAUDE", None, None));
         assert_eq!(
             of_address("notes.txt:5:2"),
@@ -596,12 +656,81 @@ mod tests {
     }
 
     #[test]
+    fn ranges_of_lines_are_read_whichever_way_they_are_written() {
+        // One line is no range.
+        assert_eq!(of_address("a.rs#L7"), file("a.rs", Some(7), None));
+        assert_eq!(of_code("src/a.rs:7"), file("src/a.rs", Some(7), None));
+        // A range, with or without the second `L`, with columns.
+        assert_eq!(of_address("a.rs#L10-L20"), lines("a.rs", 10, 20));
+        assert_eq!(of_address("a.rs#L10-20"), lines("a.rs", 10, 20));
+        assert_eq!(of_address("a.rs:10-20"), lines("a.rs", 10, 20));
+        assert_eq!(
+            of_address("a.rs#L10C2-L20C5"),
+            Some(Target::File {
+                path: "a.rs".to_string(),
+                line: Some(10),
+                column: Some(2),
+                end: Some(20),
+            })
+        );
+        assert_eq!(of_address("a.rs#L10-L10"), lines("a.rs", 10, 10));
+        // Backwards is the same lines.
+        assert_eq!(of_address("a.rs#L20-L10"), lines("a.rs", 10, 20));
+        assert_eq!(of_code("src/a.rs:20-10"), lines("src/a.rs", 10, 20));
+        // An end that is not a number is no end.
+        for bogus in [
+            "a.rs#L10-",
+            "a.rs#L10-Lx",
+            "a.rs#L10-L",
+            "a.rs:10-",
+            "a.rs:10-x",
+        ] {
+            assert_eq!(of_address(bogus), file("a.rs", Some(10), None), "{bogus}");
+        }
+        // Nor is a start that is not one.
+        assert_eq!(of_address("a.rs#Lx-L20"), file("a.rs", None, None));
+        // `:line:column-…` has a column, not a range.
+        assert_eq!(of_address("a.rs:3:7-9"), file("a.rs", Some(3), Some(7)));
+    }
+
+    #[test]
+    fn lines_are_selected_whole_and_clamped_to_the_text() {
+        let text = "\u{feff}one\r\ntwo\r\nthree\r\nfour";
+        let lines = |from, to| {
+            let selection = lines_in(text, from, to);
+            (selection.anchor, selection.head)
+        };
+        // To the start of the line after the last, as a triple click.
+        assert_eq!(lines(2, 3), (Position::new(1, 0), Position::new(3, 0)));
+        assert_eq!(lines(1, 1), (Position::new(0, 0), Position::new(1, 0)));
+        // The last line of the text ends at its end.
+        assert_eq!(lines(3, 4), (Position::new(2, 0), Position::new(3, 4)));
+        // Past the end is the last line; 0 is the first.
+        assert_eq!(lines(2, 99), (Position::new(1, 0), Position::new(3, 4)));
+        assert_eq!(lines(50, 99), (Position::new(3, 0), Position::new(3, 4)));
+        assert_eq!(lines(0, 0), (Position::new(0, 0), Position::new(1, 0)));
+        // An end before the start is the start.
+        assert_eq!(lines(3, 1), (Position::new(2, 0), Position::new(3, 0)));
+        // A text of nothing, or ending in a line break.
+        assert_eq!(lines_in("", 4, 9), Selection::caret(Position::new(0, 0)));
+        assert_eq!(
+            lines_in("a\n", 1, 9),
+            Selection {
+                anchor: Position::new(0, 0),
+                head: Position::new(1, 0),
+            }
+        );
+    }
+
+    #[test]
     fn every_start_of_a_text_is_read() {
         // An answer is read again as each piece of it comes.
         for text in [
             "src/файл.rs:3:7",
             "Тип::метод(арг)",
             "C:\\путь\\😀.rs#L12-L20",
+            "src/файл.rs:20-1😀",
+            "a.rs#L1C2-L3C4",
             "file:///раз/два.md#L1C2",
         ] {
             let ends = text.char_indices().map(|(at, _)| at).chain([text.len()]);

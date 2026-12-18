@@ -2564,6 +2564,40 @@ pub fn links() {
         ui.draw();
     }
     assert_eq!(shown(&mut ui).as_deref(), Some("README.md"));
+
+    // A range of lines is selected whole, as a triple click selects a
+    // line: to the start of the line after the last.
+    let selection = |ui: &mut Ui| {
+        ui.editor(|editor, _, _| {
+            let selection = editor.selection().unwrap();
+            (
+                (selection.anchor.line, selection.anchor.offset),
+                (selection.head.line, selection.head.offset),
+            )
+        })
+    };
+    ui.assistant(|assistant, _, cx| assistant.follow_link("notes.txt#L10-L12", cx));
+    ui.wait_until("lines 10 to 12 of notes.txt", |ui| {
+        shown(ui).as_deref() == Some("notes.txt") && selection(ui) == ((9, 0), (12, 0))
+    });
+    let notes = std::fs::read_to_string(root.join("notes.txt")).unwrap();
+    let lines: String = notes.split_inclusive('\n').skip(9).take(3).collect();
+    assert_eq!(ui.selected(), Some(lines));
+    // Past the end of the file: to its end. Written backwards: the same.
+    ui.assistant(|assistant, _, cx| assistant.follow_link("README.md#L3-L99", cx));
+    ui.wait_until("README.md from line 3 to its end", |ui| {
+        shown(ui).as_deref() == Some("README.md") && selection(ui) == ((2, 0), (3, 9))
+    });
+    ui.assistant(|assistant, _, cx| assistant.follow_link("README.md:2-1", cx));
+    ui.wait_until("lines 1 and 2 of README.md", |ui| {
+        selection(ui) == ((0, 0), (2, 0))
+    });
+    // Back goes to where the caret was, the end of the range before.
+    ui.action(norma::app::actions::GoBack);
+    assert_eq!(ui.caret(), (3, 9));
+    ui.action(norma::app::actions::GoBack);
+    assert_eq!(shown(&mut ui).as_deref(), Some("notes.txt"));
+    assert_eq!(ui.caret(), (12, 0));
 }
 
 /// The rows of the menu of commands over the message, and the one

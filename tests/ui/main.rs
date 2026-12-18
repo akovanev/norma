@@ -116,6 +116,10 @@ fn main() {
         ("wrapping: long lines on several rows", wrapping::word_wrap),
         ("wrapping: deep in a long file", wrapping::deep_in_a_file),
         (
+            "wrapping: home and end by rows",
+            wrapping::home_and_end_by_rows,
+        ),
+        (
             "zooming: keys, menu and wheel, and the percentage",
             zooming::zooming,
         ),

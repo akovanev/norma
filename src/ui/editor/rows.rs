@@ -295,6 +295,43 @@ impl Rows {
         (self.first_row(position.line) + row, x)
     }
 
+    /// Where the row that `position` is drawn on starts and ends in its
+    /// line, when the line is wrapped onto several rows; `None` otherwise.
+    /// A place where the line breaks is drawn at the start of the row after
+    /// it, so the end of a row the line carries on from is the last place
+    /// before the break, as [`Rows::position_at`] has it; the end of the
+    /// last row is the end of the line.
+    pub fn row_ends(
+        &self,
+        buffer: &Buffer,
+        position: Position,
+        cx: &App,
+    ) -> Option<(Position, Position)> {
+        if !self.wraps() {
+            return None;
+        }
+        let line = buffer.line(position.line);
+        let display = display_text(line);
+        let mut breaks = Vec::new();
+        self.breaks(&display, &mut breaks, cx);
+        if breaks.is_empty() {
+            return None;
+        }
+        let row = wrap::row_of(&breaks, display_offset(line, position.offset));
+        let range = wrap::row_range(&breaks, row, display.len());
+        let start = Position::new(position.line, source_offset(line, range.start));
+        let end = if row < breaks.len() {
+            let last = display[range.clone()]
+                .char_indices()
+                .next_back()
+                .map_or(0, |(index, _)| index);
+            Position::new(position.line, source_offset(line, range.start + last))
+        } else {
+            buffer.line_end(position.line)
+        };
+        Some((start, end))
+    }
+
     /// The place in the text nearest to `x` along row `row`.
     pub fn position_at(
         &self,

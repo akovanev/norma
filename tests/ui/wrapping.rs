@@ -67,7 +67,9 @@ pub fn word_wrap() {
     assert_eq!(&ui.lines()[1][second_row..second_row + 8], "NEW word");
     assert_eq!(ui.caret(), (1, second_row + 4));
     assert_eq!(ui.row_count(), 7);
-    // Enough more for a fourth row.
+    // Enough more for a fourth row, at the end of the line: End goes to
+    // the end of the row first, and then of the line.
+    ui.key("end");
     ui.key("end");
     ui.type_text(&"more ".repeat(8));
     assert_eq!(ui.row_count(), 8);
@@ -119,6 +121,7 @@ pub fn deep_in_a_file() {
     assert_eq!(line, 298);
     assert!((60..100).contains(&offset), "{offset}");
     ui.key("end");
+    ui.key("end");
     ui.key("down");
     assert_eq!(ui.caret(), (299, 9));
 
@@ -127,4 +130,79 @@ pub fn deep_in_a_file() {
     assert_eq!(ui.lines()[299], "note 300 x");
     assert_eq!(ui.row_count(), wrapped);
     ui.screenshot("typed");
+}
+
+pub fn home_and_end_by_rows() {
+    let mut ui = Ui::new("wrapping-home-end");
+    let root = ui.project();
+    // A line of 40 words, which takes three rows when wrapped.
+    let words = "word ".repeat(40);
+    fs::write(root.join("long.txt"), format!("short\n{words}\nend")).unwrap();
+    ui.open_folders(&[&root]);
+    ui.click_row("long.txt");
+    ui.key("alt-z");
+    assert_eq!(ui.row_count(), 5);
+
+    // Where the second and third rows of the words start.
+    ui.click(TEXT_LEFT + 1., line_y(2));
+    let (_, second) = ui.caret();
+    ui.click(TEXT_LEFT + 1., line_y(3));
+    let (_, third) = ui.caret();
+    assert!(
+        second > 0 && third > second && third < words.len(),
+        "{second} {third}"
+    );
+
+    // Home in the middle of the second row goes to its start, and from
+    // there to the start of the line; again, it stays.
+    ui.click(TEXT_LEFT + 200., line_y(2));
+    let (line, middle) = ui.caret();
+    assert_eq!(line, 1);
+    assert!(middle > second && middle < third, "{middle}");
+    ui.key("home");
+    assert_eq!(ui.caret(), (1, second));
+    ui.key("home");
+    assert_eq!(ui.caret(), (1, 0));
+    ui.key("home");
+    assert_eq!(ui.caret(), (1, 0));
+
+    // End goes to the last place on the row, before the space the line
+    // breaks after (the break itself is drawn at the start of the next
+    // row), then to the end of the line, and stays there.
+    ui.click(TEXT_LEFT + 200., line_y(2));
+    ui.key("end");
+    assert_eq!(ui.caret(), (1, third - 1));
+    ui.screenshot("row-end");
+    ui.key("end");
+    assert_eq!(ui.caret(), (1, words.len()));
+    ui.key("end");
+    assert_eq!(ui.caret(), (1, words.len()));
+
+    // On the last row, the end of the row is the end of the line, and
+    // Home goes to the start of that row first.
+    ui.key("home");
+    assert_eq!(ui.caret(), (1, third));
+    ui.key("home");
+    assert_eq!(ui.caret(), (1, 0));
+
+    // Shift extends the selection to the ends of the row.
+    ui.click(TEXT_LEFT + 200., line_y(2));
+    ui.key("shift-end");
+    assert_eq!(ui.selected().as_deref(), Some(&words[middle..third - 1]));
+    ui.key("shift-home");
+    assert_eq!(ui.selected().as_deref(), Some(&words[second..middle]));
+    ui.key("shift-home");
+    assert_eq!(ui.selected().as_deref(), Some(&words[..middle]));
+    ui.screenshot("selected");
+
+    // Without wrapping, Home and End go to the ends of the line.
+    ui.key("alt-z");
+    assert_eq!(ui.row_count(), 3);
+    ui.click(TEXT_LEFT + 200., line_y(1));
+    let (_, at) = ui.caret();
+    assert!(at > 0 && at < words.len(), "{at}");
+    ui.key("end");
+    assert_eq!(ui.caret(), (1, words.len()));
+    ui.key("home");
+    assert_eq!(ui.caret(), (1, 0));
 }

@@ -196,8 +196,17 @@ impl Editor {
             (Motion::Right, _) => buffer.right(head),
             (Motion::WordLeft, _) => buffer.word_left(head),
             (Motion::WordRight, _) => buffer.word_right(head),
-            (Motion::LineStart, _) => buffer.line_start(head.line),
-            (Motion::LineEnd, _) => buffer.line_end(head.line),
+            // With a line wrapped onto several rows, Home and End go to the
+            // ends of the row the caret is on, and from there to the ends
+            // of the line.
+            (Motion::LineStart, _) => match tab.rows.row_ends(buffer, head, cx) {
+                Some((start, _)) if start != head => start,
+                _ => buffer.line_start(head.line),
+            },
+            (Motion::LineEnd, _) => match tab.rows.row_ends(buffer, head, cx) {
+                Some((_, end)) if end != head => end,
+                _ => buffer.line_end(head.line),
+            },
             (Motion::Start, _) => Position::default(),
             (Motion::End, _) => buffer.end(),
             (Motion::Up | Motion::Down | Motion::PageUp | Motion::PageDown, None) => head,

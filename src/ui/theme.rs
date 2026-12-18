@@ -26,6 +26,11 @@ pub(crate) struct Theme {
     pub found: Hsla,
     pub warning: Hsla,
     pub error: Hsla,
+    /// The dot of a conversation whose model is at work.
+    pub working: Hsla,
+    /// The dot of one that is not: done, not started, or waiting on the
+    /// user.
+    pub idle: Hsla,
     /// Where a link leads from, in a text that is read.
     pub link: Hsla,
     /// Behind what the user said in a conversation.
@@ -95,6 +100,8 @@ static DARK: LazyLock<Theme> = LazyLock::new(|| Theme {
     found: rgb(0x5a4a1f).into(),
     warning: rgb(0xcca700).into(),
     error: rgb(0xf48771).into(),
+    working: rgb(0x3fb950).into(),
+    idle: rgb(0x6e6e6e).into(),
     link: rgb(0x4daafc).into(),
     chat_mine: rgb(0x2b3d50).into(),
     code_block: rgb(0x181818).into(),
@@ -150,6 +157,8 @@ static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
     found: rgb(0xf8e2a0).into(),
     warning: rgb(0x8e5f00).into(),
     error: rgb(0xb3261e).into(),
+    working: rgb(0x1a7f37).into(),
+    idle: rgb(0xa0a0a0).into(),
     link: rgb(0x005fb8).into(),
     chat_mine: rgb(0xdce8f5).into(),
     code_block: rgb(0xefefec).into(),

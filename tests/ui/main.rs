@@ -275,6 +275,10 @@ fn main() {
             "assistant: how long a turn has been under way, and took",
             assistant::timing,
         ),
+        (
+            "assistant: the dot on a tab, green while its model works",
+            assistant::working_dot,
+        ),
         ("previewing: a picture in its tab", previewing::pictures),
         ("previewing: Markdown beside its text", previewing::markdown),
         ("previewing: the Open Preview button", previewing::button),

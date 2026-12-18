@@ -222,7 +222,10 @@ both (`default-members`).
     Deny, the menu of models, the button that sends and stops, and
     over the message while a turn is under way "Working…" with how long
     it has been (`working_text`), and beside Copy under a turn that
-    ended how long it took.
+    ended how long it took; before the name of each tab a dot, green
+    (`theme().working`) while its model works and grey (`idle`) while
+    it is done, not started or waiting for a tool to be answered
+    (`Chat::working`).
     `assistant/markdown.rs` draws an answer, `assistant/composer.rs` is
     the field a message is typed in (an element of its own, and the
     panel's `EntityInputHandler`), `assistant/history.rs` keeps the

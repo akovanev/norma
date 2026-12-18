@@ -486,6 +486,11 @@ impl AssistantPanel {
             .collect()
     }
 
+    /// Whether the dot on each tab is green: its model is at work.
+    pub fn working_dots(&self) -> Vec<bool> {
+        self.chats.iter().map(Chat::working).collect()
+    }
+
     /// Whether the model of the conversation being shown is answering.
     pub fn is_busy(&self) -> bool {
         self.shown().is_some_and(|chat| chat.busy)
@@ -1795,37 +1800,38 @@ impl AssistantPanel {
                     }
                 })
         };
-        let tabs = self.chats.iter().enumerate().map(|(index, chat)| {
-            // None of them while the list of conversations is.
-            let shown = index == self.active && !self.history_open;
-            let id = chat.id;
-            let group = SharedString::from(format!("chat-tab-{}", id.0));
-            let close = close_button(("close-chat", id.0).into(), shown, group.clone()).on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    cx.stop_propagation();
-                    if let Some(index) = this.index_of(id) {
-                        this.close(index, cx);
-                    }
-                }),
-            );
-            tab(("chat-tab", id.0).into(), shown, group)
-                .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                    if let Some(index) = this.index_of(id) {
-                        this.show(index, window, cx);
-                    }
-                }))
-                // A dot while its model is answering.
-                .children(chat.busy.then(|| {
-                    div()
-                        .w(px(6.))
-                        .h(px(6.))
-                        .flex_none()
-                        .rounded_full()
-                        .bg(theme.accent)
-                }))
-                .child(div().max_w(px(150.)).truncate().child(chat.name()))
-                .child(close)
-        });
+        let tabs =
+            self.chats.iter().enumerate().map(|(index, chat)| {
+                // None of them while the list of conversations is.
+                let shown = index == self.active && !self.history_open;
+                let id = chat.id;
+                let group = SharedString::from(format!("chat-tab-{}", id.0));
+                let close = close_button(("close-chat", id.0).into(), shown, group.clone())
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        cx.stop_propagation();
+                        if let Some(index) = this.index_of(id) {
+                            this.close(index, cx);
+                        }
+                    }));
+                tab(("chat-tab", id.0).into(), shown, group)
+                    .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                        if let Some(index) = this.index_of(id) {
+                            this.show(index, window, cx);
+                        }
+                    }))
+                    // A dot before the name: green while its model works,
+                    // grey while it is done, not started or waiting on the
+                    // user.
+                    .child(div().w(px(6.)).h(px(6.)).flex_none().rounded_full().bg(
+                        if chat.working() {
+                            theme.working
+                        } else {
+                            theme.idle
+                        },
+                    ))
+                    .child(div().max_w(px(150.)).truncate().child(chat.name()))
+                    .child(close)
+            });
         // The list of conversations has one tab, after the others, so
         // that theirs stay where they are.
         let history = self.history_tab.then(|| {
@@ -3094,6 +3100,15 @@ impl Chat {
     fn turn_changed(&mut self) {
         let turn = self.turn_of(self.parts.len());
         self.list.remeasure_items(turn);
+    }
+
+    /// Whether its model is at work: a turn is under way and no tool of
+    /// it waits for the user to answer.
+    fn working(&self) -> bool {
+        self.busy
+            && !self.parts[self.turn_of(self.parts.len()).start..]
+                .iter()
+                .any(|part| matches!(part, Part::Tool(card) if matches!(card.state, ToolState::Asking(_))))
     }
 
     /// A turn is under way, from `now` if it was not already.

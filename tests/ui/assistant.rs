@@ -2550,3 +2550,69 @@ pub fn timing() {
     assert!(!ticking(&mut ui));
     assert_eq!(working(&mut ui), None);
 }
+
+/// The dot before the name of a tab: green while its model works, grey
+/// while it is done, not started or waiting for a tool to be answered.
+pub fn working_dot() {
+    let mut ui = Ui::new("assistant-working-dot");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.action(ToggleAssistant);
+    let dots = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.working_dots());
+    // Not started.
+    assert_eq!(dots(&mut ui), [false]);
+
+    // The first conversation works while a second, new one does not.
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m1/0", "Looking…")], cx));
+    ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    ui.draw();
+    assert_eq!(dots(&mut ui), [true, false]);
+    ui.screenshot("working");
+    ui.assistant(|assistant, window, cx| assistant.show(0, window, cx));
+    ui.draw();
+
+    // A tool waits for the user: grey until it is answered.
+    let edit = || tool("t1", "Edit", "src/a.rs", "- a\n+ b", true);
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(
+            vec![
+                Event::ToolUsed(edit()),
+                Event::Asked {
+                    request: "r1".to_string(),
+                    tool: edit(),
+                    leave: Asks::Once,
+                },
+            ],
+            cx,
+        )
+    });
+    ui.draw();
+    assert_eq!(dots(&mut ui), [false, false]);
+    ui.screenshot("waiting");
+    let allow = card_button(&mut ui, 1, 26.);
+    ui.click(allow.0, allow.1);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.take_answers()),
+        [("r1".to_string(), true)]
+    );
+    assert_eq!(dots(&mut ui), [true, false]);
+
+    // The turn ends: grey again.
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(
+            vec![
+                Event::ToolAnswered {
+                    id: "t1".to_string(),
+                    text: "done".to_string(),
+                    failed: false,
+                },
+                said("m1/1", "Changed it."),
+                Event::TurnEnded { failure: None },
+            ],
+            cx,
+        )
+    });
+    ui.draw();
+    assert_eq!(dots(&mut ui), [false, false]);
+    ui.screenshot("finished");
+}

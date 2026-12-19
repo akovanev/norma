@@ -33,7 +33,7 @@ use std::{
 
 use super::{
     Offered, Pick, Setup, Work,
-    integrate::put_together,
+    integrate::{Changes, changes_of, put_together},
     plan::{self, Kind, Plan},
     room::{Copy, Patch, Room},
     route::{Route, route},
@@ -44,7 +44,7 @@ use crate::{
         AgentEnd, Asks, Event, Inbox, Model, Options, Provider, Session, Tool, files::is_secret,
         locked,
     },
-    chats,
+    chats, git,
 };
 
 /// What a provider's models are known to be, owned: for a run, which
@@ -214,6 +214,8 @@ enum Job {
     Planner,
     /// The task at this place in the plan.
     Task(usize),
+    /// Puts together what collided, in the copy of the whole.
+    Integrator,
 }
 
 /// A worker, as the run knows it.
@@ -243,8 +245,27 @@ struct Working {
     /// The places of the tasks that were done with a patch, in the order
     /// they ended: the order their work is put together in.
     ended: Vec<usize>,
+    /// What collided being put together by the integrator.
+    integrating: Option<Integrating>,
     /// No task is left to start, and what was done has been said.
     over: bool,
+}
+
+/// The integrator at work: in the copy of the whole, on the work of the
+/// tasks that did not go in with the rest.
+struct Integrating {
+    whole: Copy,
+    /// The tree of the whole before the integrator began: what it is put
+    /// back to when its work is not kept.
+    before: String,
+    /// What the whole changes without it, with what was left out: what is
+    /// offered if it does not do its work.
+    changes: Changes,
+    /// The places of the tasks whose work collided.
+    left: Vec<usize>,
+    route: Route,
+    attempt: usize,
+    worker: Option<u64>,
 }
 
 /// What became of a task.
@@ -331,6 +352,7 @@ impl Conductor {
         match job {
             Job::Planner => format!("plan{}-planner", self.plans),
             Job::Task(place) => format!("plan{}-task{}", self.plans, place + 1),
+            Job::Integrator => format!("plan{}-integrator", self.plans),
         }
     }
 
@@ -479,6 +501,11 @@ impl Conductor {
                 .as_ref()
                 .and_then(|working| working.tasks[place].copy.as_ref())
                 .map(|copy| copy.root().to_path_buf()),
+            Job::Integrator => self
+                .working
+                .as_ref()
+                .and_then(|working| working.integrating.as_ref())
+                .map(|integrating| integrating.whole.root().to_path_buf()),
             Job::Planner => None,
         };
         if let Some(copy) = &copy
@@ -548,6 +575,7 @@ impl Conductor {
         match role.job {
             Job::Planner => self.planner_ended(role, failure),
             Job::Task(place) => self.task_ended(place, role, failure),
+            Job::Integrator => self.integrator_ended(role, failure),
         }
     }
 
@@ -748,6 +776,7 @@ impl Conductor {
             room,
             tasks,
             ended: Vec::new(),
+            integrating: None,
             over: false,
         });
         self.pump();
@@ -920,38 +949,249 @@ impl Conductor {
         });
     }
 
-    /// Says what each task came to, and ends the run's turn. The patches
-    /// and copies are kept.
+    /// Says what each task came to, and puts the work together: what
+    /// collided goes to the integrator, and the rest is said as the
+    /// run's changes, which ends its turn. The copies are kept.
     fn finish(&mut self) {
+        let inbox = self.inbox.clone();
+        let plans = self.plans;
         let Some(working) = &mut self.working else {
             return;
         };
         working.over = true;
-        let working = &*working;
-        let inbox = &self.inbox;
         inbox.push(Event::Said {
-            block: format!("plan{}-done", self.plans),
+            block: format!("plan{plans}-done"),
             text: summary(working),
         });
         // The work put together, in the order it ended, to be applied.
-        let done: Vec<(String, &Patch)> = working
+        let places: Vec<usize> = working
             .ended
             .iter()
-            .filter_map(|place| {
-                let patch = working.tasks[*place].patch.as_ref()?;
-                Some((working.plan.tasks[*place].title.clone(), patch))
-            })
+            .copied()
+            .filter(|place| working.tasks[*place].patch.is_some())
             .collect();
-        if !done.is_empty() {
-            match put_together(&working.room, &done) {
-                Ok((_, changes)) => inbox.push(Event::Changed(changes)),
-                Err(why) => inbox.push(Event::Said {
-                    block: format!("plan{}-together", self.plans),
+        if places.is_empty() {
+            inbox.push(Event::TurnEnded { failure: None });
+            return;
+        }
+        let together = {
+            let done: Vec<(String, &Patch)> = places
+                .iter()
+                .filter_map(|place| {
+                    let patch = working.tasks[*place].patch.as_ref()?;
+                    Some((working.plan.tasks[*place].title.clone(), patch))
+                })
+                .collect();
+            put_together(&working.room, &done)
+        };
+        let together = match together {
+            Ok(together) => together,
+            Err(why) => {
+                inbox.push(Event::Said {
+                    block: format!("plan{plans}-together"),
                     text: format!("The work could not be put together: {why}"),
-                }),
+                });
+                inbox.push(Event::TurnEnded { failure: None });
+                return;
+            }
+        };
+        if together.left.is_empty() {
+            inbox.push(Event::Changed(together.changes));
+            inbox.push(Event::TurnEnded { failure: None });
+            return;
+        }
+        let settings = &self.settings;
+        let route = route(
+            &settings.setup,
+            Work::Integrator,
+            None,
+            settings.claude.offered(),
+            settings.ollama.offered(),
+        );
+        let before = git::note_tree(together.whole.root());
+        let (true, Ok(before)) = (route.can_run(), before) else {
+            inbox.push(Event::Said {
+                block: format!("plan{plans}-integrated"),
+                text: "No integrator can be asked to put together what collided: it is left out."
+                    .to_string(),
+            });
+            inbox.push(Event::Changed(together.changes));
+            inbox.push(Event::TurnEnded { failure: None });
+            return;
+        };
+        let left = together.left.iter().map(|at| places[*at]).collect();
+        working.integrating = Some(Integrating {
+            whole: together.whole,
+            before,
+            changes: together.changes,
+            left,
+            route,
+            attempt: 0,
+            worker: None,
+        });
+        self.hire_integrator();
+    }
+
+    /// Starts the integrator on its try of now.
+    fn hire_integrator(&mut self) {
+        let Some(working) = &self.working else {
+            return;
+        };
+        let Some(integrating) = &working.integrating else {
+            return;
+        };
+        let pick = integrating.route.tries[integrating.attempt].clone();
+        let folder = integrating.whole.folder().to_path_buf();
+        let prompt = told_integrator(working, integrating, &folder);
+        let first = integrating.attempt == 0;
+        let mut options = self.worker_options(&pick, &folder);
+        options.writes = pick.provider == Provider::Ollama;
+        let id = self.agent(Job::Integrator);
+        if first {
+            self.say(Event::AgentStarted {
+                id: id.clone(),
+                parent: None,
+                tool: id.clone(),
+                name: "Putting it together".to_string(),
+                kind: "integrator".to_string(),
+                background: false,
+            });
+        }
+        self.say(Event::AgentModel {
+            id: id.clone(),
+            model: pick.name.clone(),
+        });
+        self.say(Event::Subagent {
+            tool: id,
+            event: Box::new(Event::Told {
+                text: prompt.clone(),
+            }),
+        });
+        let number = self.hire(Job::Integrator, options, &prompt);
+        if let Some(integrating) = self
+            .working
+            .as_mut()
+            .and_then(|working| working.integrating.as_mut())
+        {
+            integrating.worker = Some(number);
+        }
+    }
+
+    /// The integrator's turn is over: its work is kept if it did any, else
+    /// undone and its fallback asked, or what collided left out.
+    fn integrator_ended(&mut self, role: Role, failure: Option<String>) {
+        let plans = self.plans;
+        let id = self.agent(Job::Integrator);
+        let Some(working) = &mut self.working else {
+            return;
+        };
+        let Some(integrating) = &mut working.integrating else {
+            return;
+        };
+        integrating.worker = None;
+        let root = integrating.whole.root().to_path_buf();
+        let done = if role.denied {
+            Err("Something it asked for was not allowed.".to_string())
+        } else if let Some(why) = failure {
+            Err(why)
+        } else {
+            match git::note_tree(&root) {
+                Ok(tree) if tree == integrating.before => Err("It changed nothing.".to_string()),
+                Ok(_) => changes_of(&integrating.whole).map(|files| (files, role.words())),
+                Err(error) => Err(error.to_string()),
+            }
+        };
+        match done {
+            Ok((files, report)) => {
+                let titles = integrating
+                    .left
+                    .iter()
+                    .map(|place| working.plan.tasks[*place].title.clone())
+                    .collect();
+                let model = integrating
+                    .route
+                    .tries
+                    .get(integrating.attempt)
+                    .map_or(String::new(), |pick| format!(" ({})", pick.name));
+                let mut changes = integrating.changes.clone();
+                changes.files = files;
+                changes.left_out.clear();
+                changes.settled = titles;
+                working.integrating = None;
+                self.say(Event::AgentEnded {
+                    id,
+                    how: AgentEnd::Done,
+                    tokens: None,
+                });
+                self.say(Event::Said {
+                    block: format!("plan{plans}-integrated"),
+                    text: format!(
+                        "**What collided was put together by the integrator**{model}.\n\n{report}"
+                    ),
+                });
+                self.say(Event::Changed(changes));
+                self.say(Event::TurnEnded { failure: None });
+            }
+            Err(why) => {
+                // What it did is not kept.
+                git::restore_tree(&root, &integrating.before).ok();
+                if !role.denied && integrating.attempt + 1 < integrating.route.tries.len() {
+                    integrating.attempt += 1;
+                    let next = integrating.route.tries[integrating.attempt].name.clone();
+                    self.say(Event::Subagent {
+                        tool: id,
+                        event: Box::new(Event::Told {
+                            text: format!("(It failed: {why} Given to {next}.)"),
+                        }),
+                    });
+                    self.hire_integrator();
+                    return;
+                }
+                let changes = integrating.changes.clone();
+                working.integrating = None;
+                self.say(Event::AgentEnded {
+                    id,
+                    how: AgentEnd::Failed,
+                    tokens: None,
+                });
+                self.say(Event::Said {
+                    block: format!("plan{plans}-integrated"),
+                    text: format!(
+                        "The integrator could not put together what collided: {why} \
+                         What collided is left out of the changes."
+                    ),
+                });
+                self.say(Event::Changed(changes));
+                self.say(Event::TurnEnded { failure: None });
             }
         }
-        inbox.push(Event::TurnEnded { failure: None });
+    }
+
+    /// Stops the integrator: what it did is undone, and the work as it was
+    /// put together without it is offered.
+    fn stop_integrating(&mut self) {
+        let Some(integrating) = self
+            .working
+            .as_mut()
+            .and_then(|working| working.integrating.take())
+        else {
+            return;
+        };
+        if let Some(number) = integrating.worker {
+            self.dismiss(number);
+        }
+        git::restore_tree(integrating.whole.root(), &integrating.before).ok();
+        self.say(Event::AgentEnded {
+            id: self.agent(Job::Integrator),
+            how: AgentEnd::Stopped,
+            tokens: None,
+        });
+        self.say(Event::Said {
+            block: format!("plan{}-integrated", self.plans),
+            text: "Stopped: what collided is left out of the changes.".to_string(),
+        });
+        self.say(Event::Changed(integrating.changes));
+        self.say(Event::TurnEnded { failure: None });
     }
 
     fn stop(&mut self) {
@@ -978,6 +1218,10 @@ impl Conductor {
         let Some(working) = &mut self.working else {
             return;
         };
+        if working.integrating.is_some() {
+            self.stop_integrating();
+            return;
+        }
         if working.over {
             return;
         }
@@ -1009,6 +1253,12 @@ impl Conductor {
                 .tasks
                 .iter()
                 .filter_map(|task| task.worker)
+                .chain(
+                    working
+                        .integrating
+                        .as_ref()
+                        .and_then(|integrating| integrating.worker),
+                )
                 .collect();
             for number in numbers {
                 self.dismiss(number);
@@ -1103,6 +1353,73 @@ fn told(task: &plan::Task, reports: &[(String, String)], folder: &Path) -> Strin
     } else {
         "\nWhen you are done, say in a few lines what you changed."
     });
+    text
+}
+
+/// The longest part of a patch the integrator is told, in characters.
+const LONGEST_PATCH: usize = 40_000;
+
+/// A patch as the integrator is told it: as text (what is not UTF-8
+/// replaced), at most `LONGEST_PATCH` characters, cut between two of
+/// them and said to be cut.
+fn cut_patch(bytes: &[u8]) -> String {
+    let whole = String::from_utf8_lossy(bytes);
+    let mut cut: String = whole.chars().take(LONGEST_PATCH).collect();
+    if cut.len() < whole.len() {
+        cut.push_str("\n… (cut)");
+    }
+    cut
+}
+
+/// What the integrator is told: the work that is in the copy, and of
+/// each task whose work collided, what it was for, what it said, and its
+/// patch.
+fn told_integrator(working: &Working, integrating: &Integrating, folder: &Path) -> String {
+    let plan = &working.plan;
+    let mut text = format!(
+        "You are the integrator of a plan's work, in a copy of the user's project at {}. \
+         It has the work of the tasks done so far in it",
+        folder.display()
+    );
+    let done: Vec<&str> = working
+        .ended
+        .iter()
+        .filter(|place| !integrating.left.contains(place))
+        .map(|place| plan.tasks[*place].title.as_str())
+        .collect();
+    if done.is_empty() {
+        text.push_str(".\n");
+    } else {
+        text.push_str(&format!(": {}.\n", done.join(", ")));
+    }
+    if !plan.summary.is_empty() {
+        text.push_str(&format!("\nThe plan: {}\n", plan.summary));
+    }
+    text.push_str(
+        "\nThe work of these tasks could not be put in with the rest: it collides with it.\n",
+    );
+    for place in &integrating.left {
+        let task = &plan.tasks[*place];
+        let run = &working.tasks[*place];
+        text.push_str(&format!("\n### {}\n\n{}\n", task.title, task.todo));
+        if !run.report.is_empty() {
+            text.push_str(&format!("\nWhat it said it did:\n{}\n", run.report));
+        }
+        if let Some(patch) = &run.patch {
+            let cut = cut_patch(&patch.bytes);
+            text.push_str(&format!(
+                "\nIts changes, as a patch against the project as it was before any task:\n\
+                 ```diff\n{cut}\n```\n"
+            ));
+        }
+    }
+    text.push_str(
+        "\nBring the work of each into the copy, keeping what is there: where both change the \
+         same lines, make them agree with what each task was for. Then, if the project has \
+         checks you can find and run (its tests, its build), run them, and fix what the tasks \
+         broke. Change nothing else. When you are done, say in a few lines what you did and \
+         what the checks said.",
+    );
     text
 }
 

@@ -351,7 +351,7 @@ seen and tried by itself, and everything after reads it.
 9. **The changes.** *(Built.)* `integrate.rs`, the changes card, the comparison of
    a file, Apply and Discard through the editor's rules. Scenarios: a
    file open with changes, one changed on disk meanwhile, one deleted.
-10. **The integrator.** Patches that collide given to a stronger model
+10. **The integrator.** *(Built.)* Patches that collide given to a stronger model
     in the copy of the whole; the checks it is told to run.
 11. **By hand, against the real ones.** Real Claude Code and a real
     Ollama, in the real window; what was only seen offscreen listed in

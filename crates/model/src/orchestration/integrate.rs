@@ -67,6 +67,9 @@ pub struct Changes {
     /// The tasks whose work did not go in with the rest, by title, and
     /// why.
     pub left_out: Vec<(String, String)>,
+    /// The tasks whose work collided and was put in by the integrator, by
+    /// title.
+    pub settled: Vec<String>,
 }
 
 impl Changes {
@@ -76,29 +79,42 @@ impl Changes {
     }
 }
 
+/// The copy of the whole put together: the copy, what it changes, and
+/// which of the patches it was made of did not go in (their places among
+/// them).
+pub struct Together {
+    pub whole: Copy,
+    pub changes: Changes,
+    pub left: Vec<usize>,
+}
+
 /// The copy of the whole: the patches of `done` (a title and its patch
 /// each, in the order the tasks ended) put in one after another, each
 /// that does not go in taken out again and named with why. And what the
 /// whole changes.
-pub fn put_together(room: &Room, done: &[(String, &Patch)]) -> Result<(Copy, Changes), String> {
+pub fn put_together(room: &Room, done: &[(String, &Patch)]) -> Result<Together, String> {
     let whole = room.copy("whole", &[])?;
     let mut left_out = Vec::new();
-    for (title, patch) in done {
+    let mut left = Vec::new();
+    for (at, (title, patch)) in done.iter().enumerate() {
         let before = git::note_tree(whole.root()).map_err(|error| error.to_string())?;
         if let Err(error) = git::apply_patch(whole.root(), &patch.bytes) {
             git::restore_tree(whole.root(), &before).map_err(|error| error.to_string())?;
             left_out.push((title.clone(), first_line(&error.to_string())));
+            left.push(at);
         }
     }
     let files = changes_of(&whole)?;
-    Ok((
+    Ok(Together {
         whole,
-        Changes {
+        changes: Changes {
             top: room.top().to_path_buf(),
             files,
             left_out,
+            settled: Vec::new(),
         },
-    ))
+        left,
+    })
 }
 
 /// The first line of what git said, which says it.
@@ -108,7 +124,7 @@ fn first_line(said: &str) -> String {
 
 /// What the copy `copy` changed since it was made, each file with its
 /// two texts.
-fn changes_of(copy: &Copy) -> Result<Vec<FileChange>, String> {
+pub fn changes_of(copy: &Copy) -> Result<Vec<FileChange>, String> {
     let said = |error: io::Error| error.to_string();
     let base = copy.base();
     let mut files = Vec::new();
@@ -324,7 +340,9 @@ mod tests {
             .zip(&patches)
             .map(|(title, patch)| (title.to_string(), patch))
             .collect();
-        let (whole, changes) = put_together(&room, &done).unwrap();
+        let together = put_together(&room, &done).unwrap();
+        let (whole, changes) = (together.whole, together.changes);
+        assert_eq!(together.left, [3]);
         assert_eq!(
             read(&whole.folder().join("a.txt")),
             "ONE\n2\n3\n4\n5\n6\n7\nEIGHT\n"
@@ -396,7 +414,9 @@ mod tests {
         write(&task.folder().join("a.txt"), "run\n");
         fs::remove_file(task.folder().join("b.txt")).unwrap();
         let patch = task.patch().unwrap();
-        let (_, changes) = put_together(&room, &[("T".to_string(), &patch)]).unwrap();
+        let changes = put_together(&room, &[("T".to_string(), &patch)])
+            .unwrap()
+            .changes;
         write(&dir.join("a.txt"), "mine\n");
         write(&dir.join("b.txt"), "mine too\n");
         let applied = apply(&changes, &HashMap::new(), delete);

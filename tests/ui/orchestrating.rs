@@ -414,4 +414,35 @@ pub fn changes_applied_and_discarded() {
         std::fs::read_to_string(root.join("notes.txt")).unwrap(),
         notes
     );
+
+    // What the integrator put in is named first on the card, then what
+    // was left out after all.
+    let heard = norma::model::orchestration::integrate::Changes {
+        top: root.clone(),
+        files: vec![norma::model::orchestration::integrate::FileChange {
+            path: "README.md".into(),
+            before: Some(b"# Norma\n".to_vec()),
+            after: Some(b"# Norma, put together\n".to_vec()),
+        }],
+        left_out: vec![("Task late".to_string(), "It collided.".to_string())],
+        settled: vec!["Task readme".to_string()],
+    };
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(
+            vec![
+                norma::model::agent::Event::Changed(heard),
+                norma::model::agent::Event::TurnEnded { failure: None },
+            ],
+            cx,
+        )
+    });
+    let rows = changes_rows(&mut ui).expect("the card of the changes");
+    assert_eq!(rows[0], "M README.md");
+    assert!(
+        rows[1].starts_with("“Task readme” collided, and was put in by the integrator"),
+        "{rows:#?}"
+    );
+    assert!(rows[2].contains("Task late"), "{rows:#?}");
+    ui.screenshot("integrated");
+    click_changes(&mut ui, "discard");
 }

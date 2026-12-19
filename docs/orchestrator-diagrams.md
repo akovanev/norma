@@ -14,7 +14,7 @@ flowchart TD
     User([User])
     Panel["Assistant panel: message, plan card, agents, changes card"]
     Editor["Editor: open files, comparisons"]
-    Run["orchestrate/run.rs: a run, behind Session"]
+    Run["orchestration/run.rs: a run, behind Session"]
     Brain["plan.rs, schedule.rs, route.rs"]
     Rooms["room.rs, integrate.rs"]
     Sessions["agent.rs: one Session a task"]

@@ -15,7 +15,7 @@
 
 pub mod agents;
 pub mod claude;
-mod files;
+pub(crate) mod files;
 mod http;
 pub mod ollama;
 pub mod servers;
@@ -354,6 +354,11 @@ pub struct Options {
     /// What the user let be done without asking, for a provider whose
     /// tools are asked about here.
     pub leave: Leave,
+    /// The tools given to a model of Ollama's may change files (write,
+    /// replace a text, make a new file) as well as look. Only a task of
+    /// a run says so, working in a copy of the folder; never a
+    /// conversation.
+    pub writes: bool,
 }
 
 impl Options {
@@ -368,6 +373,7 @@ impl Options {
             host: None,
             history: Vec::new(),
             leave: Leave::default(),
+            writes: false,
         }
     }
 }
@@ -593,7 +599,7 @@ pub(crate) fn tool(id: &str, name: &str, input: &Value) -> Tool {
         "Bash" if only(&["command", "description"]) && text("command").is_some() => {
             (text("command").unwrap_or("").to_string(), false)
         }
-        "Write" if only(&["file_path", "content"]) && text("content").is_some() => {
+        "Write" | "Create" if only(&["file_path", "content"]) && text("content").is_some() => {
             (text("content").unwrap_or("").to_string(), false)
         }
         "Edit" if only(&["file_path", "old_string", "new_string"]) => {

@@ -613,6 +613,173 @@ pub fn working_text(path: &Path) -> io::Result<FileText> {
     }
 }
 
+// ---- Copies of a work tree, for a run of the orchestrator ----
+
+/// What the folder of each copy a run makes starts with, and so the name
+/// git keeps it by under `.git/worktrees`.
+pub const RUN_COPY: &str = "norma-";
+
+/// The top folder of the work tree `folder` is in, and where `folder` is
+/// inside it; `None` when it is in none. Blocking.
+pub fn top_of(folder: &Path) -> io::Result<Option<(PathBuf, PathBuf)>> {
+    work_tree(folder)
+}
+
+/// A commit of the work tree at `top` as it is now: its tracked files
+/// with what was changed in them, staged or not (`stash create`, which
+/// keeps it nowhere: no stash, no branch, nothing in the folder changes).
+/// The commit checked out when nothing was changed; an error for a
+/// repository with no commit yet. Blocking.
+pub fn snapshot(top: &Path) -> io::Result<String> {
+    if !has_commits(top)? {
+        return Err(io::Error::other("The repository has no commit yet."));
+    }
+    // A commit needs a name to be made by, whatever the user has set up:
+    // it is never shown, nor kept.
+    let made = run(git(top)
+        .args(["-c", "user.name=Norma", "-c", "user.email=norma@localhost"])
+        .args(["stash", "create"]))?
+    .ok_or_else(no_git)?;
+    if !made.status.success() {
+        return Err(failure(&made));
+    }
+    let commit = String::from_utf8_lossy(&made.stdout).trim().to_string();
+    if !commit.is_empty() {
+        return Ok(commit);
+    }
+    let head =
+        run(git(top).args(["rev-parse", "--verify", "HEAD^{commit}"]))?.ok_or_else(no_git)?;
+    if !head.status.success() {
+        return Err(failure(&head));
+    }
+    Ok(String::from_utf8_lossy(&head.stdout).trim().to_string())
+}
+
+/// The files of the work tree at `top` that git does not know of and
+/// does not ignore, from `top` on. Blocking.
+pub fn untracked(top: &Path) -> io::Result<Vec<PathBuf>> {
+    let listed = run(git(top).args(["ls-files", "--others", "--exclude-standard", "-z"]))?
+        .ok_or_else(no_git)?;
+    if !listed.status.success() {
+        return Err(failure(&listed));
+    }
+    Ok(listed
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(path_of)
+        .collect())
+}
+
+/// Adds a work tree of the repository at `top` at `at`, of `commit`,
+/// on no branch, with none of the repository's hooks run (`no_hooks`, an
+/// empty folder, stands for where they are). Blocking.
+pub fn add_worktree(top: &Path, at: &Path, commit: &str, no_hooks: &Path) -> io::Result<()> {
+    let mut hooks = std::ffi::OsString::from("core.hooksPath=");
+    hooks.push(no_hooks);
+    done(
+        git(top)
+            .arg("-c")
+            .arg(hooks)
+            .args(["worktree", "add", "--detach", "--quiet"])
+            .arg(at)
+            .arg(commit),
+    )
+}
+
+/// Takes the work tree at `at` out of the repository at `top`, and its
+/// folder with it, whatever is in it. Blocking.
+pub fn remove_worktree(top: &Path, at: &Path) -> io::Result<()> {
+    done(
+        git(top)
+            .args(["worktree", "remove", "--force", "--force"])
+            .arg(at),
+    )
+}
+
+/// Forgets the work trees of the repository at `top` whose folders are
+/// gone. Blocking.
+pub fn prune_worktrees(top: &Path) -> io::Result<()> {
+    done(git(top).args(["worktree", "prune"]))
+}
+
+/// Stages all there is in the work tree at `at` (what is ignored aside),
+/// and says the tree that is now. Blocking.
+pub fn note_tree(at: &Path) -> io::Result<String> {
+    done(git(at).args(["add", "--all"]))?;
+    let tree = run(git(at).arg("write-tree"))?.ok_or_else(no_git)?;
+    if !tree.status.success() {
+        return Err(failure(&tree));
+    }
+    Ok(String::from_utf8_lossy(&tree.stdout).trim().to_string())
+}
+
+/// What differs in the work tree at `at` from `tree` (what is ignored
+/// aside): a patch that binary files are whole in, and the files it
+/// changes, from the top on. Whatever the user set up for diffs, a patch
+/// is written one way. Blocking.
+pub fn patch_since(at: &Path, tree: &str) -> io::Result<(Vec<u8>, Vec<PathBuf>)> {
+    done(git(at).args(["add", "--all"]))?;
+    let plain = [
+        "diff",
+        "--cached",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-renames",
+        "--src-prefix=a/",
+        "--dst-prefix=b/",
+    ];
+    let patch = run(git(at).args(plain).arg("--binary").arg(tree))?.ok_or_else(no_git)?;
+    if !patch.status.success() {
+        return Err(failure(&patch));
+    }
+    let names =
+        run(git(at).args(plain).args(["--name-only", "-z"]).arg(tree))?.ok_or_else(no_git)?;
+    if !names.status.success() {
+        return Err(failure(&names));
+    }
+    let files = names
+        .stdout
+        .split(|byte| *byte == 0)
+        .filter(|name| !name.is_empty())
+        .map(path_of)
+        .collect();
+    Ok((patch.stdout, files))
+}
+
+/// Puts `patch` into the work tree at `at`, by three ways where it does
+/// not go in as it is (git has what it was made from). What git says is
+/// the error where it can't be put in, or only with conflicts. Nothing for
+/// an empty patch. Blocking.
+pub fn apply_patch(at: &Path, patch: &[u8]) -> io::Result<()> {
+    if patch.is_empty() {
+        return Ok(());
+    }
+    let mut child = match git(at)
+        .args(["apply", "--3way", "--whitespace=nowarn", "-"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+    {
+        Ok(child) => child,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Err(no_git()),
+        Err(error) => return Err(error),
+    };
+    // Written on a thread of its own, so that git saying a lot while it
+    // reads waits for nobody.
+    let mut stdin = child.stdin.take().ok_or_else(no_git)?;
+    let patch = patch.to_vec();
+    let writer = std::thread::spawn(move || stdin.write_all(&patch));
+    let output = child.wait_with_output()?;
+    writer.join().ok();
+    if output.status.success() {
+        Ok(())
+    } else {
+        Err(failure(&output))
+    }
+}
+
 /// A git command to run in `folder` that talks to another machine. There
 /// is no terminal to ask for a name or a password in: without one that is
 /// kept somewhere, the command fails instead of waiting for ever.
@@ -913,8 +1080,11 @@ pub fn is_status_file(path: &Path) -> bool {
         return false;
     }
     let inside: Vec<&str> = names.map(|name| name.to_str().unwrap_or("")).collect();
-    // The index and head of a linked work tree are kept one level down.
+    // The index and head of a linked work tree are kept one level down;
+    // but the copies a run makes are its own (`orchestration::room`, all
+    // named `norma-…`), and what their tasks stage is no news.
     let inside = match inside.as_slice() {
+        ["worktrees", name, ..] if name.starts_with(RUN_COPY) => return false,
         ["worktrees", _, rest @ ..] => rest,
         all => all,
     };
@@ -929,7 +1099,7 @@ pub fn is_status_file(path: &Path) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
 
     use super::*;
@@ -1299,6 +1469,8 @@ mod tests {
             "/repo/.git/hooks/pre-commit",
             "/repo/.git/worktrees/other/index.lock",
             "/repo/.git/worktrees/other/logs/HEAD",
+            "/repo/.git/worktrees/norma-1a2b-login/index",
+            "/repo/.git/worktrees/norma-1a2b-login/HEAD",
             "/repo/.gitignore",
             "/repo/src/index",
             "/repo/HEAD",
@@ -1312,7 +1484,7 @@ mod tests {
     // From here on, real repositories.
 
     /// Runs git in `folder` as the tests' own user; says whether it worked.
-    fn run_git(folder: &Path, args: &[&str]) -> bool {
+    pub(crate) fn run_git(folder: &Path, args: &[&str]) -> bool {
         let output = git(folder)
             .args(["-c", "user.name=Norma Test"])
             .args(["-c", "user.email=test@norma.invalid"])
@@ -1324,11 +1496,11 @@ mod tests {
     }
 
     /// Runs git in `folder`, which must work.
-    fn do_git(folder: &Path, args: &[&str]) {
+    pub(crate) fn do_git(folder: &Path, args: &[&str]) {
         assert!(run_git(folder, args), "git {args:?}");
     }
 
-    fn write(path: &Path, text: &str) {
+    pub(crate) fn write(path: &Path, text: &str) {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(path, text).unwrap();
     }
@@ -1336,7 +1508,7 @@ mod tests {
     /// An empty folder for the test `name`; `None`, with a note, when there
     /// is no git to test with. As the app holds its folders: without
     /// symbolic links.
-    fn temp_dir(name: &str) -> Option<PathBuf> {
+    pub(crate) fn temp_dir(name: &str) -> Option<PathBuf> {
         if run(Command::new("git").arg("--version")).unwrap().is_none() {
             eprintln!("git is not installed: `{name}` is not tested");
             return None;
@@ -1349,7 +1521,7 @@ mod tests {
 
     /// A repository for the test `name`, on the branch `main`, without a
     /// commit.
-    fn empty_repo(name: &str) -> Option<PathBuf> {
+    pub(crate) fn empty_repo(name: &str) -> Option<PathBuf> {
         let dir = temp_dir(name)?;
         do_git(&dir, &["init", "--quiet", "--initial-branch=main"]);
         Some(dir)
@@ -1357,7 +1529,7 @@ mod tests {
 
     /// A repository for the test `name` with `files` (path and text) in its
     /// one commit.
-    fn repo(name: &str, files: &[(&str, &str)]) -> Option<PathBuf> {
+    pub(crate) fn repo(name: &str, files: &[(&str, &str)]) -> Option<PathBuf> {
         let dir = empty_repo(name)?;
         for (path, text) in files {
             write(&dir.join(path), text);
@@ -1366,7 +1538,7 @@ mod tests {
         Some(dir)
     }
 
-    fn commit_all(dir: &Path, message: &str) {
+    pub(crate) fn commit_all(dir: &Path, message: &str) {
         do_git(dir, &["add", "--all"]);
         do_git(dir, &["commit", "--quiet", "--message", message]);
     }

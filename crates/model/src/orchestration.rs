@@ -28,6 +28,11 @@
 //! Norma starts it; a part of it that can't be understood is passed over,
 //! and the rest is kept.
 
+pub mod plan;
+pub mod room;
+pub mod route;
+pub mod schedule;
+
 use std::{
     fs, io,
     path::PathBuf,

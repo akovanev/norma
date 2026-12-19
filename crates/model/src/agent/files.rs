@@ -1,19 +1,25 @@
 //! What a model with no tools of its own is given to look at the open
-//! folder with: listing a folder, reading a file, looking for some text.
-//! Nothing here changes anything, and nothing outside the folder is
-//! reached: a path is followed through its links first, and refused if it
-//! ends up elsewhere. What may hold secrets is told by its name
+//! folder with: listing a folder, reading a file, looking for some text;
+//! and, only where it is told it may (a task of a run, in a copy of the
+//! folder: `writes`), writing a file, replacing a text in one, and
+//! making a new one. Nothing outside the folder is reached: a path is
+//! followed through its links first, and refused if it ends up
+//! elsewhere; a new file's path has no `..`, and the part of it that is
+//! there is followed so. What may hold secrets is told by its name
 //! ([`is_secret`]): a use that reaches it says so, and a search of a
 //! folder passes it over. Blocking.
 
 use std::{
-    fs,
+    ffi::OsStr,
+    fs::{self, OpenOptions},
+    io::{ErrorKind, Write},
     path::{Component, Path, PathBuf},
 };
 
 use serde_json::{Value, json};
 
-use crate::file_list;
+use super::Asks;
+use crate::{file_list, file_ops};
 
 /// No more of a file than this is read to a model, in bytes.
 const MOST_READ: usize = 100_000;
@@ -26,8 +32,9 @@ const MOST_FOUND: usize = 100;
 /// The longest line a search shows, in characters.
 const LONGEST_LINE: usize = 200;
 
-/// The tools, as a model is told of them (`tools` of Ollama's chat).
-pub(crate) fn offered() -> Value {
+/// The tools, as a model is told of them (`tools` of Ollama's chat):
+/// with `writes`, those that change files too.
+pub(crate) fn offered(writes: bool) -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
             "type": "function",
@@ -43,7 +50,8 @@ pub(crate) fn offered() -> Value {
         })
     };
     let path = |what: &str| json!({"type": "string", "description": what});
-    json!([
+    let words = |what: &str| json!({"type": "string", "description": what});
+    let mut tools = json!([
         tool(
             "list_folder",
             "List the files and folders in a folder of the user's project. \
@@ -67,7 +75,44 @@ pub(crate) fn offered() -> Value {
             }),
             &["pattern"],
         ),
-    ])
+    ]);
+    if writes && let Some(tools) = tools.as_array_mut() {
+        tools.extend([
+            tool(
+                "edit_file",
+                "Replace a piece of text in a file of the user's project with \
+                 another. The text to replace must be in the file exactly once, \
+                 as it is there: give enough of what is around it.",
+                json!({
+                    "path": path("The file, from the project's folder on."),
+                    "old_text": words("The text to replace, exactly as it is in the file."),
+                    "new_text": words("What to put in its place."),
+                }),
+                &["path", "old_text", "new_text"],
+            ),
+            tool(
+                "write_file",
+                "Replace all of what is in a file of the user's project. \
+                 For a small change, edit_file is better.",
+                json!({
+                    "path": path("The file, from the project's folder on."),
+                    "content": words("All of the file's new text."),
+                }),
+                &["path", "content"],
+            ),
+            tool(
+                "create_file",
+                "Make a new file in the user's project, with the folders it \
+                 is in. A file that is there already is not replaced.",
+                json!({
+                    "path": path("The new file, from the project's folder on."),
+                    "content": words("Its text."),
+                }),
+                &["path", "content"],
+            ),
+        ]);
+    }
+    tools
 }
 
 /// What a call does.
@@ -76,6 +121,21 @@ enum Kind {
     List,
     Read,
     Search(String),
+    /// All of the file's text replaced by this.
+    Write(String),
+    /// A new file with this text.
+    Create(String),
+    /// The one place `old` is in the file replaced by `new`.
+    Edit {
+        old: String,
+        new: String,
+    },
+}
+
+impl Kind {
+    fn changes(&self) -> bool {
+        matches!(self, Kind::Write(_) | Kind::Create(_) | Kind::Edit { .. })
+    }
 }
 
 /// A use of one of the tools that may be made: where it reaches is known
@@ -146,9 +206,20 @@ pub(crate) fn is_secret(path: &Path) -> bool {
 }
 
 /// The use of the tool `name` with `arguments` in `folder`, or why it
-/// can't be made.
-pub(crate) fn prepare(folder: &Path, name: &str, arguments: &Value) -> Result<Call, String> {
+/// can't be made. With `writes`, the tools that change files are there
+/// too; without, there is no such tool.
+pub(crate) fn prepare(
+    folder: &Path,
+    name: &str,
+    arguments: &Value,
+    writes: bool,
+) -> Result<Call, String> {
     let text = |field: &str| arguments.get(field).and_then(Value::as_str);
+    let content = || {
+        text("content")
+            .map(str::to_string)
+            .ok_or_else(|| "No content was given.".to_string())
+    };
     let (kind, title) = match name {
         "list_folder" => (Kind::List, "List"),
         "read_file" => (Kind::Read, "Read"),
@@ -159,19 +230,38 @@ pub(crate) fn prepare(folder: &Path, name: &str, arguments: &Value) -> Result<Ca
             }
             (Kind::Search(pattern.to_string()), "Search")
         }
+        "write_file" if writes => (Kind::Write(content()?), "Write"),
+        "create_file" if writes => (Kind::Create(content()?), "Create"),
+        "edit_file" if writes => {
+            let old = text("old_text").unwrap_or("");
+            if old.is_empty() {
+                return Err("No text to replace was given.".to_string());
+            }
+            let Some(new) = text("new_text") else {
+                return Err("No text to put in its place was given.".to_string());
+            };
+            let (old, new) = (old.to_string(), new.to_string());
+            (Kind::Edit { old, new }, "Edit")
+        }
         _ => return Err(format!("There is no tool called {name}.")),
     };
     let given = text("path").unwrap_or("");
-    if kind == Kind::Read && given.is_empty() {
+    if (kind == Kind::Read || kind.changes()) && given.is_empty() {
         return Err("No file was named.".to_string());
     }
     let root = folder
         .canonicalize()
         .map_err(|_| "The folder is no longer there.".to_string())?;
-    let target = root
-        .join(given)
-        .canonicalize()
-        .map_err(|_| format!("There is no {given} in the folder."))?;
+    let target = match &kind {
+        Kind::Create(_) => place_new(&root, folder, given)?,
+        Kind::Write(_) | Kind::Edit { .. } => root.join(given).canonicalize().map_err(|_| {
+            format!("There is no {given} in the folder; create_file makes a new file.")
+        })?,
+        _ => root
+            .join(given)
+            .canonicalize()
+            .map_err(|_| format!("There is no {given} in the folder."))?,
+    };
     let Ok(inside) = target.strip_prefix(&root) else {
         return Err(format!("{given} is outside the open folder."));
     };
@@ -195,8 +285,17 @@ pub(crate) fn prepare(folder: &Path, name: &str, arguments: &Value) -> Result<Ca
             asked
         });
     let secret = is_secret(inside) || is_secret(asked);
+    // A change is shown in the shape Claude Code's Write and Edit have,
+    // so its card draws the text (and an edit as what goes and what
+    // comes), all of it, before it is allowed.
     let shown = match &kind {
         Kind::Search(pattern) => json!({"pattern": pattern, "path": path}),
+        Kind::Write(content) | Kind::Create(content) => {
+            json!({"file_path": path, "content": content})
+        }
+        Kind::Edit { old, new } => {
+            json!({"file_path": path, "old_string": old, "new_string": new})
+        }
         _ => json!({"path": path}),
     };
     Ok(Call {
@@ -209,11 +308,85 @@ pub(crate) fn prepare(folder: &Path, name: &str, arguments: &Value) -> Result<Ca
     })
 }
 
+/// Where the new file `given` would be made in the folder `root` (with
+/// its links followed; `folder` as it is named where it is open), or why
+/// it can't be: its path has a `..` or leaves the folder, the part of it
+/// that is there leads out through a link or is a file, a name can't be
+/// one, or the file is there already.
+fn place_new(root: &Path, folder: &Path, given: &str) -> Result<PathBuf, String> {
+    let asked = Path::new(given);
+    let relative = asked
+        .strip_prefix(folder)
+        .or_else(|_| asked.strip_prefix(root))
+        .unwrap_or(asked);
+    let plain = relative
+        .components()
+        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
+    if !plain {
+        return Err(format!(
+            "{given} is outside the open folder, or goes up through ..: give the path from \
+             the project's folder on."
+        ));
+    }
+    let full = root.join(relative);
+    // The deepest part of it that is there, and the names after it.
+    let mut there = full.as_path();
+    let mut rest: Vec<&OsStr> = Vec::new();
+    while fs::symlink_metadata(there).is_err() {
+        let (Some(name), Some(parent)) = (there.file_name(), there.parent()) else {
+            return Err(format!("{given} can't be made."));
+        };
+        rest.push(name);
+        there = parent;
+    }
+    if rest.is_empty() {
+        return Err(format!(
+            "{given} is there already; write_file or edit_file change a file that is."
+        ));
+    }
+    let real = there
+        .canonicalize()
+        .map_err(|_| format!("{given} can't be made: a link on its way leads nowhere."))?;
+    if !real.starts_with(root) {
+        return Err(format!("{given} is outside the open folder."));
+    }
+    if !real.is_dir() {
+        return Err(format!(
+            "{given} can't be made: {} is a file.",
+            there.display()
+        ));
+    }
+    let mut place = real;
+    for name in rest.into_iter().rev() {
+        let name = name.to_string_lossy();
+        file_ops::validate_name(&name).map_err(|why| format!("{given} can't be made: {why}"))?;
+        place.push(&*name);
+    }
+    Ok(place)
+}
+
 impl Call {
     /// The folder it looks in, with every link followed: what the
     /// user's leave is kept for.
     pub(crate) fn root(&self) -> &Path {
         &self.root
+    }
+
+    /// Whether it changes a file.
+    pub(crate) fn changes(&self) -> bool {
+        self.kind.changes()
+    }
+
+    /// What the user's leave comes to: each time for what may hold
+    /// secrets and for a change, once for the folder for a look.
+    pub(crate) fn asks(&self) -> Asks {
+        if self.secret {
+            Asks::Secret
+        } else if self.changes() {
+            Asks::Once
+        } else {
+            Asks::Folder
+        }
     }
 
     /// Does it: what the model is answered, or what went wrong.
@@ -222,8 +395,81 @@ impl Call {
             Kind::List => list(&self.target),
             Kind::Read => read(&self.target),
             Kind::Search(pattern) => Ok(search(&self.root, &self.target, pattern)),
+            Kind::Write(content) => write(&self.target, content),
+            Kind::Create(content) => create(&self.target, content),
+            Kind::Edit { old, new } => edit(&self.target, old, new),
         }
     }
+}
+
+/// How many lines `text` is, as it is said.
+fn lines(text: &str) -> String {
+    match text.lines().count() {
+        1 => "1 line".to_string(),
+        count => format!("{count} lines"),
+    }
+}
+
+fn write(file: &Path, content: &str) -> Result<String, String> {
+    if !file.is_file() {
+        return Err("That is a folder, not a file.".to_string());
+    }
+    file_ops::write_file(file, content.as_bytes()).map_err(|error| error.to_string())?;
+    Ok(format!("Wrote the file: {}.", lines(content)))
+}
+
+fn create(file: &Path, content: &str) -> Result<String, String> {
+    if let Some(folder) = file.parent() {
+        fs::create_dir_all(folder).map_err(|error| error.to_string())?;
+    }
+    // `create_new` refuses what is there, made since it was asked.
+    let mut made = OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(file)
+        .map_err(|error| match error.kind() {
+            ErrorKind::AlreadyExists => "It is there already; it was left as it is.".to_string(),
+            _ => error.to_string(),
+        })?;
+    made.write_all(content.as_bytes())
+        .map_err(|error| error.to_string())?;
+    Ok(format!("Made the file: {}.", lines(content)))
+}
+
+/// `text` with its line breaks as `\r\n`.
+fn with_crlf(text: &str) -> String {
+    text.replace("\r\n", "\n").replace('\n', "\r\n")
+}
+
+/// Replaces the one place `old` is in `file` with `new`; everything else
+/// stays byte for byte. In a file whose lines end in `\r\n`, a text
+/// given with `\n` alone is taken as it would be written there.
+fn edit(file: &Path, old: &str, new: &str) -> Result<String, String> {
+    let text = text_of(file)?;
+    let (old, new) = if !text.contains(old) && text.contains("\r\n") && old.contains('\n') {
+        (with_crlf(old), with_crlf(new))
+    } else {
+        (old.to_string(), new.to_string())
+    };
+    match text.matches(&old).count() {
+        0 => {
+            return Err(
+                "The text to replace is not in the file: read it again, and give the text \
+                 as it is there."
+                    .to_string(),
+            );
+        }
+        1 => {}
+        count => {
+            return Err(format!(
+                "The text to replace is in the file {count} times: give more of what is \
+                 around it, so that it is there once."
+            ));
+        }
+    }
+    let changed = text.replacen(&old, &new, 1);
+    file_ops::write_file(file, changed.as_bytes()).map_err(|error| error.to_string())?;
+    Ok("Replaced it.".to_string())
 }
 
 fn list(folder: &Path) -> Result<String, String> {
@@ -364,7 +610,12 @@ pub(crate) mod tests {
     }
 
     fn run(folder: &Path, name: &str, arguments: Value) -> Result<String, String> {
-        prepare(folder, name, &arguments)?.run()
+        prepare(folder, name, &arguments, false)?.run()
+    }
+
+    /// Uses a tool that may change files.
+    fn change(folder: &Path, name: &str, arguments: Value) -> Result<String, String> {
+        prepare(folder, name, &arguments, true)?.run()
     }
 
     #[test]
@@ -405,13 +656,19 @@ pub(crate) mod tests {
     fn what_is_shown_is_the_path_in_full() {
         let dir = project("shown");
         let root = dir.join("project");
-        let call = prepare(&root, "read_file", &json!({"path": "src/../README.md"})).unwrap();
+        let call = prepare(
+            &root,
+            "read_file",
+            &json!({"path": "src/../README.md"}),
+            false,
+        )
+        .unwrap();
         assert_eq!(call.title, "Read");
         assert_eq!(
             call.shown,
             json!({"path": root.join("README.md").to_string_lossy()})
         );
-        let call = prepare(&root, "search_text", &json!({"pattern": "x"})).unwrap();
+        let call = prepare(&root, "search_text", &json!({"pattern": "x"}), false).unwrap();
         assert_eq!(
             call.shown,
             json!({"pattern": "x", "path": root.to_string_lossy()})
@@ -527,7 +784,7 @@ pub(crate) mod tests {
         fs::create_dir_all(root.join(".ssh")).unwrap();
         fs::write(root.join(".ssh/config"), "Host norma\n").unwrap();
         let secret =
-            |name: &str, arguments: Value| prepare(&root, name, &arguments).unwrap().secret;
+            |name: &str, arguments: Value| prepare(&root, name, &arguments, false).unwrap().secret;
         assert!(secret("read_file", json!({"path": ".env"})));
         assert!(secret("read_file", json!({"path": "src/../.env"})));
         assert!(secret(
@@ -642,5 +899,378 @@ pub(crate) mod tests {
         let found = found.unwrap();
         assert_eq!(found.lines().count(), MOST_FOUND + 1);
         assert!(found.ends_with("… and more"));
+    }
+
+    #[test]
+    fn nothing_changes_files_unless_it_may() {
+        let dir = project("no-writes");
+        let root = dir.join("project");
+        let names = |tools: Value| -> Vec<String> {
+            tools
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|tool| tool["function"]["name"].as_str().unwrap().to_string())
+                .collect()
+        };
+        assert_eq!(
+            names(offered(false)),
+            ["list_folder", "read_file", "search_text"]
+        );
+        assert_eq!(
+            names(offered(true)),
+            [
+                "list_folder",
+                "read_file",
+                "search_text",
+                "edit_file",
+                "write_file",
+                "create_file"
+            ]
+        );
+        for (name, arguments) in [
+            (
+                "write_file",
+                json!({"path": "README.md", "content": "gone"}),
+            ),
+            ("create_file", json!({"path": "new.txt", "content": "new"})),
+            (
+                "edit_file",
+                json!({"path": "README.md", "old_text": "Norma", "new_text": "x"}),
+            ),
+        ] {
+            assert_eq!(
+                run(&root, name, arguments).unwrap_err(),
+                format!("There is no tool called {name}.")
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "# Norma\nA small édítor.\n"
+        );
+        assert!(!root.join("new.txt").exists());
+    }
+
+    #[test]
+    fn a_file_is_written_whole() {
+        let dir = project("write");
+        let root = dir.join("project");
+        let call = prepare(
+            &root,
+            "write_file",
+            &json!({"path": "src/main.rs", "content": "fn main() {}\n"}),
+            true,
+        )
+        .unwrap();
+        // What is asked shows the path in full and all of the text, as
+        // Claude Code's Write is shown; it is asked each time.
+        assert_eq!(call.title, "Write");
+        assert_eq!(
+            call.shown,
+            json!({"file_path": root.join("src/main.rs").to_string_lossy(), "content": "fn main() {}\n"})
+        );
+        assert_eq!(call.asks(), Asks::Once);
+        assert!(call.changes());
+        let tool = crate::agent::tool("w", call.title, &call.shown);
+        assert_eq!(tool.detail, "fn main() {}\n");
+        assert_eq!(call.run().unwrap(), "Wrote the file: 1 line.");
+        assert_eq!(
+            fs::read_to_string(root.join("src/main.rs")).unwrap(),
+            "fn main() {}\n"
+        );
+        // A file that is not there is made by create_file, not this.
+        assert_eq!(
+            change(
+                &root,
+                "write_file",
+                json!({"path": "nope.rs", "content": "x"})
+            )
+            .unwrap_err(),
+            "There is no nope.rs in the folder; create_file makes a new file."
+        );
+        assert_eq!(
+            change(&root, "write_file", json!({"path": "src", "content": "x"})).unwrap_err(),
+            "That is a folder, not a file."
+        );
+        assert_eq!(
+            change(&root, "write_file", json!({"path": "README.md"})).unwrap_err(),
+            "No content was given."
+        );
+        assert_eq!(
+            change(&root, "write_file", json!({"content": "x"})).unwrap_err(),
+            "No file was named."
+        );
+    }
+
+    #[test]
+    fn a_text_is_replaced_where_it_is_once() {
+        let dir = project("edit");
+        let root = dir.join("project");
+        fs::write(
+            root.join("src/lib.rs"),
+            "fn a() {}\r\nfn b() {}\r\n// twice\r\n// twice\r\nfn é() {}\r\n",
+        )
+        .unwrap();
+        let call = prepare(
+            &root,
+            "edit_file",
+            &json!({"path": "src/lib.rs", "old_text": "fn a() {}", "new_text": "fn a() { 1 }"}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(call.title, "Edit");
+        assert_eq!(call.asks(), Asks::Once);
+        // Shown as what goes and what comes.
+        let tool = crate::agent::tool("e", call.title, &call.shown);
+        assert!(tool.is_diff);
+        assert_eq!(tool.detail, "- fn a() {}\n+ fn a() { 1 }");
+        assert_eq!(call.run().unwrap(), "Replaced it.");
+        // Lines of several given with \n alone, in a file of \r\n:
+        // taken as they are written there, and the rest byte for byte.
+        assert_eq!(
+            change(
+                &root,
+                "edit_file",
+                json!({"path": "src/lib.rs", "old_text": "fn b() {}\n// twice\n// twice", "new_text": "fn b() {}\n// once"}),
+            )
+            .unwrap(),
+            "Replaced it."
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/lib.rs")).unwrap(),
+            "fn a() { 1 }\r\nfn b() {}\r\n// once\r\nfn é() {}\r\n"
+        );
+        fs::write(root.join("src/twice.rs"), "x();\nx();\n").unwrap();
+        assert_eq!(
+            change(
+                &root,
+                "edit_file",
+                json!({"path": "src/twice.rs", "old_text": "x();", "new_text": "y();"}),
+            )
+            .unwrap_err(),
+            "The text to replace is in the file 2 times: give more of what is around it, \
+             so that it is there once."
+        );
+        assert_eq!(
+            change(
+                &root,
+                "edit_file",
+                json!({"path": "src/twice.rs", "old_text": "z();", "new_text": "y();"}),
+            )
+            .unwrap_err(),
+            "The text to replace is not in the file: read it again, and give the text as it \
+             is there."
+        );
+        assert_eq!(
+            fs::read_to_string(root.join("src/twice.rs")).unwrap(),
+            "x();\nx();\n"
+        );
+        assert_eq!(
+            change(
+                &root,
+                "edit_file",
+                json!({"path": "src/twice.rs", "old_text": "", "new_text": "y"}),
+            )
+            .unwrap_err(),
+            "No text to replace was given."
+        );
+        assert_eq!(
+            change(
+                &root,
+                "edit_file",
+                json!({"path": "src/twice.rs", "old_text": "x"})
+            )
+            .unwrap_err(),
+            "No text to put in its place was given."
+        );
+        // A text put in place of nothing at all is taken away.
+        change(
+            &root,
+            "edit_file",
+            json!({"path": "src/twice.rs", "old_text": "x();\nx();\n", "new_text": ""}),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(root.join("src/twice.rs")).unwrap(), "");
+        // A file that is not text is not edited.
+        assert_eq!(
+            change(
+                &root,
+                "edit_file",
+                json!({"path": "logo.png", "old_text": "a", "new_text": "b"}),
+            )
+            .unwrap_err(),
+            "The file is not text."
+        );
+    }
+
+    #[test]
+    fn a_new_file_is_made_with_its_folders_and_nothing_is_replaced() {
+        let dir = project("create");
+        let root = dir.join("project");
+        let call = prepare(
+            &root,
+            "create_file",
+            &json!({"path": "src/ui/login.rs", "content": "// вход\n"}),
+            true,
+        )
+        .unwrap();
+        assert_eq!(call.title, "Create");
+        assert_eq!(call.asks(), Asks::Once);
+        assert_eq!(
+            call.shown["file_path"],
+            root.join("src/ui/login.rs").to_string_lossy().as_ref()
+        );
+        let tool = crate::agent::tool("c", call.title, &call.shown);
+        assert_eq!(tool.detail, "// вход\n");
+        assert_eq!(call.run().unwrap(), "Made the file: 1 line.");
+        assert_eq!(
+            fs::read_to_string(root.join("src/ui/login.rs")).unwrap(),
+            "// вход\n"
+        );
+        // A file that is there is not replaced, nor a folder.
+        for path in ["README.md", "src/ui/login.rs", "src"] {
+            assert_eq!(
+                change(&root, "create_file", json!({"path": path, "content": "x"})).unwrap_err(),
+                format!("{path} is there already; write_file or edit_file change a file that is.")
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "# Norma\nA small édítor.\n"
+        );
+        // Nor made under a file.
+        let under = change(
+            &root,
+            "create_file",
+            json!({"path": "README.md/x.txt", "content": "x"}),
+        )
+        .unwrap_err();
+        assert!(under.ends_with("README.md is a file."), "{under}");
+        // A path in full inside the folder is taken.
+        let full = root.join("docs/plan.md");
+        change(
+            &root,
+            "create_file",
+            json!({"path": full.to_string_lossy(), "content": "plan"}),
+        )
+        .unwrap();
+        assert_eq!(fs::read_to_string(&full).unwrap(), "plan");
+        // Made between asking and doing, it is left as it is.
+        let late = prepare(
+            &root,
+            "create_file",
+            &json!({"path": "late.txt", "content": "mine"}),
+            true,
+        )
+        .unwrap();
+        fs::write(root.join("late.txt"), "theirs").unwrap();
+        assert_eq!(
+            late.run().unwrap_err(),
+            "It is there already; it was left as it is."
+        );
+        assert_eq!(fs::read_to_string(root.join("late.txt")).unwrap(), "theirs");
+    }
+
+    #[test]
+    fn nothing_is_changed_outside_the_folder() {
+        let dir = project("outside-writes");
+        let root = dir.join("project");
+        let outside = dir.join("secret.txt");
+        for path in [
+            "../x.txt",
+            "src/../../x.txt",
+            "/tmp/norma-x.txt",
+            "a/../b.txt",
+        ] {
+            let refused =
+                change(&root, "create_file", json!({"path": path, "content": "x"})).unwrap_err();
+            assert!(refused.contains("is outside the open folder"), "{refused}");
+        }
+        for name in ["write_file", "edit_file"] {
+            let refused = change(
+                &root,
+                name,
+                json!({"path": "../secret.txt", "content": "x", "old_text": "outside", "new_text": "x"}),
+            )
+            .unwrap_err();
+            assert!(
+                refused.ends_with("is outside the open folder."),
+                "{refused}"
+            );
+        }
+        #[cfg(unix)]
+        {
+            // Through a link to a file outside, or a folder outside.
+            std::os::unix::fs::symlink(&outside, root.join("link.txt")).unwrap();
+            std::os::unix::fs::symlink(&dir, root.join("up")).unwrap();
+            assert!(
+                change(
+                    &root,
+                    "write_file",
+                    json!({"path": "link.txt", "content": "x"})
+                )
+                .is_err()
+            );
+            let refused = change(
+                &root,
+                "create_file",
+                json!({"path": "up/new.txt", "content": "x"}),
+            )
+            .unwrap_err();
+            assert_eq!(refused, "up/new.txt is outside the open folder.");
+            assert!(!dir.join("new.txt").exists());
+            // A link inside to a file inside is written through, and stays
+            // a link.
+            std::os::unix::fs::symlink(root.join("README.md"), root.join("readme-link")).unwrap();
+            change(
+                &root,
+                "write_file",
+                json!({"path": "readme-link", "content": "through"}),
+            )
+            .unwrap();
+            assert_eq!(
+                fs::read_to_string(root.join("README.md")).unwrap(),
+                "through"
+            );
+            assert!(
+                fs::symlink_metadata(root.join("readme-link"))
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
+        }
+        assert_eq!(fs::read_to_string(&outside).unwrap(), "outside");
+    }
+
+    #[test]
+    fn a_change_to_what_may_hold_secrets_is_asked_as_one() {
+        let dir = project("secret-writes");
+        let root = dir.join("project");
+        fs::write(root.join(".env"), "KEY=1\n").unwrap();
+        let asks =
+            |name: &str, arguments: Value| prepare(&root, name, &arguments, true).unwrap().asks();
+        assert_eq!(
+            asks("write_file", json!({"path": ".env", "content": "KEY=2"})),
+            Asks::Secret
+        );
+        assert_eq!(
+            asks(
+                "edit_file",
+                json!({"path": ".env", "old_text": "1", "new_text": "2"})
+            ),
+            Asks::Secret
+        );
+        assert_eq!(
+            asks(
+                "create_file",
+                json!({"path": "keys/server.pem", "content": "x"})
+            ),
+            Asks::Secret
+        );
+        // A look is asked once for the folder.
+        assert_eq!(
+            asks("read_file", json!({"path": "README.md"})),
+            Asks::Folder
+        );
     }
 }

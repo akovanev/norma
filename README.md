@@ -22,6 +22,8 @@ beside it, and the agents at work listed under the sessions](assets/screenshots/
 - **Answers link into the code**: click a path or a name to open the file
   or jump to where it's declared.
 - **Local models via Ollama**, with read-only access to the folder.
+- **Model chains**: let Claude Code hand simple tasks to a local model, with
+  a fallback model if it fails ([how it works](docs/model-chains.md)).
 - Slash commands, effort level, pasted screenshots, export to Markdown/PDF.
 
 ## Status

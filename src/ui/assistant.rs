@@ -10,6 +10,7 @@
 //! first message, never by opening a folder or the panel.
 
 mod agents;
+mod chains;
 mod commands;
 mod composer;
 mod effort;
@@ -38,6 +39,10 @@ use gpui::{
 };
 
 pub use self::agents::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT};
+pub use self::chains::{
+    CHAIN_BUTTON_WIDTH, CHAIN_ROW_HEIGHT, CHAINS_ENTRY_HEIGHT, ENTRY_LINE_HEIGHT, FORM_ROW_HEIGHT,
+    Slot,
+};
 pub use self::commands::COMMAND_ROWS;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 pub use self::servers::{
@@ -388,6 +393,17 @@ pub struct AssistantPanel {
     /// how hard it was told to think.
     chosen: Option<Model>,
     chosen_effort: Option<String>,
+    /// The chains of models the user made, and where they are kept
+    /// (`chains.rs`).
+    chains: chains::ChainList,
+    /// The sheet of them, open over the assistant, and the keyboard
+    /// focus of its fields.
+    chains_sheet: Option<chains::ChainsSheet>,
+    chains_focus: FocusHandle,
+    /// Norma's own MCP server, through which Claude Code hands tasks to
+    /// the chains: started by the first conversation of Claude Code's
+    /// that begins while there are chains, and kept until quitting.
+    delegate: Option<agent::delegate::Server>,
     /// Agents, under the sessions, shows what it lists.
     agents_open: bool,
     /// The agent chosen in a list of them: its conversation, and the
@@ -453,6 +469,7 @@ impl AssistantPanel {
                 chat.session = None;
             }
             this.servers = None;
+            this.delegate = None;
             async {}
         })
         .detach();
@@ -474,6 +491,10 @@ impl AssistantPanel {
             command_seen: None,
             chosen: None,
             chosen_effort: None,
+            chains: chains::ChainList::default(),
+            chains_sheet: None,
+            chains_focus: cx.focus_handle(),
+            delegate: None,
             agents_open: false,
             agent_chosen: None,
             menu: None,
@@ -952,6 +973,7 @@ impl AssistantPanel {
     /// leaves a new one behind.
     fn remove_chat(&mut self, index: usize) {
         let id = self.chats[index].id;
+        self.end_delegated(id);
         let shown = self.shown().map(|chat| chat.id);
         self.chats.retain(|chat| {
             chat.id != id && chat.agent_of.as_ref().is_none_or(|of| of.parent != id)
@@ -1131,6 +1153,12 @@ impl AssistantPanel {
     /// Starts the provider of the conversation at `index`, and hears
     /// from it. Or says why it is not started.
     fn start(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        // Claude Code is told where Norma's own server is, while there
+        // are chains to hand tasks to.
+        let mcp_config = match self.chats[index].provider {
+            Provider::Claude => self.delegate_config(self.chats[index].id.0),
+            Provider::Ollama => None,
+        };
         let chat = &self.chats[index];
         let mut options = Options::new(chat.provider);
         options.model = chat.model.as_ref().map(|model| model.id.clone());
@@ -1142,6 +1170,7 @@ impl AssistantPanel {
         // What was said before, but not what was just said, which is sent.
         options.history = chat.said_before();
         options.leave = self.leave.clone();
+        options.mcp_config = mcp_config;
         let stands_in = match chat.provider {
             Provider::Claude => options.program.is_some(),
             Provider::Ollama => options.host.is_some(),
@@ -1407,6 +1436,9 @@ impl AssistantPanel {
                 return true;
             }
             Event::Ended { why } => {
+                if let Some(server) = &self.delegate {
+                    server.forget(chat.id.0);
+                }
                 chat.session = None;
                 chat._woken = None;
                 chat.settle(None);
@@ -1436,11 +1468,16 @@ impl AssistantPanel {
     /// and the agents at work for it.
     pub fn stop(&mut self, cx: &mut Context<Self>) {
         let now = cx.background_executor().now();
-        let Some(chat) = self.shown_mut() else {
+        let delegate = self.delegate.as_ref();
+        let Some(chat) = self.chats.get_mut(self.active) else {
             return;
         };
         if !chat.active() || chat.stopping {
             return;
+        }
+        // What it handed to a chain is stopped too.
+        if let Some(server) = delegate {
+            server.cancel(chat.id.0);
         }
         // No turn is under way, only agents left at work in the
         // background: they are stopped, and say so themselves.
@@ -1743,6 +1780,12 @@ impl AssistantPanel {
         if matches!(self.claude, Offers::Unknown | Offers::Failed(_)) {
             self.ask_claude(cx);
         }
+        self.ask_ollama(cx);
+    }
+
+    /// Asks Ollama for its models, on a background thread, each time: it
+    /// may have been started since.
+    fn ask_ollama(&mut self, cx: &mut Context<Self>) {
         if self.ollama_host.is_none() && !self.installed {
             self.ollama = Offers::Failed(OLLAMA_NOT_ASKED.to_string());
             return;
@@ -3286,6 +3329,7 @@ impl Render for AssistantPanel {
         self.spots.borrow_mut().clear();
         self.refresh_commands(cx);
         self.drop_stale_servers(window, cx);
+        self.drop_stale_chains(window, cx);
         let panel = div()
             .size_full()
             .flex()
@@ -3309,6 +3353,10 @@ impl Render for AssistantPanel {
         // what was said and of the message.
         if self.shown_servers().is_some() {
             return panel.child(self.render_servers(window, cx)).children(menu);
+        }
+        // So is the sheet of the chains of models.
+        if self.shown_chains().is_some() {
+            return panel.child(self.render_chains(window, cx)).children(menu);
         }
         let Some(chat) = self.shown() else {
             return panel;

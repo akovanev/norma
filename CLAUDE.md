@@ -146,6 +146,14 @@ both (`default-members`).
     `agent/files.rs` is the tools such a model is given to look at the
     open folder with (list a folder, read a file, look for text), which
     change nothing and reach nothing outside it. Blocking.
+    `agent/delegate.rs` is Norma's own MCP server (`Server`), through
+    which Claude Code hands a chain a task: Streamable HTTP with plain
+    JSON answers on `127.0.0.1`, one tool, `delegate` (a chain's name and
+    the task), a key for each conversation (`key_for`, `config` for
+    `--mcp-config`), the chain's models asked in order over Ollama's
+    HTTP (one request each, `stream: false`, hung up on to stop), tasks
+    stopped by caller, by chain or by Claude Code's
+    `notifications/cancelled`. Blocking, on threads of its own.
     `agent/servers.rs` is the MCP servers a provider runs (`Server`: a
     name, where it is set up, how it is doing, how many tools; never how
     it is reached), listed under their headings and filtered (`groups`),
@@ -157,6 +165,14 @@ both (`default-members`).
     `chats/<hash of the key>/<id>.json` beside the settings, a file each,
     naming the key it was kept for. `Store` writes them, newest turn
     wins; times are in milliseconds. Blocking.
+  - `chains.rs` — the chains of models the user makes (`Chain`: an id,
+    a name, a few words on what it is for, and models of Ollama's in
+    order, each a `Link` of a provider and the id it is asked for by):
+    the first is handed a task and the next takes it when that one
+    can't; why one can't be kept (`why_not`: no name, a name taken, no
+    model, the same model twice, a model not Ollama's); found by name as
+    Claude Code says it (`named`). Kept in `chains.json` beside the
+    settings; `Store` writes it, newest turn wins. Blocking.
   - `chat_export.rs` and `chat_export/` — a conversation written out:
     as Markdown (`markdown`: a rule and `## You` / `## Assistant` over
     each turn, the answers as they were written, a block of code an
@@ -272,7 +288,11 @@ both (`default-members`).
     (`open_agent_tab`), `assistant/effort.rs` is the button beside the model's that
     says how hard it is to think, and its menu, `assistant/servers.rs`
     is the sheet of MCP servers over the assistant, the Claude Code it
-    asks, and the row of the list of sessions that opens it.
+    asks, and the row of the list of sessions that opens it,
+    `assistant/chains.rs` is the chains of models: the row MODEL CHAINS
+    under that one, the sheet that lists them and its form, and the
+    server of `agent/delegate.rs` a conversation's Claude Code is given
+    (`delegate_config`).
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -352,6 +372,10 @@ both (`default-members`).
   `norma.ico`, which `build.rs` puts into the Windows executable as icon 1,
   the one GPUI's windows load).
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
+- `docs/` — pages for whoever uses the app, in Markdown, read in the
+  preview: `model-chains.md`. Their diagrams are drawn by
+  `the_diagrams_of_the_docs_are_drawn` (model), which is to be kept
+  passing: Norma's renderer is not Mermaid itself.
 
 ## Rules that are easy to break
 
@@ -955,7 +979,8 @@ both (`default-members`).
 - **The agents at work are listed in two places**
   (`agent_lines`: for each active conversation, in the order of the
   tabs, its model, then its agents as a tree): Agents, the last thing
-  of the list of sessions, under a line and MCP SERVERS (`render_agents`; shut as the
+  of the list of sessions, under a line, MCP SERVERS, a line, MODEL
+  CHAINS and a line (`render_agents`; shut as the
   app starts, its heading says how many are at work), lists every
   conversation; the menu of the button that counts them, the first of
   those at the right of the row under the message, lists only the
@@ -999,11 +1024,14 @@ both (`default-members`).
   (`chats::Chat::effort`), and new conversations start with the one
   chosen last.
 - **The MCP servers are Claude Code's, asked and changed through it,
-  never run or written here.** MCP SERVERS, a row at the bottom of the
-  list of sessions, under the line and over Agents (`render_servers_entry`,
-  drawn by `render_agents`; `SERVERS_ENTRY_HEIGHT`, through
-  `sessions_height`, clicked from the bottom of the window in
-  `tests/ui/servers.rs`), and `/mcp` typed to
+  never run or written here** (but Norma's own, of the chains, below).
+  MCP SERVERS, a row at the bottom of the list of sessions, under the
+  line and over MODEL CHAINS and Agents, a line between each two
+  (`render_servers_entry`, drawn by `render_agents`;
+  `SERVERS_ENTRY_HEIGHT`, through `sessions_height`, clicked from the
+  bottom of the window in `tests/ui/servers.rs`, over
+  `CHAINS_ENTRY_HEIGHT` and two lines of `ENTRY_LINE_HEIGHT`), and
+  `/mcp` typed to
   Claude Code (taken in `send`, before anything else, during a turn
   too, never sent: `is_servers_command`) open a sheet over the
   assistant, in place of what was said and of the message
@@ -1075,6 +1103,58 @@ both (`default-members`).
   page comes back to Claude Code itself (a port on localhost), which
   is why the sheet's Claude Code must stay while they sign in. The
   page's address is kept only while waiting, and written nowhere.
+- **A model chain is handed tasks by Claude Code; it is never a
+  conversation's model.** Norma runs one MCP server of its own
+  (`agent::delegate::Server`, the panel's `delegate`), the one
+  exception to "Norma runs no MCP servers": started by the first
+  conversation of Claude Code's that begins while there are chains
+  (`delegate_config`, from `start`), kept until quitting. Only then is
+  `--mcp-config` passed (`Options::mcp_config`), with
+  `MCP_TOOL_TIMEOUT` raised to `TASK_TIMEOUT` (Claude Code gives up on
+  a tool after 60 s otherwise: tried), never lowered from what the user
+  set; it is Claude Code's for every server, so theirs wait as long.
+  The chains are in the server's `instructions` too, which Claude Code
+  keeps in view (its tools may be out of view until looked for): with
+  them the real Claude Code handed a fitting request to a chain
+  unasked. Never to the probe of models
+  (`claude::offered`) nor the servers sheet's Claude Code, and never
+  `--strict-mcp-config`, so the user's own servers stay. Without
+  chains, or with Ollama not to be asked (only `main.rs`'s `use_agents`
+  or a test's host), nothing changes. The call is a tool of Claude
+  Code's like any other: it asks first, so it has a card with Allow
+  and Deny, and Allow all covers it; the card shows the task (`task` is
+  among the fields a summary is taken from) and the answer, which says
+  which model gave it. **What reaches the server is from Claude Code
+  only**: `127.0.0.1`, a `Host` of `127.0.0.1` or `localhost` at its
+  port, no `Origin`, and a key it gave out (`key_for`, one per
+  conversation, by `ChatId`); heads and bodies are limited, and
+  whatever it is sent it answers, never a panic. A task is stopped by
+  Stop (`cancel`), closing the conversation, `leave`, `set_place`, the
+  provider ending (`forget`, which takes the keys back too), deleting
+  its chain (`cancel_chain`), quitting (dropping the server) and
+  Claude Code's `notifications/cancelled`. The model handed a task
+  gets the task alone: no files, no tools, so it asks nothing.
+- **The sheet of chains is the servers' sheet's sibling**
+  (`ChainsSheet`): opened by MODEL CHAINS, over the conversation and
+  the message, one sheet at a time (each closes the other), put away
+  once another conversation is shown (`drop_stale_chains`), by `leave`,
+  Escape and ×. Key context `ChainsSheet`, raw keys as the servers'
+  filter; what edits the message or the file is swallowed. Escape puts
+  away the menu of models, then the form, then the sheet. The form's
+  two fields share one focus (`Form::field`, Tab between them); its
+  menus list Ollama's models only, and a model Ollama is known not to
+  have (`is_missing`: asked and not offered, or Ollama could not be
+  asked; never while not asked yet) is greyed out and can't be chosen.
+  The sheet asks only Ollama for its models as it opens
+  (`ask_ollama`), starting no Claude Code. Delete takes a second click
+  (`confirming`), no dialog. **Nothing is changed until the kept chains
+  have been read** (`ChainList::loaded`), or a list of one would
+  replace them; only `main.rs` says where they are kept (`use_chains`),
+  so the UI test never touches the user's. A change is told to the
+  server at once (`set_chains`). Add, the row's buttons, the form's
+  parts and buttons and the rows of its menu are clicked by position
+  in `tests/ui/chains.rs` (`CHAIN_ROW_HEIGHT`, `CHAIN_BUTTON_WIDTH`,
+  `FORM_ROW_HEIGHT`).
 - **A conversation is identified by `ChatId`, not by its tab's place**,
   and what a provider says comes later, on its own threads: only that
   there is news crosses over (a channel), and the events are taken on
@@ -1683,6 +1763,30 @@ The first click of a double click follows the link. The model chosen, the panel'
   Deny too. The menu of providers opens where it was clicked, partly
   over the ×. In a list of sessions dragged narrow the row's name is
   cut.
+- Model chains: Ollama's models only, and the model handed a task gets
+  the task alone (no files, no tools), so Claude has to put everything
+  in it; reading the folder behind the cards is the next step. Claude
+  decides when to hand a task over, by the chains' descriptions, and
+  may not; nothing measures whether it saves anything. A conversation
+  begun before the first chain is not given the server; Claude Code
+  reads the list of chains when it starts, so one made, renamed or
+  deleted later may be unknown to it until a new conversation (a call
+  to one gone is answered with the names there are). A task's answer
+  comes whole, with no progress, and one under way is not listed under
+  Agents. The port is open to every program on the machine while Norma
+  runs; what it is sent is refused without a key, but the keys are in
+  the arguments of Claude Code's process, which other programs of the
+  user can read. Tried from probes outside the app: the real Claude
+  Code 2.1.348 against a stand-in server (the config, the card, the
+  tool's id in `_meta`, 60 s without `MCP_TOOL_TIMEOUT`, 100 s with
+  it), and Norma's own server with the real Claude Code (Haiku) and the
+  real Ollama (`qwen`, after a first model that was not there): asked
+  to by name, and unasked, for a request that fit a chain's description
+  (two runs of two), with the instructions; whether it delegates
+  without them was not tried. Never from the app itself, by hand. The
+  fields have the servers' filter's
+  limits (raw keys, no selection, no input methods). Only seen in the
+  headless window, in the dark colours.
 - Export: only what was asked and answered, with no date and no name
   of the model. Pictures are not exported (a message of pictures alone
   is "(a picture)"; pictures said with words are left out without a
@@ -1921,7 +2025,11 @@ The first click of a double click follows the link. The model chosen, the panel'
    list of places it answers with stay as they are), for the languages
    whose server is installed, with the name search for the rest;
    a preview of the places, Go to Symbol, places kept as text moves.
-6. Assistant: other agents through the Agent Client Protocol (Codex,
+6. Model chains: the model handed a task reads the folder through the
+   tools Ollama's models have here (`agent/files.rs`), asking through
+   cards in the conversation that handed it over; its progress under
+   Agents.
+7. Assistant: other agents through the Agent Client Protocol (Codex,
    Gemini, Copilot and OpenCode speak it over stdio, some through an
    adapter), as one more provider beside the two in `model::agent`,
    written against a real one that is installed. Then Claude Code's kept

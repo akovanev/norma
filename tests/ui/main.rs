@@ -12,6 +12,7 @@
 
 mod agents;
 mod assistant;
+mod chains;
 mod changes;
 mod context_menu;
 mod editing;
@@ -352,6 +353,16 @@ fn main() {
         (
             "assistant: the MCP servers, connected, disconnected and signed in to",
             servers::listed,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: chains of models, made, changed and taken out",
+            chains::made,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: a chain handed a task through Norma's own MCP server",
+            chains::delegated,
         ),
         (
             "assistant: links to files, lines and names in the code",

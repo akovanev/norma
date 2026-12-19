@@ -537,6 +537,14 @@ impl Workspace {
             .update(cx, |assistant, _| assistant.use_history(folder));
     }
 
+    /// Keeps the chains of models the user makes in `file`, and reads
+    /// what was kept there. Only `main.rs` calls this with the app's own
+    /// file, so the UI test never touches the chains of whoever runs it.
+    pub fn use_chains(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, cx| assistant.use_chains(file, cx));
+    }
+
     // ---- Remembering what was open ----
 
     /// Remembers the terminals, the panes and tabs of the editor and the

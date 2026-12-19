@@ -305,6 +305,8 @@ impl AssistantPanel {
             return;
         };
         self.menu = None;
+        // One sheet at a time.
+        self.chains_sheet = None;
         self.servers = Some(ServersSheet {
             chat,
             provider: Provider::Claude,

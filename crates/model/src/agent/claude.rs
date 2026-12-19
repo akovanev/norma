@@ -839,6 +839,20 @@ fn command(options: &Options) -> io::Result<Command> {
     if let Some(resume) = &options.resume {
         command.args(["--resume", resume]);
     }
+    // Norma's own server, beside the user's (no `--strict-mcp-config`),
+    // and waited for as long as a model of Ollama's may take: Claude
+    // Code gives up on a tool after 60 seconds otherwise. That is for
+    // every server of its, so one the user set longer is left as it is.
+    if let Some(config) = &options.mcp_config {
+        command.args(["--mcp-config", config]);
+        let ours = super::delegate::TASK_TIMEOUT.as_millis();
+        let theirs = std::env::var("MCP_TOOL_TIMEOUT")
+            .ok()
+            .and_then(|set| set.trim().parse::<u128>().ok());
+        if theirs.is_none_or(|theirs| theirs < ours) {
+            command.env("MCP_TOOL_TIMEOUT", ours.to_string());
+        }
+    }
     if let Some(folder) = &options.folder {
         command.current_dir(folder);
     }
@@ -1360,6 +1374,31 @@ mod tests {
                     failed: true,
                 },
             ]
+        );
+    }
+
+    /// What a chain answered through Norma's own server, as the real
+    /// Claude Code 2.1.348 wrote it: both texts are shown on the card,
+    /// the answer and which model gave it.
+    #[test]
+    fn what_a_chain_answered_is_read_whole() {
+        let mut wire = Wire::default();
+        let answered = events(
+            &mut wire,
+            &[
+                r#"{"type":"user","message":{"role":"user","content":[{"content":[{"text":"Meeting moved from Tuesday to Thursday due to double-booked room.","type":"text"},{"text":"(Answered by qwen, of the chain \"Local\", after nothere: model 'nothere:latest' not found.)","type":"text"}],"tool_use_id":"toolu_01NusbAXQtUD48YJ7jL2zZhk","type":"tool_result"}]},"parent_tool_use_id":null}"#,
+            ],
+        );
+        assert_eq!(
+            answered,
+            [Event::ToolAnswered {
+                id: "toolu_01NusbAXQtUD48YJ7jL2zZhk".to_string(),
+                text: "Meeting moved from Tuesday to Thursday due to double-booked room.\n\
+                       (Answered by qwen, of the chain \"Local\", after nothere: model \
+                       'nothere:latest' not found.)"
+                    .to_string(),
+                failed: false,
+            }]
         );
     }
 

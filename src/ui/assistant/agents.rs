@@ -469,9 +469,10 @@ impl AssistantPanel {
             )
     }
 
-    /// Agents, the last thing of the list of sessions, under a line and
-    /// the row of the MCP servers: a heading with how many are at work,
-    /// which shows them once clicked.
+    /// Agents, the last thing of the list of sessions, under a line, the
+    /// row of the MCP servers, a line, the row of the chains of models
+    /// and a line: a heading with how many are at work, which shows them
+    /// once clicked.
     pub(super) fn render_agents(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme();
         let lines = self.agent_lines(None, cx.background_executor().now());
@@ -538,6 +539,8 @@ impl AssistantPanel {
             .border_t_1()
             .border_color(theme.border)
             .child(self.render_servers_entry(cx))
+            .child(div().h(px(1.)).mx_2().my_1().bg(theme.border))
+            .child(self.render_chains_entry(cx))
             .child(div().h(px(1.)).mx_2().my_1().bg(theme.border))
             .child(heading)
             .children(rows)

@@ -32,14 +32,14 @@ const PORT: u16 = 11434;
 
 /// Where Ollama is: where `told` says, or where the user's settings say
 /// (`OLLAMA_HOST`), or on this machine.
-fn address(told: Option<&str>) -> String {
+pub(crate) fn address(told: Option<&str>) -> String {
     let from_settings = std::env::var("OLLAMA_HOST").ok();
     let told = told.or(from_settings.as_deref()).unwrap_or("");
     http::address(told, PORT)
 }
 
 /// Why Ollama could not be asked, in words for the user.
-fn explain(address: &str, error: &io::Error) -> String {
+pub(crate) fn explain(address: &str, error: &io::Error) -> String {
     match error.kind() {
         io::ErrorKind::ConnectionRefused | io::ErrorKind::TimedOut | io::ErrorKind::NotFound => {
             format!(
@@ -51,7 +51,7 @@ fn explain(address: &str, error: &io::Error) -> String {
 }
 
 /// What a server said went wrong, from the body of its answer.
-fn refusal(status: u16, body: &str) -> String {
+pub(crate) fn refusal(status: u16, body: &str) -> String {
     let said = serde_json::from_str::<Value>(body).ok();
     let error = said
         .as_ref()

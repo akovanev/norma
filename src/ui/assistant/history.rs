@@ -91,6 +91,9 @@ impl AssistantPanel {
             // this one.
             for chat in &mut self.chats {
                 if chat.provider.needs_folder() && chat.session.is_some() {
+                    if let Some(server) = &self.delegate {
+                        server.forget(chat.id.0);
+                    }
                     chat.session = None;
                     chat._woken = None;
                     chat.resuming = false;
@@ -132,6 +135,12 @@ impl AssistantPanel {
         self.history_error = None;
         // The sheet of MCP servers asks a Claude Code in this folder.
         self.servers = None;
+        self.chains_sheet = None;
+        // The tasks its conversations handed over are not waited for.
+        let ids: Vec<_> = self.chats.iter().map(|chat| chat.id).collect();
+        for id in ids {
+            self.end_delegated(id);
+        }
         // What was allowed was allowed while this was open, and the
         // commands said were this folder's.
         self.leave.forget();

@@ -65,6 +65,43 @@ mod tests {
         "%%{init: {'theme':'forest'}}%%\nflowchart LR\n  A --> B",
     ];
 
+    /// The diagrams of the pages in `docs/`, which are read in the
+    /// preview: each is drawn, with its words in it.
+    /// `NORMA_DOCS_SAMPLE=<dir>` writes them there as SVG, to look at.
+    #[test]
+    fn the_diagrams_of_the_docs_are_drawn() {
+        let page = include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../docs/model-chains.md"
+        ));
+        let diagrams: Vec<String> = crate::markdown::parse(page)
+            .into_iter()
+            .filter_map(|block| match block {
+                crate::markdown::Block::Code { language, text } if is_diagram(&language) => {
+                    Some(text)
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(diagrams.len(), 3);
+        // A few words of each, short enough not to be wrapped.
+        let words = ["Did it answer?", "delegate: chain,", "Answered?"];
+        for (at, (source, words)) in diagrams.iter().zip(words).enumerate() {
+            for dark in [false, true] {
+                let drawn = svg(source, dark).unwrap_or_else(|e| panic!("{source}: {e}"));
+                if let Some(folder) = std::env::var_os("NORMA_DOCS_SAMPLE") {
+                    let name = format!(
+                        "model-chains-{at}-{}.svg",
+                        if dark { "dark" } else { "light" }
+                    );
+                    std::fs::write(std::path::Path::new(&folder).join(name), &drawn.svg).unwrap();
+                }
+                assert!(drawn.width > 100. && drawn.height > 100., "{source}");
+                assert!(drawn.svg.contains(words), "{words} is not in {source}");
+            }
+        }
+    }
+
     #[test]
     fn diagrams_are_drawn_in_both_themes() {
         for source in DIAGRAMS {

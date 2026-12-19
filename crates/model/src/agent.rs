@@ -15,6 +15,7 @@
 
 pub mod agents;
 pub mod claude;
+pub mod delegate;
 mod files;
 mod http;
 pub mod ollama;
@@ -354,6 +355,9 @@ pub struct Options {
     /// What the user let be done without asking, for a provider whose
     /// tools are asked about here.
     pub leave: Leave,
+    /// MCP servers to give Claude Code besides its own, as
+    /// `--mcp-config` takes them: Norma's own ([`delegate::Server::config`]).
+    pub mcp_config: Option<String>,
 }
 
 impl Options {
@@ -368,6 +372,7 @@ impl Options {
             host: None,
             history: Vec::new(),
             leave: Leave::default(),
+            mcp_config: None,
         }
     }
 }
@@ -567,6 +572,7 @@ pub(crate) fn tool(id: &str, name: &str, input: &Value) -> Tool {
         "query",
         "description",
         "prompt",
+        "task",
     ]
     .into_iter()
     .find_map(|field| Some((field, text(field)?)))

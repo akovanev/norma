@@ -48,6 +48,9 @@ panic = "abort"
 # Headless windows, simulated input and offscreen screenshots for UI tests.
 gpui = { version = "0.3", features = ["test-support"] }
 gpui_platform = { version = "0.3", features = ["test-support"] }
+# Reads what Claude Code is told of Norma's own MCP server, and speaks
+# to it as Claude Code would. The one the model crate uses.
+serde_json = "1.0.157"
 
 # Drives the real UI in a headless window. GPUI has to run on the main thread,
 # which the default test harness does not provide.

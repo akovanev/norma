@@ -78,7 +78,4 @@ cargo run --release                  # empty window
 cargo run --release -- C:\code\app   # open a folder
 ```
 
-No Windows PC? Actions → *Windows build* → Run workflow, then download
-`Norma-windows` from the run.
-
 See [CLAUDE.md](CLAUDE.md) for the project layout, rules and known gaps.

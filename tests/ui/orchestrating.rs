@@ -250,6 +250,180 @@ pub fn planned_and_run() {
     std::fs::remove_dir_all(&shared).ok();
 }
 
+/// The rows of the menu of an agent, if it is open.
+#[cfg(unix)]
+fn agent_menu(ui: &mut Ui) -> Option<Vec<String>> {
+    ui.assistant(|assistant, _, _| assistant.agent_menu())
+}
+
+/// The rows of the lists of agents.
+#[cfg(unix)]
+fn agent_rows(ui: &mut Ui) -> Vec<String> {
+    ui.assistant(|assistant, _, cx| assistant.agent_rows(cx))
+}
+
+/// The middle of the row of Agents, under the sessions, that names
+/// `name`. In a window this narrow the sessions are 140 wide.
+#[cfg(unix)]
+fn agent_row(ui: &mut Ui, name: &str) -> (f32, f32) {
+    let rows = agent_rows(ui);
+    let at = rows
+        .iter()
+        .position(|row| row.contains(name))
+        .unwrap_or_else(|| panic!("no row of {name} in {rows:#?}"));
+    (
+        60.,
+        WINDOW_HEIGHT - AGENTS_BOTTOM_PADDING - AGENT_ROW_HEIGHT * ((rows.len() - at) as f32 - 0.5),
+    )
+}
+
+/// Clicks the item `index` of `count` of the menu of an agent opened by
+/// a right click at `at`: it opens upwards from there.
+#[cfg(unix)]
+fn click_agent_item(ui: &mut Ui, at: (f32, f32), index: usize, count: usize) {
+    ui.click(
+        at.0 + 40.,
+        at.1 - 1. - 4. - MENU_ROW_HEIGHT * ((count - index) as f32 - 0.5),
+    );
+}
+
+/// A task at work is taken from its model and given to the next by a
+/// right click on its row, then stopped alone, the rest of the run going
+/// on; and the orchestrator is turned off again from the menu of models.
+#[cfg(unix)]
+pub fn one_task_given_on_and_stopped() {
+    let mut ui = Ui::new("orchestrating-one");
+    let root = ui.project();
+    ui.git(&root, &["init", "--quiet"]);
+    ui.git(&root, &["add", "--all"]);
+    ui.git(&root, &["commit", "--quiet", "--message", "first"]);
+    let shared = std::env::temp_dir().join(format!(
+        "norma-ui-orchestrating-one-marks-{}",
+        std::process::id()
+    ));
+    std::fs::remove_dir_all(&shared).ok();
+    std::fs::create_dir_all(&shared).unwrap();
+    // Its first task waits for a mark that never comes.
+    let script = claude(&shared);
+    ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", &script]));
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    ask_for_plan(&mut ui, "Build it.");
+    click_plan(&mut ui, "run");
+    ui.wait_until("the tasks at work", |ui| {
+        agent_rows(ui)
+            == [
+                "● Build it. | Orchestrator · 0s",
+                "  ● Write a | Sonnet 5.5 · 0s",
+                "  ✓ Write b | Sonnet 5.5 · 0s",
+            ]
+    });
+    ui.action(ToggleSessions);
+    ui.assistant(|assistant, _, cx| {
+        if !assistant.agents_are_open() {
+            assistant.toggle_agents(cx);
+        }
+    });
+
+    // Nothing can be done to the conversation's own row, nor to a task
+    // that is done.
+    for name in ["Build it.", "Write b"] {
+        let at = agent_row(&mut ui, name);
+        ui.right_click(at.0, at.1);
+        assert_eq!(agent_menu(&mut ui), None, "{name}");
+    }
+    // The task at work: Stop, and its next model.
+    let at = agent_row(&mut ui, "Write a");
+    ui.right_click(at.0, at.1);
+    assert_eq!(
+        agent_menu(&mut ui).unwrap(),
+        ["View", "Stop", "Stop and give to Opus 5.5"]
+    );
+    assert_eq!(
+        ui.assistant(|assistant, _, cx| assistant.chosen_agent(cx)),
+        Some(1)
+    );
+    ui.screenshot("agent-menu");
+    // A click elsewhere puts it away and does nothing.
+    ui.click(400., 300.);
+    assert_eq!(agent_menu(&mut ui), None);
+    assert!(agent_rows(&mut ui)[1].starts_with("  ● Write a | Sonnet 5.5"));
+
+    // Given to the next: the same task, on Opus, with none after it.
+    ui.right_click(at.0, at.1);
+    click_agent_item(&mut ui, at, 2, 3);
+    assert_eq!(agent_menu(&mut ui), None);
+    ui.wait_until("the task on its next model", |ui| {
+        agent_rows(ui)[1].starts_with("  ● Write a | Opus 5.5")
+    });
+    assert!(is_busy(&mut ui));
+    let at = agent_row(&mut ui, "Write a");
+    ui.right_click(at.0, at.1);
+    assert_eq!(agent_menu(&mut ui).unwrap(), ["View", "Stop"]);
+    ui.screenshot("agent-menu-last");
+
+    // View opens the agent's own tab, as a double click does.
+    click_agent_item(&mut ui, at, 0, 2);
+    assert_eq!(agent_menu(&mut ui), None);
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
+    ui.action(ToggleSessions);
+    ui.click(FIRST_TAB.0, FIRST_TAB.1);
+    ui.action(ToggleSessions);
+    ui.right_click(at.0, at.1);
+
+    // Stopped alone: the run ends, having said what the other did.
+    click_agent_item(&mut ui, at, 1, 2);
+    ui.wait_until("the run's end", |ui| !is_busy(ui));
+    ui.action(ToggleSessions);
+    let said = transcript(&mut ui);
+    let summary = said
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("answer: **") && line.contains(" tasks done.**"))
+        .unwrap();
+    assert!(
+        summary.starts_with("answer: **1 of 2 tasks done.**"),
+        "{summary}"
+    );
+    assert!(summary.contains("■ Write a: stopped."), "{summary}");
+    assert!(summary.contains("✓ Write b (Sonnet 5.5)"), "{summary}");
+    ui.screenshot("one-stopped");
+
+    // The orchestrator chosen again in its own conversation is turned
+    // off: something was said here, so Claude Code gets a new one, and
+    // what the run did stays where it was.
+    let choose_orchestrator = |ui: &mut Ui| {
+        let model = place(ui, MODEL);
+        ui.click(model.0, model.1);
+        ui.wait_until("the models", |ui| {
+            ui.assistant(|assistant, _, _| assistant.models_are_settled())
+        });
+        let rows = ui
+            .assistant(|assistant, _, _| assistant.menu())
+            .unwrap()
+            .len();
+        ui.click(
+            model.0 + 40.,
+            model.1 - 1. - 4. - MENU_ROW_HEIGHT * (rows as f32 - 0.5),
+        );
+    };
+    assert_eq!(label(&mut ui), "Orchestrator");
+    choose_orchestrator(&mut ui);
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a", "New chat"]);
+    assert_eq!(label(&mut ui), "Claude Code");
+    // Where nothing was said it is turned on and off in place.
+    choose_orchestrator(&mut ui);
+    assert_eq!(label(&mut ui), "Orchestrator");
+    choose_orchestrator(&mut ui);
+    assert_eq!(label(&mut ui), "Claude Code");
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a", "New chat"]);
+    // The conversation of the run is as it was left.
+    ui.click(FIRST_TAB.0, FIRST_TAB.1);
+    assert_eq!(label(&mut ui), "Orchestrator");
+    std::fs::remove_dir_all(&shared).ok();
+}
+
 /// Stands in for Claude Code whose plan changes the project four ways:
 /// a line put at the end of `notes.txt`, the first line of `README.md`
 /// changed, `b.txt` made and `tabs.go` deleted, a task each.

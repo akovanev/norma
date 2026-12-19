@@ -212,6 +212,10 @@ pub enum Event {
     },
     /// The model an agent runs on, as the provider names it.
     AgentModel { id: String, model: String },
+    /// The model an agent's work is given to if it fails, by its name, or
+    /// that there is none: said of the orchestrator's workers, each time
+    /// one is started.
+    AgentNext { id: String, next: Option<String> },
     /// An agent is over, with the tokens of its last call where they are
     /// said.
     AgentEnded {
@@ -564,6 +568,27 @@ impl Session {
     pub fn discard(&self) {
         if let Backend::Run(run) = &self.backend {
             run.discard();
+        }
+    }
+
+    /// Stops the work of the agent `id` alone, a worker of the
+    /// orchestrator's: a task stopped is not tried again, what needs it
+    /// is skipped and the rest goes on; stopping the planner or the
+    /// integrator is Stop. Nothing for another provider, whose agents
+    /// can't be stopped one by one.
+    pub fn stop_agent(&self, id: &str) {
+        if let Backend::Run(run) = &self.backend {
+            run.stop_agent(id);
+        }
+    }
+
+    /// Takes the work of the agent `id`, a worker of the orchestrator's,
+    /// from the model it is on and gives it to the next of its route
+    /// (the one last said with [`Event::AgentNext`]); nothing if there
+    /// is none, or for another provider.
+    pub fn give_to_next(&self, id: &str) {
+        if let Backend::Run(run) = &self.backend {
+            run.give_to_next(id);
         }
     }
 

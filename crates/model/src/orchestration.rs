@@ -1,8 +1,9 @@
 //! How the orchestrator hands out work: for each kind of work (planning,
 //! the tasks of a plan by how hard they are, putting the changes
 //! together) the model that does it by default, and the one that takes it
-//! when that one can't; and how many tasks of each provider may run at
-//! once. The user sets it in the sheet ORCHESTRATION opens. Knows nothing
+//! when that one can't; how many tasks of each provider may run at
+//! once; and how many minutes a model of Ollama's is given for one piece
+//! of work. The user sets it in the sheet ORCHESTRATION opens. Knows nothing
 //! about the UI.
 //!
 //! What is not set is as Norma starts it ([`Slot::Start`]), worked out
@@ -19,7 +20,8 @@
 //!       "fallback": null
 //!     }
 //!   },
-//!   "at_once": { "claude": 3, "ollama": 1 }
+//!   "at_once": { "claude": 3, "ollama": 1 },
+//!   "ollama_minutes": 20
 //! }
 //! ```
 //!
@@ -39,6 +41,7 @@ use std::{
     fs, io,
     path::PathBuf,
     sync::{Mutex, PoisonError},
+    time::Duration,
 };
 
 use serde_json::{Map, Value, json};
@@ -226,6 +229,14 @@ pub fn starting_at_once(provider: Provider) -> u32 {
     }
 }
 
+/// The least and the most minutes a model of Ollama's may be given for one
+/// piece of work, the minutes it is given as Norma starts it, and how many
+/// a − or a + takes or adds.
+pub const FEWEST_MINUTES: u32 = 5;
+pub const MOST_MINUTES: u32 = 240;
+pub const STARTING_MINUTES: u32 = 20;
+pub const MINUTES_STEP: u32 = 5;
+
 /// What the models of a provider are known to be, for working out what a
 /// place holds.
 #[derive(Debug, Clone, Copy)]
@@ -270,14 +281,18 @@ enum Start {
     Nothing,
 }
 
-/// The setup: a default and a fallback for each kind of work, and how
-/// many tasks of each provider may run at once.
+/// The setup: a default and a fallback for each kind of work, how many
+/// tasks of each provider may run at once, and how long a model of
+/// Ollama's is given for one piece of work.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setup {
     /// By [`Work::ALL`], then [`Which::BOTH`].
     slots: [[Slot; 2]; 6],
     claude_at_once: u32,
     ollama_at_once: u32,
+    /// In seconds, so that a test need not wait a minute; set and kept
+    /// in minutes.
+    ollama_seconds: u64,
 }
 
 impl Default for Setup {
@@ -286,6 +301,7 @@ impl Default for Setup {
             slots: Default::default(),
             claude_at_once: starting_at_once(Provider::Claude),
             ollama_at_once: starting_at_once(Provider::Ollama),
+            ollama_seconds: u64::from(STARTING_MINUTES) * 60,
         }
     }
 }
@@ -329,6 +345,31 @@ impl Setup {
             Provider::Ollama => self.ollama_at_once = count,
             Provider::Orchestrator => {}
         }
+    }
+
+    /// How many minutes a model of Ollama's is given for one piece of
+    /// work (a plan, a task, putting the work together) before it is
+    /// taken to have failed: a model too large for the machine goes on
+    /// for hours.
+    pub fn ollama_minutes(&self) -> u32 {
+        (self.ollama_seconds / 60).min(u64::from(MOST_MINUTES)) as u32
+    }
+
+    /// Gives a model of Ollama's `minutes` for one piece of work, kept
+    /// between [`FEWEST_MINUTES`] and [`MOST_MINUTES`].
+    pub fn set_ollama_minutes(&mut self, minutes: u32) {
+        self.ollama_seconds = u64::from(minutes.clamp(FEWEST_MINUTES, MOST_MINUTES)) * 60;
+    }
+
+    /// The same as a time.
+    pub fn ollama_limit(&self) -> Duration {
+        Duration::from_secs(self.ollama_seconds)
+    }
+
+    /// For the tests of a run, which can't wait minutes.
+    #[cfg(test)]
+    pub(crate) fn set_ollama_seconds(&mut self, seconds: u64) {
+        self.ollama_seconds = seconds;
     }
 
     /// Whether everything is as Norma starts it.
@@ -392,6 +433,7 @@ impl Setup {
                 "claude": self.claude_at_once,
                 "ollama": self.ollama_at_once,
             },
+            "ollama_minutes": self.ollama_minutes(),
         })
     }
 
@@ -425,6 +467,9 @@ impl Setup {
                     setup.set_at_once(provider, count.min(u64::from(u32::MAX)) as u32);
                 }
             }
+        }
+        if let Some(minutes) = value.get("ollama_minutes").and_then(Value::as_u64) {
+            setup.set_ollama_minutes(minutes.min(u64::from(u32::MAX)) as u32);
         }
         setup
     }
@@ -716,6 +761,24 @@ mod tests {
         assert_eq!(setup.at_once(Provider::Ollama), MOST_AT_ONCE);
         setup.set_at_once(Provider::Ollama, 2);
         assert_eq!(setup.at_once(Provider::Ollama), 2);
+    }
+
+    #[test]
+    fn the_minutes_of_ollama_are_kept_within_bounds() {
+        let mut setup = Setup::default();
+        assert_eq!(setup.ollama_minutes(), STARTING_MINUTES);
+        assert_eq!(setup.ollama_limit(), Duration::from_secs(20 * 60));
+        setup.set_ollama_minutes(0);
+        assert_eq!(setup.ollama_minutes(), FEWEST_MINUTES);
+        setup.set_ollama_minutes(100_000);
+        assert_eq!(setup.ollama_minutes(), MOST_MINUTES);
+        setup.set_ollama_minutes(45);
+        assert_eq!(Setup::from_json(&setup.to_json()), setup);
+        assert_eq!(setup.to_json()["ollama_minutes"], 45);
+        assert!(!setup.is_as_started());
+        // A file from before them, or one that says nonsense, reads 20.
+        let old = json!({ "at_once": { "claude": 2 }, "ollama_minutes": "long" });
+        assert_eq!(Setup::from_json(&old).ollama_minutes(), STARTING_MINUTES);
     }
 
     #[test]

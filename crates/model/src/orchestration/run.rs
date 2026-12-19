@@ -106,6 +106,11 @@ enum Command {
         by_all: bool,
     },
     Stop,
+    /// Stops the worker that is the agent named so, alone.
+    StopAgent(String),
+    /// Gives the work of the agent named so to the next model of its
+    /// route.
+    GiveToNext(String),
     Discard,
     SetModel(String),
     Settings(Box<Settings>),
@@ -180,6 +185,14 @@ impl Run {
         self.tell(Command::Stop);
     }
 
+    pub(crate) fn stop_agent(&self, id: &str) {
+        self.tell(Command::StopAgent(id.to_string()));
+    }
+
+    pub(crate) fn give_to_next(&self, id: &str) {
+        self.tell(Command::GiveToNext(id.to_string()));
+    }
+
     pub(crate) fn discard(&self) {
         self.tell(Command::Discard);
     }
@@ -239,6 +252,9 @@ struct Role {
     /// The latest of what it said it has spent, in all.
     spent: Option<Spent>,
     hired: Instant,
+    /// From when the time a model of Ollama's is given counts: when it
+    /// was hired, or when the user last answered what it asked.
+    clock: Instant,
 }
 
 /// What a worker of the plan spent, kept past its end.
@@ -345,10 +361,30 @@ impl Role {
 
 impl Conductor {
     fn conduct(mut self, heard: mpsc::Receiver<Command>) {
-        while let Ok(command) = heard.recv() {
+        loop {
+            // Woken by what it is told, or when a model of Ollama's has
+            // had its time.
+            let command = match self.deadline() {
+                Some(deadline) => {
+                    let wait = deadline.saturating_duration_since(Instant::now());
+                    match heard.recv_timeout(wait) {
+                        Ok(command) => Some(command),
+                        Err(mpsc::RecvTimeoutError::Timeout) => None,
+                        Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                    }
+                }
+                None => match heard.recv() {
+                    Ok(command) => Some(command),
+                    Err(_) => break,
+                },
+            };
             if self.inbox.is_closed() {
                 break;
             }
+            let Some(command) = command else {
+                self.time_out();
+                continue;
+            };
             match command {
                 Command::End => break,
                 Command::Plan(text) => self.plan(text),
@@ -359,11 +395,14 @@ impl Conductor {
                     by_all,
                 } => self.answer(&request, allow, by_all),
                 Command::Stop => self.stop(),
+                Command::StopAgent(id) => self.stop_agent(&id),
+                Command::GiveToNext(id) => self.give_to_next(&id),
                 Command::Discard => self.let_go(),
                 Command::SetModel(id) => self.planner_model = Some(id),
                 Command::Settings(settings) => self.settings = *settings,
                 Command::Woke(worker) => self.woke(worker),
             }
+            self.time_out();
         }
         // Whatever is left: the workers, then the copies.
         let workers = std::mem::take(&mut *locked(&self.workers));
@@ -458,9 +497,125 @@ impl Conductor {
                 pick: pick.to_string(),
                 spent: None,
                 hired: Instant::now(),
+                clock: Instant::now(),
             },
         );
+        self.say(Event::AgentNext {
+            id: self.agent(job),
+            next: self.next_of(job),
+        });
         number
+    }
+
+    // ---- One worker: its time, stopping it, its next model ----
+
+    /// Whether the worker `number` waits for the user to answer.
+    fn asks(&self, number: u64) -> bool {
+        self.asked.values().any(|(worker, _)| *worker == number)
+    }
+
+    /// The workers on a model of Ollama's whose time counts: not while
+    /// one waits for the user.
+    fn timed(&self) -> impl Iterator<Item = (u64, Instant)> + '_ {
+        self.roles
+            .iter()
+            .filter(|(number, role)| role.provider == Provider::Ollama && !self.asks(**number))
+            .map(|(number, role)| (*number, role.clock))
+    }
+
+    /// When the first of them has had the time the setup gives it.
+    fn deadline(&self) -> Option<Instant> {
+        let limit = self.settings.setup.ollama_limit();
+        self.timed().map(|(_, clock)| clock + limit).min()
+    }
+
+    /// Takes each worker on a model of Ollama's that has had its time as
+    /// having failed: its work goes to the next model of its route, as
+    /// after any failure.
+    fn time_out(&mut self) {
+        let limit = self.settings.setup.ollama_limit();
+        let late: Vec<u64> = self
+            .timed()
+            .filter(|(_, clock)| clock.elapsed() >= limit)
+            .map(|(number, _)| number)
+            .collect();
+        for number in late {
+            self.ended(number, Some(out_of_time(limit)));
+        }
+    }
+
+    /// The worker that is the agent `id`, and what it works on.
+    fn worker_of(&self, id: &str) -> Option<(u64, Job)> {
+        self.roles
+            .iter()
+            .map(|(number, role)| (*number, role.job))
+            .find(|(_, job)| self.agent(*job) == id)
+    }
+
+    /// The model the work of `job` would be given to if it failed now, by
+    /// its name.
+    fn next_of(&self, job: Job) -> Option<String> {
+        let pick = match job {
+            Job::Planner => {
+                let planning = self.planning.as_ref()?;
+                planning.route.tries.get(planning.attempt + 1)
+            }
+            Job::Task(place) => {
+                let working = self.working.as_ref()?;
+                working
+                    .schedule
+                    .next_model(&working.plan.tasks.get(place)?.id)
+            }
+            Job::Integrator => {
+                let integrating = self.working.as_ref()?.integrating.as_ref()?;
+                integrating.route.tries.get(integrating.attempt + 1)
+            }
+        };
+        pick.map(|pick| pick.name.clone())
+    }
+
+    /// Stops the agent `id` alone. A task stopped is not tried again, what
+    /// needs it is skipped, and the rest of the run goes on; the planner
+    /// and the integrator are all there is to stop while they work.
+    fn stop_agent(&mut self, id: &str) {
+        let Some((number, job)) = self.worker_of(id) else {
+            return;
+        };
+        match job {
+            Job::Planner => self.stop(),
+            Job::Integrator => self.stop_integrating(),
+            Job::Task(place) => {
+                self.dismiss(number);
+                let Some(working) = &mut self.working else {
+                    return;
+                };
+                working.tasks[place].worker = None;
+                let task = working.plan.tasks[place].id.clone();
+                working.schedule.finished(&task, Outcome::Stopped);
+                self.settled(place);
+                self.pump();
+            }
+        }
+    }
+
+    /// Takes the work of the agent `id` from its model and gives it to
+    /// the next of its route, as if it had failed; nothing with none left.
+    fn give_to_next(&mut self, id: &str) {
+        let Some((number, job)) = self.worker_of(id) else {
+            return;
+        };
+        if self.next_of(job).is_none() {
+            return;
+        }
+        // Asked for by the user: a refusal before it does not stand in
+        // the way.
+        if let Some(role) = self.roles.get_mut(&number) {
+            role.denied = false;
+        }
+        self.ended(
+            number,
+            Some("The user took it from this model.".to_string()),
+        );
     }
 
     /// Lets the worker `number` go: its process ends, and what it was
@@ -648,8 +803,12 @@ impl Conductor {
                 session.answer(&request, allow);
             }
         }
-        if !allow && let Some(role) = self.roles.get_mut(&number) {
-            role.denied = true;
+        if let Some(role) = self.roles.get_mut(&number) {
+            // Its time counts again from here: it waited for the user.
+            role.clock = Instant::now();
+            if !allow {
+                role.denied = true;
+            }
         }
     }
 
@@ -1376,6 +1535,17 @@ impl Conductor {
             working.room.clear().ok();
         }
     }
+}
+
+/// Why a worker on a model of Ollama's that was given `limit` failed.
+fn out_of_time(limit: Duration) -> String {
+    let seconds = limit.as_secs();
+    let given = match (seconds / 60, seconds % 60) {
+        (1, 0) => "a minute".to_string(),
+        (minutes, 0) if minutes > 0 => format!("{minutes} minutes"),
+        _ => took(seconds),
+    };
+    format!("It took more than {given}, the most a model of Ollama's is given.")
 }
 
 /// Whether the run answers `tool`, asked by a worker of `provider` with

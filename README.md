@@ -49,4 +49,55 @@ and takes the `PATH` of your login shell, so Claude Code and its tools find
 what they find in your terminal. The app is signed only for the Mac it was
 built on.
 
+## Build on Windows
+
+Windows has never been built or run yet, so expect rough edges; please
+report what breaks.
+
+**Install once** (PowerShell, Windows 10/11 x64):
+
+```powershell
+winget install Git.Git
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+- **Rust** through rustup. The exact version is pinned in
+  `rust-toolchain.toml` and fetched by the first `cargo` command.
+- **Visual Studio Build Tools** with *Desktop development with C++*: the
+  linker, and `rc.exe`, which puts the icon into the exe. Its
+  recommended parts include the **Windows 10/11 SDK**, which has
+  `fxc.exe`; GPUI compiles its shaders with it, so the build fails
+  without it.
+- **Git**, which Norma's Git view runs. For the assistant: Claude Code
+  (`claude`) and/or Ollama, if you use them.
+
+Open a new terminal afterwards so `PATH` is up to date.
+
+**Build the exe:**
+
+```powershell
+git clone https://github.com/akovanev/norma.git
+cd norma
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+```
+
+The script checks the tools above, runs `cargo build --release` (the
+first build takes several minutes) and puts the result in
+`dist\Norma\norma.exe` and `dist\Norma.zip`. The exe stands alone: copy
+it anywhere, or pin it to the taskbar. It is not code-signed, so
+SmartScreen warns on first start (More info → Run anyway).
+
+Without the script: `cargo run --release` or
+`cargo run --release -- <folder>` runs it, and `cargo build --release`
+makes `target\release\norma.exe`.
+
+**No Windows PC?** On GitHub, Actions → *Windows build* → Run workflow
+builds it on a Windows runner; download `Norma-windows` from the run's
+page.
+
+In the terminal panel the shell is `powershell`. The menu bar is drawn in
+the window (Windows has no native one in GPUI), and Ctrl is the main
+modifier.
+
 See [CLAUDE.md](CLAUDE.md) for the project layout, rules and known gaps.

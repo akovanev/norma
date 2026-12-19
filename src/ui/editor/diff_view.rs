@@ -60,22 +60,46 @@ pub struct DiffSource {
     pub staged: bool,
     /// How git says it is changed.
     pub change: Change,
+    /// The two texts to compare, given, in place of what git has: what a
+    /// run of the orchestrator made of the file.
+    pub given: Option<GivenTexts>,
+}
+
+/// Two texts to compare that are not git's.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GivenTexts {
+    /// The older and the newer; `None` where the file is not there.
+    pub before: Option<String>,
+    pub after: Option<String>,
+    /// What the tab says it compares, after the file's name.
+    pub title: String,
+    /// What the two are, in words.
+    pub sides: String,
+    /// One of them is not text: there is nothing to show.
+    pub binary: bool,
 }
 
 impl DiffSource {
     /// What the tab is called.
     fn title(&self) -> String {
+        if let Some(given) = &self.given {
+            return format!("{} ↔ {}", display_name(&self.path), given.title);
+        }
         let side = if self.staged { "Staged" } else { "Changes" };
         format!("{} ↔ {side}", display_name(&self.path))
     }
 
     /// What the two texts are, in words.
-    fn sides(&self) -> &'static str {
+    fn sides(&self) -> String {
+        if let Some(given) = &self.given {
+            return given.sides.clone();
+        }
         match (self.staged, self.change) {
             (true, _) => "Last commit ↔ Staged",
             (false, Change::Conflicted) => "Last commit ↔ Working file",
             (false, _) => "Staged ↔ Working file",
         }
+        .to_string()
     }
 }
 
@@ -176,7 +200,9 @@ impl Editor {
         self.asked += 1;
         let pane = self.active_pane;
         let known = self.diffs.iter().position(|diff| {
-            diff.source.path == source.path && diff.source.staged == source.staged
+            diff.source.path == source.path
+                && diff.source.staged == source.staged
+                && diff.source.given.is_some() == source.given.is_some()
         });
         let id = match known {
             Some(index) => {
@@ -213,6 +239,10 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         for diff in &mut self.diffs {
+            // Texts that were given are not git's to change.
+            if diff.source.given.is_some() {
+                continue;
+            }
             match source_of(&diff.source.path, diff.source.staged) {
                 Some(source) => diff.source = source,
                 // No longer listed: nothing is changed there now, whatever
@@ -673,6 +703,12 @@ impl Compared {
 /// text of the file as it is being edited, when that is not on disk yet;
 /// `shown` stands for the texts that are shown already. Blocking.
 fn read(source: &DiffSource, unsaved: Option<String>, shown: Option<u64>) -> Read {
+    if let Some(given) = &source.given {
+        if given.binary {
+            return Read::Note("This file is binary, so its changes can't be shown.".to_string());
+        }
+        return compared(given.before.clone(), given.after.clone(), shown);
+    }
     let kept = |inside: &Path, kept| git::file_text(&source.root, inside, kept);
     let was = source.renamed_from.as_deref().unwrap_or(&source.inside);
     let (old, new) = if source.staged {
@@ -705,19 +741,24 @@ fn read(source: &DiffSource, unsaved: Option<String>, shown: Option<u64>) -> Rea
     };
     match (text(&old), text(&new)) {
         (Err(note), _) | (_, Err(note)) => Read::Note(note.to_string()),
-        (Ok(None), Ok(None)) => Read::Gone,
-        (Ok(old), Ok(new)) => {
-            // Texts that are shown already are not compared again.
-            let mut hasher = DefaultHasher::new();
-            (&old, &new).hash(&mut hasher);
-            let texts = hasher.finish();
-            if shown == Some(texts) {
-                return Read::Same;
-            }
-            let compared = Compared::new(old.as_deref(), new.as_deref());
-            Read::Compared(Box::new(compared), texts)
-        }
+        (Ok(old), Ok(new)) => compared(old, new, shown),
     }
+}
+
+/// The two texts compared, unless they are the ones shown already.
+fn compared(old: Option<String>, new: Option<String>, shown: Option<u64>) -> Read {
+    if old.is_none() && new.is_none() {
+        return Read::Gone;
+    }
+    // Texts that are shown already are not compared again.
+    let mut hasher = DefaultHasher::new();
+    (&old, &new).hash(&mut hasher);
+    let texts = hasher.finish();
+    if shown == Some(texts) {
+        return Read::Same;
+    }
+    let compared = Compared::new(old.as_deref(), new.as_deref());
+    Read::Compared(Box::new(compared), texts)
 }
 
 /// What is behind a row of kind `kind`, if anything.

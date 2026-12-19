@@ -424,6 +424,8 @@ impl AssistantPanel {
             let offers = match provider {
                 Provider::Claude => &self.claude,
                 Provider::Ollama => &self.ollama,
+                // Not among the providers of models.
+                Provider::Orchestrator => continue,
             };
             match offers {
                 Offers::Unknown | Offers::Asking => {

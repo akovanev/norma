@@ -62,7 +62,9 @@ use gpui::{
 
 use self::changes::Changes;
 use self::diff_view::DiffView;
-pub use self::diff_view::{DIFF_HEADER_HEIGHT, DIFF_OPEN_RIGHT, DIFF_OPEN_WIDTH, DiffSource};
+pub use self::diff_view::{
+    DIFF_HEADER_HEIGHT, DIFF_OPEN_RIGHT, DIFF_OPEN_WIDTH, DiffSource, GivenTexts,
+};
 pub use self::image_view::Picture;
 use self::panes::PaneResize;
 use self::preview::Preview;

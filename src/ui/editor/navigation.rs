@@ -6,7 +6,7 @@
 //! (`Tab::pending`), and brings the caret to the middle of the view when it
 //! is next drawn (`Tab::center`), which is when its height is known.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use gpui::{Context, Window};
 
@@ -178,6 +178,13 @@ impl Editor {
             position: head,
             query,
         })
+    }
+
+    /// How many changes the text of the open file at `path` has had, if
+    /// it is open and read: what tells whether it was typed in since.
+    pub fn revision_of(&self, path: &Path) -> Option<u64> {
+        let file = self.files.iter().find(|file| file.path == path)?;
+        Some(file.buffer()?.revision())
     }
 
     /// The text of every open file with changes that are not saved yet, to

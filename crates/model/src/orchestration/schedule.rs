@@ -211,6 +211,7 @@ impl Schedule {
         match provider {
             Provider::Claude => self.claude_at_once,
             Provider::Ollama => self.ollama_at_once,
+            Provider::Orchestrator => 1,
         }
         .try_into()
         .unwrap_or(usize::MAX)

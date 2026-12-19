@@ -272,6 +272,8 @@ impl Workspace {
                 AssistantEvent::Zoom(steps) => {
                     this.editor.update(cx, |editor, cx| editor.zoom(*steps, cx))
                 }
+                AssistantEvent::Apply(changes) => this.apply_run(changes.clone(), window, cx),
+                AssistantEvent::Compare(top, change) => this.compare_run_change(top, change, cx),
             },
         )
         .detach();
@@ -543,6 +545,15 @@ impl Workspace {
     pub fn use_orchestration(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
         self.assistant
             .update(cx, |assistant, cx| assistant.use_orchestration(file, cx));
+    }
+
+    /// Keeps the copies the orchestrator's runs make in `folder`, and
+    /// clears away what runs that never ended left there. Only `main.rs`
+    /// calls this, so the UI test never touches what is kept for whoever
+    /// runs it.
+    pub fn use_runs(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, cx| assistant.use_runs(folder, cx));
     }
 
     // ---- Remembering what was open ----

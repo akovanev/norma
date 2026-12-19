@@ -22,6 +22,7 @@ mod harness;
 mod highlighting;
 mod menus;
 mod navigating;
+mod orchestrating;
 mod orchestration;
 mod preview_scroll;
 mod previewing;
@@ -358,6 +359,16 @@ fn main() {
         (
             "assistant: the orchestration's models, chosen and kept",
             orchestration::set_up,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: the orchestrator's plan, cancelled, then run",
+            orchestrating::planned_and_run,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: what the orchestrator's run changed, applied and discarded",
+            orchestrating::changes_applied_and_discarded,
         ),
         (
             "assistant: links to files, lines and names in the code",

@@ -12,6 +12,7 @@ mod navigate;
 pub mod palette;
 pub mod recent;
 mod resize;
+mod run_changes;
 pub mod search_view;
 pub mod settings;
 pub mod sidebar;

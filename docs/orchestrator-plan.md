@@ -59,8 +59,11 @@ events it already knows:
   `AgentProgress`, `AgentModel`, `AgentEnded`. What its worker says and
   does is wrapped in `Event::Subagent`, with `Event::Told` for the
   task it was given.
-- A worker's question is passed on as `Event::Asked`, its key led by
-  the task's id, and the answer is handed back to that worker.
+- A worker's question is passed on as `Event::Asked` (plain, as Claude
+  Code's own subagents' questions come), under a key of the run's own
+  (`orchestrator-ask-N`), which is mapped back to the worker and its
+  request: task ids can hold anything. What the worker asks no more,
+  or asked when it ends, is `Event::Withdrawn`.
 - Stop is `Session::stop`; dropping the session ends every worker.
 
 So the Agents list, the count beside Send, a task's own tab
@@ -71,8 +74,8 @@ with no tool of the model's behind it, which is what a task is.
 What the interface has to gain, since a card can't be made of words
 and `Session::answer` takes only yes or no:
 
-- `Event::Planned(Plan)`: the tasks, and the model each would get. The
-  plan card is drawn from it.
+- `Event::Planned(Proposal)`: the plan, and the models each task would
+  be asked on (`Route`). The plan card is drawn from it.
 - `Session::run(choices)`: Run, with the models as the user left them.
   Cancel is `Session::stop`.
 - `Event::Changed(Changes)`: the files the run would change, and what
@@ -91,11 +94,10 @@ comparison of two given texts.
 How it differs from Claude Code's own subagents: those are started by
 the model, inside one Claude Code, and Norma only hears of them. A task
 is started by Norma, is a Claude Code or an Ollama conversation of its
-own, in a folder of its own. A Claude worker may still start subagents;
-they are listed under its task (`parent`). What such a subagent says
-is not planned for: `Event::Subagent` wraps one level, and a tab of an
-agent has no agents of its own. At first it is passed over; only that
-it works is shown.
+own, in a folder of its own. A Claude worker may still start subagents
+of its own; they are passed over (not listed, what they say not
+shown): `Event::Subagent` wraps one level, and a tab of an agent has no
+agents of its own.
 
 **How a run is begun.** Choosing Orchestrator in the menu of models
 makes every message of that conversation a request to plan and run.
@@ -156,8 +158,12 @@ tracked and ignored (a `.env`) is not there.
 ### 3. The plan is shown before anything runs
 
 The planner is Claude Code in the open folder with only the tools that
-look (`--disallowedTools` for the rest), on the model the conversation
-has chosen. It answers with the plan as JSON; `plan.rs` reads it from
+look, on the model the conversation has chosen: `--tools Read,Bash`, an
+allow-list (the tools Claude Code has change from version to version:
+2.1 has no Glob or Grep, and many that act, which a deny-list would
+miss), with `--strict-mcp-config` so that no MCP server's tools are
+there either; whatever it asks about a command is asked of the user. A
+task that only looks is given the same. It answers with the plan as JSON; `plan.rs` reads it from
 the answer loosely and refuses what makes no sense (a task that depends
 on itself or on nothing known, more than 12 tasks). Whether
 `--json-schema` holds with the streaming output is to be tried; reading
@@ -332,15 +338,17 @@ seen and tried by itself, and everything after reads it.
 6. **Copies.** *(Built.)* `git.rs` and `room.rs`, against repositories made in the
    tests: changes not committed, new files, a folder that is no
    repository, one with no commit, clearing away after a crash.
-7. **The run.** `run.rs` and `Provider::Orchestrator`, with the shell
+7. **The run.** *(Built.)* `run.rs` and `Provider::Orchestrator`, with the shell
    script that stands in for Claude Code and the test's own Ollama
    server: a plan, two tasks side by side, a question passed up and
    answered, a default that is not there, a task that fails and is
    done by its fallback, Stop, a worker that dies.
-8. **The plan card.** `/orchestrate`, the card with each task's default
-   and fallback, Run and Cancel; tasks in the Agents list and their
-   tabs. A scenario in `tests/ui/`.
-9. **The changes.** `integrate.rs`, the changes card, the comparison of
+8. **The plan card.** *(Built.)* Also `room::clear_away` as the app
+   starts. `/orchestrate`, the card with each task's default and
+   fallback, Run and Cancel; tasks in the Agents list and their tabs.
+   A scenario in `tests/ui/`. Choosing a task's model on the card is
+   left for later: it is the setup's, before Run.
+9. **The changes.** *(Built.)* `integrate.rs`, the changes card, the comparison of
    a file, Apply and Discard through the editor's rules. Scenarios: a
    file open with changes, one changed on disk meanwhile, one deleted.
 10. **The integrator.** Patches that collide given to a stronger model

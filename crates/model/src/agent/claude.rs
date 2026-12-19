@@ -836,6 +836,11 @@ fn command(options: &Options) -> io::Result<Command> {
     if let Some(effort) = &options.effort {
         command.args(["--effort", effort]);
     }
+    // Only the tools named, and no MCP server, whose tools may act on
+    // anything: `--strict-mcp-config` with no config names none.
+    if let Some(tools) = &options.tools {
+        command.args(["--tools", tools, "--strict-mcp-config"]);
+    }
     if let Some(resume) = &options.resume {
         command.args(["--resume", resume]);
     }

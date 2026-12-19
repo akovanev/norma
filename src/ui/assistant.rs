@@ -18,6 +18,7 @@ mod history;
 mod markdown;
 mod orchestration;
 mod pictures;
+mod plan;
 mod selection;
 mod servers;
 
@@ -84,11 +85,15 @@ use crate::{
         },
         chats,
         code_link::{self, Target},
+        orchestration::integrate::{Changes, FileChange},
         session,
         text_area::TextArea,
     },
 };
 
+/// What is said of a conversation with the orchestrator where nothing it
+/// hands work to may be started (the UI test, with neither stood in).
+const ORCHESTRATOR_NOT_ASKED: &str = "Nothing the orchestrator hands work to may be started here.";
 /// The longest name of a tab, in characters: the start of what was first
 /// said in its conversation.
 const LONGEST_TITLE: usize = 32;
@@ -124,6 +129,13 @@ pub enum AssistantEvent {
     Follow(Target),
     /// Cmd/Ctrl and the wheel over the conversation zoom by these steps.
     Zoom(i32),
+    /// What a run of the orchestrator changed is to be applied to the
+    /// folder, by the editor's rules; the workspace says back what came
+    /// of it (`AssistantPanel::applied`).
+    Apply(Changes),
+    /// A file a run changed is to be compared, as it was and as the run
+    /// made it.
+    Compare(PathBuf, FileChange),
 }
 
 /// Names a conversation for as long as it is there: its place among the
@@ -303,6 +315,12 @@ struct Chat {
     /// The runs of tools drawn as their cards though words came after
     /// them, by the part each starts at. Not kept with the conversation.
     open_runs: HashSet<usize>,
+    /// The plan the orchestrator made, while it waits to be run or is
+    /// being run (`plan.rs`).
+    plan: Option<plan::PlanCard>,
+    /// What a run changed, while it waits to be applied or let go, or is
+    /// being applied (`plan.rs`).
+    changes: Option<plan::ChangesCard>,
     /// It was asked to stop and has not said that it has.
     stopping: bool,
     /// The message being typed.
@@ -350,6 +368,9 @@ enum MenuKind {
 /// A row of the menu of models.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum MenuRow {
+    /// Norma's orchestrator, which plans and hands the work out: the
+    /// first row, over the providers of models.
+    Orchestrator,
     /// The name of a provider, over its models.
     Provider(Provider),
     Model(Model),
@@ -422,6 +443,13 @@ pub struct AssistantPanel {
     /// Where the texts of the conversation were painted in the frame
     /// being shown, for the mouse.
     spots: Spots,
+    /// Where the buttons of a plan's card were painted (`plan.rs`).
+    plan_buttons: plan::PlanButtons,
+    /// Where runs of the orchestrator keep their copies, once `main.rs`
+    /// says (`use_runs`).
+    runs: Option<PathBuf>,
+    /// The conversation whose run's changes the workspace is applying.
+    applying: Option<ChatId>,
     /// Where the conversations are kept, once `main.rs` (or a test) says.
     store: Option<Arc<chats::Store>>,
     /// What is open, which the conversations are kept for.
@@ -500,6 +528,9 @@ impl AssistantPanel {
             selecting: false,
             selecting_text: false,
             spots: Spots::default(),
+            plan_buttons: plan::PlanButtons::default(),
+            runs: None,
+            applying: None,
             store: None,
             key: None,
             next_attached: 0,
@@ -555,6 +586,8 @@ impl AssistantPanel {
             began: None,
             took: HashMap::new(),
             open_runs: HashSet::new(),
+            plan: None,
+            changes: None,
             stopping: false,
             message: TextArea::default(),
             attached: Vec::new(),
@@ -1071,7 +1104,25 @@ impl AssistantPanel {
         let Some(chat) = self.chats.get(index).filter(|chat| chat.agent_of.is_none()) else {
             return;
         };
-        let text = chat.message.text().trim().to_string();
+        let mut text = chat.message.text().trim().to_string();
+        // `/orchestrate …` hands the rest to the orchestrator: in a
+        // conversation of its own, unless this is one.
+        if let Some(rest) = plan::orchestrate_rest(&text).map(str::to_string) {
+            if self.chats[index].provider != Provider::Orchestrator {
+                let chat = &mut self.chats[index];
+                chat.message.take();
+                chat.suggesting = Suggesting::default();
+                chat.refused = None;
+                let empty = rest.is_empty();
+                self.open_orchestrator(rest);
+                if !empty {
+                    self.send(cx);
+                }
+                cx.notify();
+                return;
+            }
+            text = rest;
+        }
         // The servers are listed here, not by Claude Code in words: during
         // a turn too.
         if self.is_servers_command(index, &text) {
@@ -1135,6 +1186,22 @@ impl AssistantPanel {
             return;
         }
         let now = cx.background_executor().now();
+        // The orchestrator plans by the setup as it is now; a plan that
+        // waited is let go for the new one.
+        if self.chats[index].provider == Provider::Orchestrator {
+            self.chats[index].plan = None;
+            // A new plan lets go of what the last run left.
+            if self.chats[index]
+                .changes
+                .as_ref()
+                .is_some_and(|card| !card.applying)
+            {
+                self.chats[index].changes = None;
+            }
+            if let Some(session) = &self.chats[index].session {
+                self.tell_run_settings(session);
+            }
+        }
         let chat = &mut self.chats[index];
         chat.begin(now);
         chat.stopping = false;
@@ -1161,7 +1228,11 @@ impl AssistantPanel {
         let stands_in = match chat.provider {
             Provider::Claude => options.program.is_some(),
             Provider::Ollama => options.host.is_some(),
+            Provider::Orchestrator => options.program.is_some() || options.host.is_some(),
         };
+        if chat.provider == Provider::Orchestrator {
+            options.run = Some(self.run_settings());
+        }
         let id = chat.id;
         if !stands_in && !self.installed {
             // Nothing of the user's own is started here: as if it were
@@ -1169,6 +1240,7 @@ impl AssistantPanel {
             return Err(match chat.provider {
                 Provider::Claude => agent::claude::NOT_INSTALLED,
                 Provider::Ollama => OLLAMA_NOT_ASKED,
+                Provider::Orchestrator => ORCHESTRATOR_NOT_ASKED,
             });
         }
         // The session's threads only say that there is news; what the
@@ -1188,6 +1260,11 @@ impl AssistantPanel {
         chat.resuming = chat.resume.is_some() && chat.provider == Provider::Claude;
         chat.session = Some(session);
         chat._woken = Some(woken);
+        // What the providers offer, for routing the run's tasks when it is
+        // run: asked now, as the plan is being made.
+        if self.chats[index].provider == Provider::Orchestrator {
+            self.ask_models(cx);
+        }
         Ok(())
     }
 
@@ -1297,6 +1374,20 @@ impl AssistantPanel {
             | Event::Servers(_)
             | Event::ServerChanged { .. }
             | Event::ServerSignIn(_) => {}
+            // What a run changed, which waits on its card.
+            Event::Changed(changes) => {
+                chat.changes = Some(plan::ChangesCard {
+                    changes,
+                    applying: false,
+                });
+            }
+            // A plan, which waits on its card over the message.
+            Event::Planned(proposal) => {
+                chat.plan = Some(plan::PlanCard {
+                    proposal,
+                    state: plan::PlanState::Waiting,
+                });
+            }
             Event::Started {
                 model,
                 conversation,
@@ -1385,6 +1476,16 @@ impl AssistantPanel {
                 if chat.agents.live() == 0 {
                     chat.settle(None);
                     chat.finish_tools();
+                }
+                // A run is over, or could not begin and waits again.
+                if let Some(card) = &mut chat.plan
+                    && card.state == plan::PlanState::Running
+                {
+                    if failure.is_some() && !stopped {
+                        card.state = plan::PlanState::Waiting;
+                    } else {
+                        chat.plan = None;
+                    }
                 }
                 if stopped {
                     chat.note("Stopped.", false);
@@ -1625,6 +1726,14 @@ impl AssistantPanel {
     /// What the button of the models says for `chat`: the model chosen,
     /// or the one its last turn ran on, or who provides it.
     fn label_of(&self, chat: &Chat) -> String {
+        // The orchestrator, and the model of Claude Code's that plans for
+        // it where one was chosen.
+        if chat.provider == Provider::Orchestrator {
+            return match &chat.model {
+                Some(model) => format!("Orchestrator · {}", model.name),
+                None => "Orchestrator".to_string(),
+            };
+        }
         if let Some(model) = &chat.model {
             return model.name.clone();
         }
@@ -1645,12 +1754,14 @@ impl AssistantPanel {
     /// The rows of the menu of models: each provider, then its models or
     /// why it has none.
     fn menu_rows(&self, more: bool) -> Vec<MenuRow> {
-        let mut rows = Vec::new();
+        let mut rows = vec![MenuRow::Orchestrator];
         for provider in Provider::ALL {
             rows.push(MenuRow::Provider(provider));
             let offers = match provider {
                 Provider::Claude => &self.claude,
                 Provider::Ollama => &self.ollama,
+                // Not among the providers of models.
+                Provider::Orchestrator => continue,
             };
             match offers {
                 Offers::Unknown | Offers::Asking => {
@@ -1800,7 +1911,10 @@ impl AssistantPanel {
         let Some(chat) = self.shown_mut() else {
             return;
         };
-        if chat.provider == model.provider {
+        // A model of Claude Code's chosen in a conversation with the
+        // orchestrator is the one that plans for it.
+        let plans = chat.provider == Provider::Orchestrator && model.provider == Provider::Claude;
+        if chat.provider == model.provider || plans {
             if let Some(session) = &chat.session {
                 session.set_model(&model.id);
             }
@@ -2226,6 +2340,10 @@ impl AssistantPanel {
             Provider::Ollama => {
                 "A model on this machine: it sees what you say to it, and nothing of the \
                  open folder."
+            }
+            Provider::Orchestrator => {
+                "Norma's orchestrator: what you ask is planned, then done in tasks by the \
+                 models set under ORCHESTRATION, each in a copy of the folder."
             }
         };
         div()
@@ -3178,7 +3296,9 @@ impl AssistantPanel {
         // own choice where none was.
         let current = |model: &Model| {
             chat.is_some_and(|chat| {
-                chat.provider == model.provider
+                (chat.provider == model.provider
+                    || chat.provider == Provider::Orchestrator
+                        && model.provider == Provider::Claude)
                     && match &chat.model {
                         Some(chosen) => chosen.id == model.id,
                         None => model.id == "default",
@@ -3190,6 +3310,37 @@ impl AssistantPanel {
                 .into_iter()
                 .enumerate()
                 .map(|(index, row)| match row {
+                    MenuRow::Orchestrator => {
+                        let ticked =
+                            chat.is_some_and(|chat| chat.provider == Provider::Orchestrator);
+                        div()
+                            .id(("model-row", index))
+                            .h(px(MENU_ROW_HEIGHT))
+                            .px_3()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                                this.choose_orchestrator(window, cx);
+                            }))
+                            .child(div().w(px(10.)).flex_none().child(if ticked {
+                                "✓"
+                            } else {
+                                ""
+                            }))
+                            .child(div().flex_none().child("Orchestrator"))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .child("plans, then hands the work out"),
+                            )
+                            .into_any_element()
+                    }
                     MenuRow::Provider(provider) => div()
                         .h(px(MENU_ROW_HEIGHT))
                         .px_3()
@@ -3390,7 +3541,16 @@ impl Render for AssistantPanel {
             Some(of) => self.render_read_only(of, cx).into_any_element(),
             None => self.render_composer(chat, window, cx).into_any_element(),
         };
-        panel.child(conversation).child(under).children(menu)
+        // A plan that waits is over the message, and so are what a run
+        // changed.
+        let plan = self.render_plan(cx);
+        let changes = self.render_changes(cx);
+        panel
+            .child(conversation)
+            .children(plan)
+            .children(changes)
+            .child(under)
+            .children(menu)
     }
 }
 

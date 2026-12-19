@@ -255,6 +255,62 @@ pub enum Event {
     /// What a run changed, put together, which waits to be applied to the
     /// folder or let go ([`Session::discard`]).
     Changed(crate::orchestration::integrate::Changes),
+    /// What the session has spent so far, in all: its totals, not what one
+    /// turn cost. Sent before each [`Event::TurnEnded`], so whoever hears
+    /// it keeps the latest and never adds them up.
+    Spent(Spent),
+}
+
+/// What one model of a session has spent so far.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Use {
+    pub model: String,
+    pub input: u64,
+    pub output: u64,
+    pub cache_read: u64,
+    pub cache_written: u64,
+}
+
+impl Use {
+    pub fn total(&self) -> u64 {
+        self.input + self.output + self.cache_read + self.cache_written
+    }
+}
+
+/// What a session has spent so far: each model it used, and the time its
+/// turns took.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Spent {
+    pub uses: Vec<Use>,
+    pub millis: u64,
+}
+
+impl Spent {
+    /// Adds `more` to what `model`'s use was, the uses kept in the order
+    /// of their models' names.
+    pub(crate) fn add(&mut self, more: &Use) {
+        let place = match self.uses.iter().position(|kept| kept.model == more.model) {
+            Some(place) => place,
+            None => {
+                let place = self
+                    .uses
+                    .partition_point(|kept| kept.model.as_str() < more.model.as_str());
+                self.uses.insert(
+                    place,
+                    Use {
+                        model: more.model.clone(),
+                        ..Use::default()
+                    },
+                );
+                place
+            }
+        };
+        let kept = &mut self.uses[place];
+        kept.input = kept.input.saturating_add(more.input);
+        kept.output = kept.output.saturating_add(more.output);
+        kept.cache_read = kept.cache_read.saturating_add(more.cache_read);
+        kept.cache_written = kept.cache_written.saturating_add(more.cache_written);
+    }
 }
 
 /// How an agent ended.

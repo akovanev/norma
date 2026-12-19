@@ -17,7 +17,7 @@
 
 use std::{
     fs, io,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use crate::{agent::files::is_secret, git, settings};
@@ -216,10 +216,43 @@ impl Copy {
         &self.base
     }
 
-    /// What the task changed in it since it was made.
-    pub fn patch(&self) -> Result<Patch, String> {
-        let (bytes, files) = git::patch_since(&self.root, &self.base).map_err(said)?;
+    /// What the task changed in it since it was made: what git does not
+    /// ignore, and of `named` (the files the task names, from the user's
+    /// folder on) those that are there, ignored or not.
+    pub fn patch(&self, named: &[PathBuf]) -> Result<Patch, String> {
+        let (bytes, files) =
+            git::patch_since(&self.root, &self.base, &self.named(named)).map_err(said)?;
         Ok(Patch { bytes, files })
+    }
+
+    /// Of `named` (paths from the user's folder on), the files that are in
+    /// the copy, from the top of its work tree on: none written in full or
+    /// with `..`, and no folder (or all in it, `target/` too, would go).
+    pub fn named(&self, named: &[PathBuf]) -> Vec<PathBuf> {
+        let prefix = self
+            .folder
+            .strip_prefix(&self.root)
+            .unwrap_or(Path::new(""));
+        named
+            .iter()
+            .filter(|path| {
+                !path.as_os_str().is_empty()
+                    && path
+                        .components()
+                        .all(|part| matches!(part, Component::Normal(_) | Component::CurDir))
+            })
+            .map(|path| {
+                prefix.join(
+                    path.components()
+                        .filter(|part| matches!(part, Component::Normal(_)))
+                        .collect::<PathBuf>(),
+                )
+            })
+            .filter(|path| {
+                fs::symlink_metadata(self.root.join(path))
+                    .is_ok_and(|about| about.is_file() || about.file_type().is_symlink())
+            })
+            .collect()
     }
 }
 
@@ -395,7 +428,7 @@ mod tests {
         assert_eq!(said_by(&dir, &["branch", "--list"]).lines().count(), 1);
         assert_eq!(read(&dir.join("a.txt")), "one\ntwo, changed\n");
         // A copy that nothing was done in has no patch.
-        assert!(copy.patch().unwrap().is_empty());
+        assert!(copy.patch(&[]).unwrap().is_empty());
         room.clear().unwrap();
         assert!(!room.place().exists());
         assert_eq!(said_by(&dir, &["worktree", "list"]).lines().count(), 1);
@@ -416,7 +449,7 @@ mod tests {
         let a = room.copy("a", &[]).unwrap();
         write(&a.folder().join("a.txt"), "one\ntwo, changed\nthree by A\n");
         fs::write(a.folder().join("logo.bin"), [0u8, 159, 146, 150, 0, 1]).unwrap();
-        let a_patch = a.patch().unwrap();
+        let a_patch = a.patch(&[]).unwrap();
         assert_eq!(
             a_patch.files,
             [PathBuf::from("a.txt"), PathBuf::from("logo.bin")]
@@ -433,7 +466,7 @@ mod tests {
         );
         write(&b.folder().join("new/d.txt"), "by B\n");
         fs::remove_file(b.folder().join("b.txt")).unwrap();
-        let b_patch = b.patch().unwrap();
+        let b_patch = b.patch(&[]).unwrap();
         assert_eq!(
             b_patch.files,
             [PathBuf::from("b.txt"), PathBuf::from("new/d.txt")]
@@ -448,7 +481,7 @@ mod tests {
         assert!(!whole.folder().join("b.txt").exists());
         // The new file the user had is there, not in any patch.
         assert_eq!(read(&whole.folder().join("new/c.txt")), "new\n");
-        assert!(whole.patch().unwrap().is_empty());
+        assert!(whole.patch(&[]).unwrap().is_empty());
         // The user's folder has none of it.
         assert_eq!(read(&dir.join("a.txt")), "one\ntwo, changed\n");
         assert!(!dir.join("logo.bin").exists());
@@ -466,7 +499,7 @@ mod tests {
         write(&one.folder().join("a.txt"), "one\ntwo, by one\n");
         let two = room.copy("two", &[]).unwrap();
         write(&two.folder().join("a.txt"), "one\ntwo, by two\n");
-        let (one, two) = (one.patch().unwrap(), two.patch().unwrap());
+        let (one, two) = (one.patch(&[]).unwrap(), two.patch(&[]).unwrap());
         let refused = room.copy("whole", &[&one, &two]).unwrap_err();
         assert!(
             refused.starts_with("What a task it needs changed could not be put in"),
@@ -476,7 +509,9 @@ mod tests {
         // Changes to different parts of one file go in together.
         let three = room.copy("three", &[]).unwrap();
         write(&three.folder().join("a.txt"), "zero\none\ntwo, changed\n");
-        let both = room.copy("both", &[&one, &three.patch().unwrap()]).unwrap();
+        let both = room
+            .copy("both", &[&one, &three.patch(&[]).unwrap()])
+            .unwrap();
         assert_eq!(
             read(&both.folder().join("a.txt")),
             "zero\none\ntwo, by one\n"
@@ -503,7 +538,7 @@ mod tests {
         assert_eq!(read(&copy.root().join("docs/a.md")), "a\n");
         write(&copy.folder().join("src/lib.rs"), "\n");
         assert_eq!(
-            copy.patch().unwrap().files,
+            copy.patch(&[]).unwrap().files,
             [PathBuf::from("app/src/lib.rs")]
         );
         room.clear().unwrap();
@@ -612,6 +647,50 @@ mod tests {
         assert_eq!(
             Room::open(&dir, &runs, "run6").unwrap_err(),
             "A run called run6 is there already."
+        );
+        room.clear().unwrap();
+    }
+
+    #[test]
+    fn ignored_files_a_task_names_are_in_its_patch_and_no_others() {
+        let Some(dir) = repo(
+            "room-named",
+            &[
+                ("app/a.txt", "a\n"),
+                (".gitignore", "investigations/\ntarget/\n"),
+            ],
+        ) else {
+            return;
+        };
+        let runs = runs("named");
+        let room = Room::open(&dir.join("app"), &runs, "run7").unwrap();
+        let report = PathBuf::from("investigations/r.md");
+        // Written and not named: nothing changed.
+        let quiet = room.copy("quiet", &[]).unwrap();
+        write(&quiet.folder().join(&report), "report\n");
+        assert!(quiet.patch(&[]).unwrap().is_empty());
+        // Named, beside a build that is not: only the report, from the
+        // top on; paths with `..`, in full or not there are passed over.
+        let task = room.copy("task", &[]).unwrap();
+        write(&task.folder().join(&report), "report\n");
+        write(&task.folder().join("target/x"), "built\n");
+        write(&task.root().join("investigations/up.md"), "up\n");
+        let named = [
+            report.clone(),
+            PathBuf::from("../investigations/up.md"),
+            task.folder().join("target/x"),
+            PathBuf::from("investigations/none.md"),
+            PathBuf::from("target"),
+        ];
+        let patch = task.patch(&named).unwrap();
+        assert_eq!(patch.files, [PathBuf::from("app/investigations/r.md")]);
+        // What needs it gets it, and changes it as a file git knows.
+        let next = room.copy("next", &[&patch]).unwrap();
+        assert_eq!(read(&next.folder().join(&report)), "report\n");
+        write(&next.folder().join(&report), "report, more\n");
+        assert_eq!(
+            next.patch(&[]).unwrap().files,
+            [PathBuf::from("app/investigations/r.md")]
         );
         room.clear().unwrap();
     }

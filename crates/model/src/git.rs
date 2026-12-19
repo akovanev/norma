@@ -714,12 +714,28 @@ pub fn note_tree(at: &Path) -> io::Result<String> {
     Ok(String::from_utf8_lossy(&tree.stdout).trim().to_string())
 }
 
-/// What differs in the work tree at `at` from `tree` (what is ignored
-/// aside): a patch that binary files are whole in, and the files it
-/// changes, from the top on. Whatever the user set up for diffs, a patch
-/// is written one way. Blocking.
-pub fn patch_since(at: &Path, tree: &str) -> io::Result<(Vec<u8>, Vec<PathBuf>)> {
+/// Stages all there is in the work tree at `at` that git does not
+/// ignore, and of `also` (paths from the top on) what is there, ignored
+/// or not.
+fn add_all(at: &Path, also: &[PathBuf]) -> io::Result<()> {
     done(git(at).args(["add", "--all"]))?;
+    let there: Vec<&PathBuf> = also
+        .iter()
+        .filter(|path| at.join(path).symlink_metadata().is_ok())
+        .collect();
+    if there.is_empty() {
+        return Ok(());
+    }
+    done(git(at).args(["add", "--force", "--"]).args(there))
+}
+
+/// What differs in the work tree at `at` from `tree` (what is ignored
+/// aside, but the files of `also`, from the top on, that are there): a
+/// patch that binary files are whole in, and the files it changes, from
+/// the top on. Whatever the user set up for diffs, a patch is written one
+/// way. Blocking.
+pub fn patch_since(at: &Path, tree: &str, also: &[PathBuf]) -> io::Result<(Vec<u8>, Vec<PathBuf>)> {
+    add_all(at, also)?;
     let plain = [
         "diff",
         "--cached",
@@ -783,9 +799,10 @@ pub fn apply_patch(at: &Path, patch: &[u8]) -> io::Result<()> {
 /// Puts the work tree at `at` back as the tree `tree` has it, its index
 /// too: what a patch that did not go in left is taken away, and so is
 /// every file made since that git does not ignore, staged or not (staged
-/// first, so that the reset takes it away). Blocking.
-pub fn restore_tree(at: &Path, tree: &str) -> io::Result<()> {
-    done(git(at).args(["add", "--all"]))?;
+/// first, so that the reset takes it away), and those of `also` (from the
+/// top on) made since, ignored or not. Blocking.
+pub fn restore_tree(at: &Path, tree: &str, also: &[PathBuf]) -> io::Result<()> {
+    add_all(at, also)?;
     done(git(at).args(["read-tree", "--reset", "-u", tree]))
 }
 
@@ -798,10 +815,11 @@ pub enum Since {
 }
 
 /// The files of the work tree at `at` that differ from `tree` (what is
-/// ignored aside), from the top on, and how: renames as a file taken
-/// away and one put in. Blocking.
-pub fn changed_since(at: &Path, tree: &str) -> io::Result<Vec<(PathBuf, Since)>> {
-    done(git(at).args(["add", "--all"]))?;
+/// ignored aside, but the files of `also`, from the top on, that are
+/// there), from the top on, and how: renames as a file taken away and one
+/// put in. Blocking.
+pub fn changed_since(at: &Path, tree: &str, also: &[PathBuf]) -> io::Result<Vec<(PathBuf, Since)>> {
+    add_all(at, also)?;
     let listed = run(git(at)
         .args(["diff", "--cached", "--no-renames", "--name-status", "-z"])
         .arg(tree))?
@@ -2381,6 +2399,44 @@ pub(crate) mod tests {
         let status = status(&dir).unwrap().unwrap();
         assert_eq!(status.branch, None);
         assert_eq!(status.head.as_ref().map(String::len), Some(SHORT_NAME));
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn ignored_files_named_are_carried_and_no_others() {
+        let Some(dir) = repo(
+            "named",
+            &[
+                ("a.txt", "a\n"),
+                (".gitignore", "investigations/\ntarget/\n"),
+            ],
+        ) else {
+            return;
+        };
+        let tree = note_tree(&dir).unwrap();
+        write(&dir.join("investigations/r.md"), "report\n");
+        write(&dir.join("target/x"), "built\n");
+        let named = [
+            PathBuf::from("investigations/r.md"),
+            PathBuf::from("investigations/missing.md"),
+        ];
+        // Not named, nothing ignored is in the patch.
+        assert!(patch_since(&dir, &tree, &[]).unwrap().1.is_empty());
+        // Named, the report is; what is not there is passed over.
+        let (patch, files) = patch_since(&dir, &tree, &named).unwrap();
+        assert_eq!(files, [PathBuf::from("investigations/r.md")]);
+        assert!(String::from_utf8_lossy(&patch).contains("+report"));
+        assert_eq!(
+            changed_since(&dir, &tree, &named).unwrap(),
+            [(PathBuf::from("investigations/r.md"), Since::Added)]
+        );
+        // Put back, it is taken away, and one named and made since,
+        // staged by nothing before; what was not named stays.
+        write(&dir.join("investigations/missing.md"), "late\n");
+        restore_tree(&dir, &tree, &named).unwrap();
+        assert!(!dir.join("investigations/r.md").exists());
+        assert!(!dir.join("investigations/missing.md").exists());
+        assert!(dir.join("target/x").exists());
         fs::remove_dir_all(&dir).unwrap();
     }
 }

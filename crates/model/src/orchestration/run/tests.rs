@@ -53,7 +53,8 @@ fn plan_answer(tasks: &[(&str, &str, &str, &[&str])]) -> String {
     format!("I looked.\n\n```json\n{plan}\n```")
 }
 
-/// The stand-in for Claude Code. As the planner (`--model planner`) it
+/// The stand-in for Claude Code. Each turn it ends says it spent 1,000
+/// tokens read and 200 written on its model. As the planner (`--model planner`) it
 /// answers `plan`; as `badplanner` something that is no plan. As
 /// `worker` it does what the word in its task says; `fixer` makes a
 /// file whatever it is told; `dies` ends at once; `slow` waits a minute,
@@ -79,7 +80,7 @@ done
 echo "$model|$tools|$PWD" >> '{shared}/started.log'
 echo $$ > '{shared}/pid-'"$model"
 say() {{ printf '%s\n' "{{\"type\":\"assistant\",\"message\":{{\"id\":\"$1\",\"content\":[{{\"type\":\"text\",\"text\":\"$2\"}}]}}}}"; }}
-done_turn() {{ echo '{{"type":"result","subtype":"success","is_error":false}}'; }}
+done_turn() {{ echo '{{"type":"result","subtype":"success","is_error":false,"modelUsage":{{"'"$model"'":{{"inputTokens":1000,"outputTokens":200}}}}}}'; }}
 edit() {{ echo '{{"type":"control_request","request_id":"'"$1"'","request":{{"subtype":"can_use_tool","tool_name":"Edit","input":{{"file_path":"'"$2"'","old_string":"x","new_string":"y"}},"tool_use_id":"toolu_'"$1"'"}}}}'; }}
 wait_for() {{ i=0; while [ ! -f "$1" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; }}
 while IFS= read -r line; do
@@ -139,7 +140,7 @@ done
 }
 
 /// A stand-in for Ollama whose model makes `local.txt` with its tool,
-/// then says so.
+/// then says so; each answer read 100 tokens and wrote 10.
 fn ollama() -> String {
     serve(|asked, stream| {
         let said: Value = serde_json::from_str(&asked.body).unwrap();
@@ -153,7 +154,10 @@ fn ollama() -> String {
             json!({"message": {"content": "Made it."}, "done": false})
         };
         chunk(stream, &format!("{line}\n"));
-        chunk(stream, "{\"message\":{\"content\":\"\"},\"done\":true}\n");
+        chunk(
+            stream,
+            "{\"message\":{\"content\":\"\"},\"done\":true,\"prompt_eval_count\":100,\"eval_count\":10}\n",
+        );
         chunk(stream, "");
     })
 }
@@ -1173,4 +1177,149 @@ fn a_long_patch_is_cut_for_the_integrator_between_letters() {
     }
     assert_eq!(cut_patch("short é".as_bytes()), "short é");
     assert_eq!(cut_patch(&[]), "");
+}
+
+/// What was said of what was spent last in `events`, and that it was the
+/// last thing said before the turn ended.
+fn spent_said(events: &[Event]) -> String {
+    let end = events
+        .iter()
+        .rposition(|event| matches!(event, Event::TurnEnded { .. }))
+        .expect("the turn ended");
+    match &events[end - 1] {
+        Event::Said { block, text } if block.starts_with("spent-") => text.clone(),
+        other => panic!("not what was spent before the turn's end: {other:#?}"),
+    }
+}
+
+/// The rows of the agents in what was said of what was spent, each
+/// without its time, which depends on how fast the machine is.
+fn untimed(spent: &str) -> Vec<String> {
+    spent
+        .lines()
+        .filter(|line| line.starts_with("| plan"))
+        .map(|line| {
+            let line = line.trim_end_matches(" |");
+            let cut = line.rfind(" | ").unwrap_or(line.len());
+            format!("{} |", &line[..cut])
+        })
+        .collect()
+}
+
+#[test]
+fn each_turn_ends_saying_what_every_worker_spent() {
+    let Some(repo) = repo("run-spent", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("spent");
+    let plan = plan_answer(&[
+        ("one", "medium", "TASK-ONE", &[]),
+        ("local", "simple", "TASK-LOCAL", &[]),
+        ("hard", "hard", "TASK-HARD", &[]),
+    ]);
+    let (session, woken) = start(&repo, &shared, &plan, "planner", Some(ollama()));
+    let (_, events) = planned(&session, &woken);
+    // Planning: the planner alone.
+    let spent = spent_said(&events);
+    assert!(
+        spent.starts_with("**Spent**\n\n| Agent | Model | Tokens | Time |\n|---|---|---|---|\n"),
+        "{spent}"
+    );
+    assert_eq!(
+        untimed(&spent),
+        ["| plan1-planner | planner | 1.2k (in 1.0k, out 200) |"],
+        "{spent}"
+    );
+    assert!(
+        spent.contains("\n\n**By model:** planner 1.2k — **all** 1.2k in "),
+        "{spent}"
+    );
+
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert_eq!(failure(&events), None, "{events:#?}");
+    let spent = spent_said(&events);
+    // The planner still, then each task's tries in the plan's order: the
+    // one that died said nothing of what it spent.
+    assert_eq!(
+        untimed(&spent),
+        [
+            "| plan1-planner | planner | 1.2k (in 1.0k, out 200) |",
+            "| plan1-task1 · Task one | worker | 1.2k (in 1.0k, out 200) |",
+            "| plan1-task2 · Task local | qwen | 220 (in 200, out 20) |",
+            "| plan1-task3 · Task hard | dies | — |",
+            "| plan1-task3 · Task hard | fixer | 1.2k (in 1.0k, out 200) |",
+        ],
+        "{spent}"
+    );
+    assert!(
+        spent.contains(
+            "\n\n**By model:** planner 1.2k · worker 1.2k · qwen 220 · fixer 1.2k — **all** 3.8k in "
+        ),
+        "{spent}"
+    );
+    // Said after the changes, and once.
+    let changed = events
+        .iter()
+        .position(|event| matches!(event, Event::Changed(_)))
+        .expect("the changes");
+    let saying = events
+        .iter()
+        .filter(|event| matches!(event, Event::Said { block, .. } if block.starts_with("spent-")))
+        .count();
+    assert_eq!(saying, 1);
+    assert!(
+        matches!(&events[changed + 1], Event::Said { block, .. } if block.starts_with("spent-"))
+    );
+    // Nothing a worker spent reaches the conversation as it is.
+    assert!(!events.iter().any(|event| matches!(event, Event::Spent(_))));
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn what_was_spent_is_said_in_a_table_of_its_own() {
+    let spending = [
+        Spending {
+            job: Job::Integrator,
+            label: "plan2-integrator".to_string(),
+            pick: "sonnet".to_string(),
+            spent: None,
+            took: Duration::from_secs(65),
+        },
+        Spending {
+            job: Job::Task(0),
+            label: "plan2-task1 · A | B\nC".to_string(),
+            pick: "chosen".to_string(),
+            spent: Some(Spent {
+                uses: vec![
+                    Use {
+                        model: String::new(),
+                        input: 10_100,
+                        output: 2_200,
+                        cache_read: 500,
+                        cache_written: 0,
+                    },
+                    Use {
+                        model: "haiku".to_string(),
+                        input: 5,
+                        output: 6,
+                        ..Use::default()
+                    },
+                ],
+                millis: 0,
+            }),
+            took: Duration::from_secs(41),
+        },
+    ];
+    let table = spent_table(&spending, Duration::from_secs(185));
+    assert_eq!(
+        table,
+        "**Spent**\n\n| Agent | Model | Tokens | Time |\n|---|---|---|---|\n\
+         | plan2-task1 · A \\| B C | chosen | 12.8k (in 10.1k, out 2.2k, cache 500) | 41s |\n\
+         | plan2-task1 · A \\| B C | haiku | 11 (in 5, out 6) |  |\n\
+         | plan2-integrator | sonnet | — | 1m 05s |\n\
+         \n**By model:** chosen 12.8k · haiku 11 — **all** 12.8k in 3m 05s"
+    );
+    assert!(spent_table(&spending[..1], Duration::ZERO).contains("**By model:** nothing counted"));
 }

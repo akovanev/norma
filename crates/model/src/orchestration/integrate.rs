@@ -91,20 +91,26 @@ pub struct Together {
 /// The copy of the whole: the patches of `done` (a title and its patch
 /// each, in the order the tasks ended) put in one after another, each
 /// that does not go in taken out again and named with why. And what the
-/// whole changes.
-pub fn put_together(room: &Room, done: &[(String, &Patch)]) -> Result<Together, String> {
+/// whole changes. `named` is the files the tasks name (from the user's
+/// folder on), which are carried even where git ignores them.
+pub fn put_together(
+    room: &Room,
+    done: &[(String, &Patch)],
+    named: &[PathBuf],
+) -> Result<Together, String> {
     let whole = room.copy("whole", &[])?;
     let mut left_out = Vec::new();
     let mut left = Vec::new();
     for (at, (title, patch)) in done.iter().enumerate() {
         let before = git::note_tree(whole.root()).map_err(|error| error.to_string())?;
         if let Err(error) = git::apply_patch(whole.root(), &patch.bytes) {
-            git::restore_tree(whole.root(), &before).map_err(|error| error.to_string())?;
+            git::restore_tree(whole.root(), &before, &whole.named(named))
+                .map_err(|error| error.to_string())?;
             left_out.push((title.clone(), first_line(&error.to_string())));
             left.push(at);
         }
     }
-    let files = changes_of(&whole)?;
+    let files = changes_of(&whole, named)?;
     Ok(Together {
         whole,
         changes: Changes {
@@ -123,12 +129,13 @@ fn first_line(said: &str) -> String {
 }
 
 /// What the copy `copy` changed since it was made, each file with its
-/// two texts.
-pub fn changes_of(copy: &Copy) -> Result<Vec<FileChange>, String> {
+/// two texts: of what git ignores, only the files of `named` (from the
+/// user's folder on).
+pub fn changes_of(copy: &Copy, named: &[PathBuf]) -> Result<Vec<FileChange>, String> {
     let said = |error: io::Error| error.to_string();
     let base = copy.base();
     let mut files = Vec::new();
-    for (path, since) in git::changed_since(copy.root(), base).map_err(said)? {
+    for (path, since) in git::changed_since(copy.root(), base, &copy.named(named)).map_err(said)? {
         let before = match since {
             Since::Added => None,
             _ => Some(git::blob(copy.root(), base, &path).map_err(said)?),
@@ -330,17 +337,17 @@ mod tests {
         let clash = room.copy("clash", &[]).unwrap();
         write(&clash.folder().join("a.txt"), "uno\n2\n3\n4\n5\n6\n7\n8\n");
         let patches = [
-            top.patch().unwrap(),
-            end.patch().unwrap(),
-            gone.patch().unwrap(),
-            clash.patch().unwrap(),
+            top.patch(&[]).unwrap(),
+            end.patch(&[]).unwrap(),
+            gone.patch(&[]).unwrap(),
+            clash.patch(&[]).unwrap(),
         ];
         let done: Vec<(String, &Patch)> = ["Top", "End", "Gone", "Clash"]
             .iter()
             .zip(&patches)
             .map(|(title, patch)| (title.to_string(), patch))
             .collect();
-        let together = put_together(&room, &done).unwrap();
+        let together = put_together(&room, &done, &[]).unwrap();
         let (whole, changes) = (together.whole, together.changes);
         assert_eq!(together.left, [3]);
         assert_eq!(
@@ -413,8 +420,8 @@ mod tests {
         let task = room.copy("t", &[]).unwrap();
         write(&task.folder().join("a.txt"), "run\n");
         fs::remove_file(task.folder().join("b.txt")).unwrap();
-        let patch = task.patch().unwrap();
-        let changes = put_together(&room, &[("T".to_string(), &patch)])
+        let patch = task.patch(&[]).unwrap();
+        let changes = put_together(&room, &[("T".to_string(), &patch)], &[])
             .unwrap()
             .changes;
         write(&dir.join("a.txt"), "mine\n");
@@ -424,6 +431,39 @@ mod tests {
         assert!(matches!(&applied[1].1, Applied::Left(_)));
         assert_eq!(read(&dir.join("a.txt")), "mine\n");
         assert_eq!(read(&dir.join("b.txt")), "mine too\n");
+        room.clear().unwrap();
+    }
+
+    #[test]
+    fn an_ignored_file_a_task_names_reaches_the_folder() {
+        let Some(dir) = repo(
+            "integrate-named",
+            &[("a.txt", "a\n"), (".gitignore", "investigations/\n")],
+        ) else {
+            return;
+        };
+        let runs = runs("named");
+        let room = Room::open(&dir, &runs, "r").unwrap();
+        let named = [PathBuf::from("investigations/r.md")];
+        let task = room.copy("t", &[]).unwrap();
+        write(&task.folder().join("investigations/r.md"), "report\n");
+        let patch = task.patch(&named).unwrap();
+        let together = put_together(&room, &[("T".to_string(), &patch)], &named).unwrap();
+        assert!(together.left.is_empty());
+        let changes = together.changes;
+        assert_eq!(changes.files.len(), 1);
+        assert_eq!(changes.files[0].path, PathBuf::from("investigations/r.md"));
+        assert_eq!(changes.files[0].letter(), 'A');
+        assert!(!dir.join("investigations").exists());
+        let applied = apply(&changes, &HashMap::new(), delete);
+        assert_eq!(
+            applied,
+            [(
+                dir.join("investigations/r.md"),
+                Applied::Written { merged: false }
+            )]
+        );
+        assert_eq!(read(&dir.join("investigations/r.md")), "report\n");
         room.clear().unwrap();
     }
 }

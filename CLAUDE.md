@@ -109,7 +109,10 @@ both (`default-members`).
     (`remove_worktree`, `prune_worktrees`), what a work tree is now
     (`note_tree`), a patch since then (`patch_since`, written one way
     whatever the user set for diffs) and a patch put in by three ways
-    (`apply_patch`). Blocking.
+    (`apply_patch`). `patch_since`, `changed_since` and `restore_tree`
+    take `also`: files from the top of the work tree on that are staged
+    with `git add --force` if they are there, ignored or not (`add_all`);
+    nothing else that git ignores is looked at. Blocking.
   - `session.rs` — what was left open in a workspace, kept between runs:
     its terminals (number, name, folder, which is shown, whether the panel
     is, its height), the editor's panes (each with its tabs in order, the
@@ -162,7 +165,12 @@ both (`default-members`).
     untracked files copied in but those that may hold secrets, the
     patches it needs put in, then its tree noted), `Copy::folder` is the
     copy of the user's folder (as far down as it is in its repository),
-    `Copy::patch` the task's own work since, and `clear`, and
+    `Copy::patch(named)` the task's own work since (what git does not
+    ignore, and the files of `named`, the task's own `files`, even where
+    git ignores them), `Copy::named` those files as git is given them:
+    only paths written from the user's folder on with no `..`, put under
+    the copy's place in its repository, and only a file or a link that
+    is there, never a folder (or all of `target/` would go); and `clear`, and
     `clear_away` for what a run that never ended left (each run's folder
     names its repository), take the copies out of git and off the
     disk. Blocking.
@@ -175,7 +183,9 @@ both (`default-members`).
     `Changes` are each file the whole differs
     in from the folder as the run began (`git::changed_since`), with its
     bytes before (`git::blob`) and after (`FileChange`), and the titles
-    of the tasks the integrator put in after all (`settled`). `apply` takes
+    of the tasks the integrator put in after all (`settled`).
+    `put_together` and `changes_of` take `named`, the files the tasks
+    name, which are carried even where git ignores them. `apply` takes
     each file as it is now (or as it is typed, for an open file with
     unsaved changes) and gives back what came of it (`Applied`): one as
     it was gets the run's text, one changed meanwhile is merged by three
@@ -216,7 +226,11 @@ both (`default-members`).
     task and what the tasks it needs said; a task that only looks
     keeps no patch, any other that changed nothing failed. When nothing
     is left to start, what each task came to is said and the work is put
-    together (`put_together`). What would not go in is given to the
+    together (`put_together`). A task's patch carries the files its plan
+    names (`Task::files`) even where git ignores them; the patches put
+    together, the changes and what is undone carry `named_files`, the
+    files named by the tasks whose work was kept, each once. Nothing
+    else that git ignores is ever carried. What would not go in is given to the
     integrator (the route of `Work::Integrator`, agent `planN-integrator`)
     in the whole copy: told the plan, each task left out with what it
     was to do, what it said and its patch (cut at 40,000 bytes), to bring
@@ -226,7 +240,18 @@ both (`default-members`).
     else what collided stays left out; a refusal (a question denied) and
     Stop undo it too, with no fallback.
     Then the changes are said as `Event::Changed` and the turn ends; the copies are kept until another plan, `discard` or the
-    session's end. A worker's words are kept by block, in order,
+    session's end. Each worker's latest `Spent` is kept (`Role::spent`,
+    then `Spending` once its end is taken), never passed on as it is.
+    Before every turn ends (`end_turn`, and `finish`) what was spent
+    since the plan was asked for is said (`spent_words`, a block
+    `spent-N`): `**Spent**` over a Markdown table (`spent_table`), a row
+    for each model of each worker: its agent's id with the task's title,
+    the model, the tokens as `1.2k (in 1.0k, out 200)` with `cache …`
+    if any were read or written, and its time on its first row (`—`
+    for one that said nothing spent); the planner first, then the tasks
+    in the plan's order with every try, then the integrator. Under it
+    `**By model:** … — **all** … in <time>`, the time since the turn
+    began. Nothing is said if no worker was hired. A worker's words are kept by block, in order,
     and read together (`Role::words`). Each worker is an agent
     (`planN-planner`,
     `planN-taskM`), its words wrapped in `Event::Subagent`. On a thread
@@ -245,6 +270,11 @@ both (`default-members`).
     what it was told, so it is never taken for the model's own), and
     how long a turn
     took as it is shown (`took`: `12s`, `1m 05s`, `1h 02m`).
+    `Event::Spent(Spent)` is what the session has spent so far, its
+    totals, not what one turn cost: sent before each `Event::TurnEnded`,
+    so whoever hears it keeps the latest and never adds them up. `Spent`
+    is a `Use` for each model (input, output, cache read, cache written,
+    `total()`), kept in the order of the models' names, and `millis`.
     `agent/agents.rs` is the agents a model started in one
     conversation, as a tree (`Agents`: heard from the same events, each
     waiting, running, done, failed or stopped, with its model, the
@@ -254,9 +284,16 @@ both (`default-members`).
     the user's own Claude Code: the `claude` program, talked to in its
     streaming JSON, a message a line each way; a subagent's lines
     (`parent_tool_use_id`) come whole and are passed on wrapped in
-    `Event::Subagent`, its words as blocks `sub-N`. `agent/ollama.rs` is the
+    `Event::Subagent`, its words as blocks `sub-N`; what it spent is
+    each `result`'s `modelUsage` added up (or its `usage`, named by the
+    session's model, when there is no `modelUsage`), and its
+    `duration_ms`: right only if those are of the one turn, which was
+    not checked against the real Claude Code. `agent/ollama.rs` is the
     models Ollama keeps on this machine, asked over HTTP by
-    `agent/http.rs` (one request a connection, no TLS).
+    `agent/http.rs` (one request a connection, no TLS); what it spent is
+    `prompt_eval_count` and `eval_count` of each answer's last chunk
+    added up, and `total_duration`, said when a turn fails or is
+    stopped too.
     `agent/files.rs` is the tools such a model is given to look at the
     open folder with (list a folder, read a file, look for text), which
     change nothing and reach nothing outside it; and, only with
@@ -369,7 +406,8 @@ both (`default-members`).
     Deny, the menu of models, the button that sends and stops, and
     over the message while a turn is under way "Working…" with how long
     it has been (`working_text`), and beside Copy under a turn that
-    ended how long it took; before the name of each tab a dot, green
+    ended how long it took and what the session had spent by then
+    (`Chat::spent_for`); before the name of each tab a dot, green
     (`theme().working`) while its model works and grey (`idle`) while
     it is done, not started or waiting for a tool to be answered
     (`Chat::working`).
@@ -484,6 +522,10 @@ both (`default-members`).
   `norma.ico`, which `build.rs` puts into the Windows executable as icon 1,
   the one GPUI's windows load).
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
+- `docs/` — `orchestrator-plan.md` and its diagrams, and
+  `model-test.md`: the prompts to compare one strong model with
+  subagents against the orchestrator on one investigation, by hand in
+  Norma. Their reports go to `investigations/`, which git ignores.
 
 ## Rules that are easy to break
 
@@ -1045,7 +1087,10 @@ both (`default-members`).
   branch or commit is kept, and none of the repository's hooks runs.
   What git keeps of a copy under `.git/worktrees/norma-…` is no news to
   the sidebar (`is_status_file`, `git::RUN_COPY`), or each task's
-  `git add` would have git asked again.
+  `git add` would have git asked again. Of what git ignores, only the
+  files a task names in its plan (`Task::files`, through `Copy::named`)
+  go from a copy into a patch and the changes (`git add --force`);
+  never a folder, never anything else, so `target/` stays behind.
 - **A run's workers die with its session, at once** (`Run::drop` drops
   them, held in `Workers` where it reaches them, before telling the
   thread to end): closing a conversation or quitting must not leave a
@@ -1474,6 +1519,15 @@ both (`default-members`).
   (`keep_ticking`, `TICK`) draws it again each second while any
   conversation is busy, and is dropped when none is (a turn's end,
   Stop, closing its tab, `leave`, `set_place`).
+  After the time beside Copy is what the session had spent when the
+  turn ended, each model with its tokens (`opus 93.0k · sonnet 1.2k`,
+  `Chat::spent_for`, from `spent_at`, by the part the turn starts at):
+  the latest `Event::Spent` heard (`Chat::spent`), replaced by each,
+  never added to, so it starts over when Claude Code is started anew (a
+  resume, a change of model). A `Spent` wrapped in `Event::Subagent`
+  is passed over. It is not kept with the chat. The UI test is
+  `assistant::spent_tokens` (`spent_labels`, and `user_said` to part
+  the turns).
 - **The conversations are kept for what is open (`session::Key`), never
   in the `.norma-workspace` file.** Only `main.rs` says where
   (`use_chats`), so the UI test never reads or writes what is kept for
@@ -1901,7 +1955,14 @@ The first click of a double click follows the link. The model chosen, the panel'
   only; the tools only as far as the shape of a call and of its answer,
   with qwen3.6, from a probe), in the headless window and from a probe; never by hand in the
   real window, nor an input method in the message, nor on Windows, where
-  ending Claude Code relies on closing what it reads from.
+  ending Claude Code relies on closing what it reads from. What a
+  session spent, beside Copy, was only tried against stand-ins and
+  events fed to the panel in the headless window, never against the
+  real Claude Code by hand; whether the numbers of Claude Code's
+  `result` are of one turn or of the whole session is not known (if of
+  the session, each turn is counted again). It is the session's totals
+  when the turn ended, not what the turn cost, and nothing says what it
+  costs in money.
 - MCP servers: Claude Code's only; Ollama is in the sheet's menu of
   providers and has none (Norma is no MCP client, so a model of
   Ollama's gets no MCP tools). A server can be connected, disconnected,
@@ -1996,7 +2057,13 @@ The first click of a double click follows the link. The model chosen, the panel'
   offers, older ones too, with no search; one opened near the bottom
   of the window is moved up to fit. Only seen in the headless window,
   in the dark colours; the real Claude Code's list of models was read
-  from a probe, not through the sheet by hand.
+  from a probe, not through the sheet by hand. What a run spent
+  (`**Spent**`) was only seen in the model's tests and in the headless
+  window, against the stand-ins; its numbers are what each worker's
+  Claude Code or Ollama said, with the same doubt about Claude Code's.
+  A file git ignores is carried only if a task names it exactly, as a
+  path from the open folder on: one written elsewhere, a folder or a
+  pattern is left in the copy.
 - Export: only what was asked and answered, with no date and no name
   of the model. Pictures are not exported (a message of pictures alone
   is "(a picture)"; pictures said with words are left out without a

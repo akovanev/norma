@@ -32,7 +32,7 @@ use std::{
 use serde_json::{Value, json};
 
 use super::{
-    AgentEnd, Event, Image, Inbox, Model, Options, Provider, locked,
+    AgentEnd, Event, Image, Inbox, Model, Options, Provider, Spent, Use, locked,
     servers::{Change, Server, SignIn},
     shown_answer, tool,
 };
@@ -84,6 +84,10 @@ pub(crate) struct Wire {
     models: HashMap<String, String>,
     /// Counts the blocks of words the subagents said, to key each.
     agent_blocks: u64,
+    /// The model the session runs on, as its `init` said.
+    model: Option<String>,
+    /// What the session has spent so far, added up from each `result`.
+    spent: Spent,
 }
 
 /// What a line says.
@@ -171,13 +175,18 @@ impl Wire {
             return events.into_iter().map(Heard::Event).collect();
         }
         let events = match kind {
-            "system" if text(&said, "subtype") == Some("init") => text(&said, "model")
-                .map(|model| Event::Started {
-                    model: model.to_string(),
-                    conversation: text(&said, "session_id").map(str::to_string),
-                })
-                .into_iter()
-                .collect(),
+            "system" if text(&said, "subtype") == Some("init") => {
+                if let Some(model) = text(&said, "model") {
+                    self.model = Some(model.to_string());
+                }
+                text(&said, "model")
+                    .map(|model| Event::Started {
+                        model: model.to_string(),
+                        conversation: text(&said, "session_id").map(str::to_string),
+                    })
+                    .into_iter()
+                    .collect()
+            }
             // A skill or plugin was added or taken away meanwhile.
             "system" if text(&said, "subtype") == Some("commands_changed") => {
                 commands(said.get("commands")).into_iter().collect()
@@ -209,10 +218,59 @@ impl Wire {
                 ));
                 events
             }
-            "result" => vec![ended(&said)],
+            "result" => self
+                .spent(&said)
+                .map(Event::Spent)
+                .into_iter()
+                .chain([ended(&said)])
+                .collect(),
             _ => Vec::new(),
         };
         events.into_iter().map(Heard::Event).collect()
+    }
+
+    /// What the session has spent so far, with what the `result` of a
+    /// turn says it spent added; nothing when it says nothing of it.
+    ///
+    /// Each result's numbers are added up, and its `duration_ms`: right if
+    /// Claude Code's `modelUsage` and `usage` are of the one turn. That was
+    /// not checked against the real Claude Code; were they of the whole
+    /// session, the totals here would count each turn again.
+    fn spent(&mut self, result: &Value) -> Option<Spent> {
+        let number = |value: &Value, field: &str| value.get(field).and_then(Value::as_u64);
+        let by_model = result
+            .get("modelUsage")
+            .and_then(Value::as_object)
+            .filter(|models| !models.is_empty());
+        let uses: Vec<Use> = match (by_model, result.get("usage").filter(|u| u.is_object())) {
+            // Subagents' models are counted there too.
+            (Some(models), _) => models
+                .iter()
+                .map(|(model, used)| Use {
+                    model: model.clone(),
+                    input: number(used, "inputTokens").unwrap_or(0),
+                    output: number(used, "outputTokens").unwrap_or(0),
+                    cache_read: number(used, "cacheReadInputTokens").unwrap_or(0),
+                    cache_written: number(used, "cacheCreationInputTokens").unwrap_or(0),
+                })
+                .collect(),
+            (None, Some(used)) => vec![Use {
+                model: self.model.clone().unwrap_or_default(),
+                input: number(used, "input_tokens").unwrap_or(0),
+                output: number(used, "output_tokens").unwrap_or(0),
+                cache_read: number(used, "cache_read_input_tokens").unwrap_or(0),
+                cache_written: number(used, "cache_creation_input_tokens").unwrap_or(0),
+            }],
+            (None, None) => return None,
+        };
+        for used in &uses {
+            self.spent.add(used);
+        }
+        self.spent.millis = self
+            .spent
+            .millis
+            .saturating_add(number(result, "duration_ms").unwrap_or(0));
+        Some(self.spent.clone())
     }
 
     /// What a message of a subagent's says: its words and the tools it
@@ -1283,6 +1341,107 @@ mod tests {
                 said("msg_1/1", "**Ran it.**"),
                 // The whole is the same block, not one more.
                 said("msg_1/1", "**Ran it.**"),
+                Event::TurnEnded { failure: None },
+            ]
+        );
+    }
+
+    fn used(model: &str, input: u64, output: u64, read: u64, written: u64) -> Use {
+        Use {
+            model: model.to_string(),
+            input,
+            output,
+            cache_read: read,
+            cache_written: written,
+        }
+    }
+
+    #[test]
+    fn what_was_spent_is_said_before_the_turn_ends_and_added_up() {
+        let mut wire = Wire::default();
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":1200,"usage":{"input_tokens":1,"output_tokens":2},"modelUsage":{"claude-sonnet-5-5":{"inputTokens":10,"outputTokens":20,"cacheReadInputTokens":30,"cacheCreationInputTokens":40},"claude-haiku-5-5":{"inputTokens":1,"outputTokens":2,"cacheReadInputTokens":3,"cacheCreationInputTokens":4}}}"#;
+        let first = Spent {
+            // By name, whatever the order they were written in.
+            uses: vec![
+                used("claude-haiku-5-5", 1, 2, 3, 4),
+                used("claude-sonnet-5-5", 10, 20, 30, 40),
+            ],
+            millis: 1200,
+        };
+        assert_eq!(
+            events(&mut wire, &[result]),
+            [
+                Event::Spent(first.clone()),
+                Event::TurnEnded { failure: None }
+            ]
+        );
+        assert_eq!(first.uses[1].total(), 100);
+        // Two in a row: the totals so far.
+        assert_eq!(
+            events(&mut wire, &[result]),
+            [
+                Event::Spent(Spent {
+                    uses: vec![
+                        used("claude-haiku-5-5", 2, 4, 6, 8),
+                        used("claude-sonnet-5-5", 20, 40, 60, 80),
+                    ],
+                    millis: 2400,
+                }),
+                Event::TurnEnded { failure: None }
+            ]
+        );
+    }
+
+    #[test]
+    fn without_model_usage_what_was_spent_is_the_usage() {
+        let result = r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":"odd","usage":{"input_tokens":5,"output_tokens":6,"cache_read_input_tokens":7,"cache_creation_input_tokens":-1}}"#;
+        // Named by the session's model once it is known.
+        let mut wire = Wire::default();
+        let heard = events(
+            &mut wire,
+            &[
+                r#"{"type":"system","subtype":"init","session_id":"s","model":"claude-haiku-5-5"}"#,
+                result,
+            ],
+        );
+        assert_eq!(
+            heard[1..],
+            [
+                Event::Spent(Spent {
+                    uses: vec![used("claude-haiku-5-5", 5, 6, 7, 0)],
+                    millis: 0,
+                }),
+                Event::TurnEnded { failure: None }
+            ]
+        );
+        // Unnamed while it is not.
+        let mut wire = Wire::default();
+        let Event::Spent(spent) = &events(&mut wire, &[result])[0] else {
+            panic!();
+        };
+        assert_eq!(spent.uses, [used("", 5, 6, 7, 0)]);
+    }
+
+    #[test]
+    fn a_result_that_says_nothing_of_what_was_spent_says_only_the_end() {
+        let mut wire = Wire::default();
+        assert_eq!(
+            events(
+                &mut wire,
+                &[
+                    r#"{"type":"result","subtype":"success","is_error":false,"duration_ms":10}"#,
+                    r#"{"type":"result","subtype":"success","is_error":false,"usage":7,"modelUsage":{}}"#,
+                    r#"{"type":"result","subtype":"success","is_error":false,"modelUsage":{"m":"odd"},"usage":null}"#,
+                ]
+            ),
+            [
+                Event::TurnEnded { failure: None },
+                Event::TurnEnded { failure: None },
+                // A model whose numbers are odd counts nothing, but is named.
+                Event::Spent(Spent {
+                    uses: vec![used("m", 0, 0, 0, 0)],
+                    millis: 0,
+                }),
                 Event::TurnEnded { failure: None },
             ]
         );

@@ -28,3 +28,6 @@ rustc-ice-*.txt
 .claude/sessions/
 
 .DS_Store
+
+# Reports written by the model tests (docs/model-test.md)
+investigations/

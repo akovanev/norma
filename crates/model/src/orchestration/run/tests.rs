@@ -750,6 +750,200 @@ fn stop_and_letting_go_end_the_workers() {
     );
 }
 
+/// Whether the agent `id` was said to be at work with `next` as the
+/// model its work goes to if it fails.
+fn next_said(events: &[Event], id: &str, next: Option<&str>) -> bool {
+    events.iter().any(|event| {
+        matches!(event, Event::AgentNext { id: said, next: model }
+            if said == id && model.as_deref() == next)
+    })
+}
+
+/// Whether the agent `id` was told, on its next model, that it failed
+/// before with `why`.
+fn told_it_failed(events: &[Event], id: &str, why: &str) -> bool {
+    let start = format!("(It failed on the model before: {why})");
+    events.iter().any(|event| {
+        matches!(event, Event::Subagent { tool, event } if tool == id
+            && matches!(&**event, Event::Told { text } if text.starts_with(&start)))
+    })
+}
+
+#[test]
+fn one_task_is_stopped_alone_or_given_to_its_next_model() {
+    let Some(repo) = repo("run-one", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("one");
+    let plan = plan_answer(&[
+        ("slow", "medium", "TASK-SLOW", &[]),
+        ("one", "medium", "TASK-ONE", &[]),
+        ("next", "medium", "TASK-NEXT", &["slow"]),
+    ]);
+    let slow = HashMap::from([("slow".to_string(), pick(Provider::Claude, "slow"))]);
+    let pid = shared.join("pid-slow");
+    let (session, woken) = start(&repo, &shared, &plan, "planner", None);
+    planned(&session, &woken);
+
+    // Stopped alone: the rest goes on, and what needs it is skipped.
+    session.run(slow.clone());
+    let mut events = wait_for(&session, &woken, |events| {
+        next_said(events, "plan1-task1", Some("fixer")) && pid.exists()
+    });
+    // An agent nobody knows is nobody's to stop.
+    session.stop_agent("plan1-task9");
+    session.give_to_next("plan9-task1");
+    session.stop_agent("plan1-task1");
+    events.extend(wait_for(&session, &woken, turn_ended));
+    assert_eq!(failure(&events), None);
+    assert!(ended(&events).contains(&("plan1-task1".to_string(), AgentEnd::Stopped)));
+    assert!(ended(&events).contains(&("plan1-task2".to_string(), AgentEnd::Done)));
+    let summary = said(&events, "plan1-done");
+    assert!(summary.starts_with("**1 of 3 tasks done.**"), "{summary}");
+    assert!(summary.contains("- ■ Task slow: stopped."), "{summary}");
+    assert!(
+        summary.contains("- ✓ Task one (worker): `one.txt`"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("- – Task next: not started, as “slow” did not get done."),
+        "{summary}"
+    );
+    assert_eq!(changes(&events).files.len(), 1);
+    let since = Instant::now();
+    while alive(&pid) {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "the worker is still there"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Given to its next model: the fixer does it, told why, and what
+    // needs it goes ahead.
+    fs::remove_file(&pid).unwrap();
+    session.send("Again.", &[]);
+    wait_for(&session, &woken, turn_ended);
+    session.run(slow);
+    let mut events = wait_for(&session, &woken, |events| {
+        next_said(events, "plan2-task1", Some("fixer")) && pid.exists()
+    });
+    session.give_to_next("plan2-task1");
+    events.extend(wait_for(&session, &woken, turn_ended));
+    assert_eq!(failure(&events), None);
+    assert!(told_it_failed(
+        &events,
+        "plan2-task1",
+        "The user took it from this model."
+    ));
+    // On its last model there is none to give it to.
+    assert!(next_said(&events, "plan2-task1", None));
+    let summary = said(&events, "plan2-done");
+    assert!(
+        summary.contains("- ✓ Task slow (fixer): `fixed.txt`"),
+        "{summary}"
+    );
+    // (It finds the fixer's file made already, and makes nothing.)
+    assert!(summary.contains("- ✗ Task next (fixer): "), "{summary}");
+    let since = Instant::now();
+    while alive(&pid) {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "the worker is still there"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // With no model left, giving it on does nothing; it can be stopped.
+    fs::remove_file(&pid).unwrap();
+    drop(session);
+    let look = plan_answer(&[("lk", "look", "TASK-LOOK", &[])]);
+    let (session, woken) = start(&repo, &shared, &look, "planner", None);
+    planned(&session, &woken);
+    session.run(HashMap::from([(
+        "lk".to_string(),
+        pick(Provider::Claude, "slow"),
+    )]));
+    let mut events = wait_for(&session, &woken, |events| {
+        next_said(events, "plan1-task1", None) && pid.exists()
+    });
+    session.give_to_next("plan1-task1");
+    std::thread::sleep(Duration::from_millis(300));
+    events.extend(session.take_events());
+    assert!(ended(&events).is_empty() && alive(&pid), "{events:#?}");
+    session.stop_agent("plan1-task1");
+    events.extend(wait_for(&session, &woken, turn_ended));
+    assert!(ended(&events).contains(&("plan1-task1".to_string(), AgentEnd::Stopped)));
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_model_of_ollamas_that_takes_too_long_has_failed() {
+    let Some(repo) = repo("run-late", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("late");
+    // An Ollama whose model never answers; it leaves a mark once it is
+    // hung up on.
+    let hung_up = shared.join("hung-up");
+    let mark = hung_up.clone();
+    let host = serve(move |_, stream| {
+        use std::io::Read;
+        chunked_head(stream);
+        stream
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        if matches!(stream.read(&mut [0; 16]), Ok(0)) {
+            fs::write(&mark, "").unwrap();
+        }
+    });
+    let plan = plan_answer(&[
+        ("s", "simple", "TASK-S", &[]),
+        ("one", "medium", "TASK-ONE", &[]),
+    ]);
+    let mut settings = settings(shared.join("runs"));
+    settings.setup.set_ollama_seconds(1);
+    let (session, woken) = start_with(&repo, &shared, &plan, "planner", Some(host), settings);
+    planned(&session, &woken);
+    let began = Instant::now();
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(began.elapsed() >= Duration::from_secs(1));
+    assert!(next_said(&events, "plan1-task1", Some("fixer")));
+    assert!(
+        told_it_failed(
+            &events,
+            "plan1-task1",
+            "It took more than 1s, the most a model of Ollama's is given."
+        ),
+        "{events:#?}"
+    );
+    let summary = said(&events, "plan1-done");
+    assert!(summary.starts_with("**2 of 2 tasks done.**"), "{summary}");
+    assert!(
+        summary.contains("- ✓ Task s (fixer): `fixed.txt`"),
+        "{summary}"
+    );
+    // Claude Code's are given all the time they take.
+    assert!(summary.contains("- ✓ Task one (worker)"), "{summary}");
+    // The model taken off was hung up on, not left to go on.
+    let since = Instant::now();
+    while !hung_up.exists() {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "the model is still asked"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(
+        out_of_time(Duration::from_secs(20 * 60)),
+        "It took more than 20 minutes, the most a model of Ollama's is given."
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
 #[test]
 fn a_planner_that_makes_no_plan_is_followed_by_its_fallback_or_said_to() {
     let Some(repo) = repo("run-planner", &[("README.md", "hi\n")]) else {

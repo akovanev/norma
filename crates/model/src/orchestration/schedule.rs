@@ -192,6 +192,16 @@ impl Schedule {
         entry.route.tries.get(entry.attempt)
     }
 
+    /// The model the running task `id` would be given to if it failed
+    /// now: none once Stop was asked for, or with no model left.
+    pub fn next_model(&self, id: &str) -> Option<&Pick> {
+        let entry = self.entry(id)?;
+        if self.stopping || entry.state != State::Running {
+            return None;
+        }
+        entry.route.tries.get(entry.attempt + 1)
+    }
+
     /// How many tasks of `provider` are running.
     pub fn running(&self, provider: Provider) -> usize {
         self.entries

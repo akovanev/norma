@@ -203,13 +203,41 @@ impl AssistantPanel {
     // ---- Choosing, running, letting go ----
 
     /// Has the conversation shown talk to the orchestrator: itself, if
-    /// nothing was said in it yet, or else a new one.
+    /// nothing was said in it yet, or else a new one. Chosen in a
+    /// conversation with the orchestrator, it is turned off again: the
+    /// conversation, or a new one if something was said in it, is with
+    /// Claude Code, on the model that planned.
     pub fn choose_orchestrator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         let Some(chat) = self.shown_mut() else {
             return;
         };
         if chat.provider == Provider::Orchestrator {
+            let model = chat.model.clone();
+            if chat.parts.is_empty() && !chat.busy {
+                chat.session = None;
+                chat._woken = None;
+                chat.resume = None;
+                chat.running = None;
+                chat.provider = Provider::Claude;
+                chat.refused = None;
+                chat.plan = None;
+                chat.changes = None;
+            } else {
+                // What a run did stays where it is, to be looked at and
+                // applied.
+                let mut new = self.new_conversation();
+                new.provider = Provider::Claude;
+                // A level the model does not take is not asked of it.
+                new.effort = new.effort.filter(|effort| {
+                    model
+                        .as_ref()
+                        .is_none_or(|model| model.efforts.contains(effort))
+                });
+                new.model = model;
+                self.chats.push(new);
+                self.active = self.chats.len() - 1;
+            }
         } else if chat.parts.is_empty() && !chat.busy {
             chat.session = None;
             chat._woken = None;

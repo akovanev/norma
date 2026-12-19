@@ -371,6 +371,11 @@ fn main() {
         ),
         #[cfg(unix)]
         (
+            "assistant: one task of the orchestrator's given on and stopped, and the orchestrator turned off",
+            orchestrating::one_task_given_on_and_stopped,
+        ),
+        #[cfg(unix)]
+        (
             "assistant: what the orchestrator's run changed, applied and discarded",
             orchestrating::changes_applied_and_discarded,
         ),

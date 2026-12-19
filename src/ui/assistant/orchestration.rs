@@ -4,7 +4,8 @@
 //! work with the model that does it (Default) and the one that takes it
 //! when that one can't (Fallback), each chosen from a menu of the models
 //! Claude Code and Ollama offer; how many tasks of each provider may run
-//! at once; and Reset to defaults.
+//! at once; how many minutes a model of Ollama's is given for one piece
+//! of work; and Reset to defaults.
 //!
 //! Nothing runs from here: it only says what a run will use. Opening it
 //! asks the providers which models they have, and starts nothing else.
@@ -28,8 +29,8 @@ use crate::{
     model::{
         agent::{Model, Provider},
         orchestration::{
-            FEWEST_AT_ONCE, MOST_AT_ONCE, Offered, Pick, Setup, Slot, Store, Which, Work,
-            is_offered,
+            FEWEST_AT_ONCE, FEWEST_MINUTES, MINUTES_STEP, MOST_AT_ONCE, MOST_MINUTES, Offered,
+            Pick, Setup, Slot, Store, Which, Work, is_offered,
         },
     },
     ui::{
@@ -59,6 +60,11 @@ pub const AT_ONCE_HEADING_HEIGHT: f32 = 36.;
 pub const AT_ONCE_ROW_HEIGHT: f32 = 32.;
 pub const AT_ONCE_BUTTON_WIDTH: f32 = 24.;
 pub const AT_ONCE_COUNT_WIDTH: f32 = 28.;
+/// How wide the minutes a model of Ollama's is given are written, between
+/// their − and + (as wide as those of how many run at once): the row
+/// under the heading TIME LIMIT, which are as tall as those of RUNNING AT
+/// ONCE.
+pub const MINUTES_WIDTH: f32 = 60.;
 /// Reset to defaults, under them, with the room over it.
 pub const RESET_ROW_HEIGHT: f32 = 44.;
 /// The room at either side of the sheet.
@@ -204,6 +210,13 @@ impl AssistantPanel {
         ))
     }
 
+    /// How many minutes a model of Ollama's is given for one piece of
+    /// work, if the sheet is open.
+    pub fn orchestration_minutes(&self) -> Option<u32> {
+        self.shown_orchestration()?;
+        Some(self.orchestration_kept.setup.ollama_minutes())
+    }
+
     /// The rows of the menu of models, if one is open.
     pub fn orchestration_menu(&self) -> Option<Vec<String>> {
         let choosing = self.shown_orchestration()?.choosing?;
@@ -312,6 +325,11 @@ impl AssistantPanel {
     /// Lets `count` tasks of `provider` run at once.
     pub fn set_at_once(&mut self, provider: Provider, count: u32, cx: &mut Context<Self>) {
         self.change_setup(|setup| setup.set_at_once(provider, count), cx);
+    }
+
+    /// Gives a model of Ollama's `minutes` for one piece of work.
+    pub fn set_ollama_minutes(&mut self, minutes: u32, cx: &mut Context<Self>) {
+        self.change_setup(|setup| setup.set_ollama_minutes(minutes), cx);
     }
 
     /// Puts everything back as Norma starts it.
@@ -574,6 +592,18 @@ impl AssistantPanel {
             .iter()
             .map(|provider| self.render_at_once_row(*provider, cx))
             .collect();
+        let limit_heading = div()
+            .h(px(AT_ONCE_HEADING_HEIGHT))
+            .px(px(SIDE))
+            .pt_3()
+            .flex()
+            .flex_none()
+            .items_center()
+            .text_size(px(11.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.text_muted)
+            .child("TIME LIMIT");
+        let limit = self.render_limit_row(cx);
         let as_started = self.orchestration_kept.setup.is_as_started();
         let reset = div()
             .h(px(RESET_ROW_HEIGHT))
@@ -627,6 +657,8 @@ impl AssistantPanel {
             .children(rows)
             .child(at_once_heading)
             .children(at_once)
+            .child(limit_heading)
+            .child(limit)
             .child(reset)
             .children(failure);
         let menu = choosing.map(|choosing| self.render_models_menu(choosing, cx));
@@ -820,6 +852,67 @@ impl AssistantPanel {
                     .child(SharedString::from(count.to_string())),
             )
             .child(step("+", count + 1, count < MOST_AT_ONCE))
+    }
+
+    /// How long a model of Ollama's is given for one piece of work: − the
+    /// minutes +, a step at a time. One that takes longer has failed, and
+    /// its work goes to the fallback.
+    fn render_limit_row(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let minutes = self.orchestration_kept.setup.ollama_minutes();
+        let step = |label: &'static str, to: u32, live: bool| {
+            div()
+                .id(SharedString::from(format!("orchestration-minutes-{label}")))
+                .w(px(AT_ONCE_BUTTON_WIDTH))
+                .h(px(24.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .text_color(if live { theme.text } else { theme.text_muted })
+                .when(live, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set_ollama_minutes(to, cx);
+                        }))
+                })
+                .child(label)
+        };
+        div()
+            .h(px(AT_ONCE_ROW_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(div().flex_none().mr_2().child("Ollama, each task"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child("then it goes to the fallback"),
+            )
+            .child(step(
+                "−",
+                minutes.saturating_sub(MINUTES_STEP),
+                minutes > FEWEST_MINUTES,
+            ))
+            .child(
+                div()
+                    .w(px(MINUTES_WIDTH))
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .child(SharedString::from(format!("{minutes} min"))),
+            )
+            .child(step("+", minutes + MINUTES_STEP, minutes < MOST_MINUTES))
     }
 
     /// The menu of models for a place, under where it was asked for.

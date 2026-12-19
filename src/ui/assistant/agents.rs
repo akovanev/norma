@@ -12,20 +12,27 @@
 //! only (`open_agent_tab`), made of what its conversation heard of it
 //! (`Chat::agent_said`) and following it from then on.
 //!
+//! A right click on an agent of the orchestrator's that is at work opens
+//! a menu of what can be done to it alone (`open_agent_menu`): Stop, and
+//! giving its work to the next model of its route where there is one.
+//! Claude Code's own agents can't be stopped one by one, and have none.
+//!
 //! Nothing of them is kept: a conversation whose model and agents are
 //! all done is no longer listed.
 
 use std::time::Instant;
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, Context, Div, FontWeight, Pixels, Point, SharedString,
-    Stateful, Window, anchored, deferred, div, prelude::*, px,
+    Anchor, AnyElement, App, ClickEvent, Context, Div, FontWeight, MouseButton, MouseDownEvent,
+    Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 
-use super::{AgentOf, AssistantPanel, Chat, ChatId, Menu, MenuKind, Offers, Part, title_of};
+use super::{
+    AgentOf, AssistantPanel, Chat, ChatId, MENU_ROW_HEIGHT, Menu, MenuKind, Offers, Part, title_of,
+};
 use crate::{
     model::agent::{
-        self,
+        self, Provider,
         agents::{Agent, State},
     },
     ui::{
@@ -262,6 +269,170 @@ impl AssistantPanel {
         cx.notify();
     }
 
+    // ---- One agent of the orchestrator's ----
+
+    /// Whether the agent `agent` of the conversation `chat` can be stopped
+    /// alone, and with it the model its work would go to next: a worker
+    /// of the orchestrator's that is at work.
+    fn agent_can_stop(&self, chat: ChatId, agent: &str) -> Option<Option<String>> {
+        let chat = &self.chats[self.index_of(chat)?];
+        if chat.provider != Provider::Orchestrator || chat.session.is_none() {
+            return None;
+        }
+        let one = chat.agents.get(agent)?;
+        (one.state == State::Running && one.parent.is_none()).then(|| one.next.clone())
+    }
+
+    /// What the menu of an agent offers, if it is open: `View`, `Stop`,
+    /// and `Stop and give to <model>` where its work has a model to go
+    /// to.
+    pub fn agent_menu(&self) -> Option<Vec<String>> {
+        let menu = self.menu.as_ref()?;
+        let MenuKind::Agent(agent) = &menu.kind else {
+            return None;
+        };
+        let next = self.agent_can_stop(menu.chat, agent)?;
+        Some(
+            ["View".to_string(), "Stop".to_string()]
+                .into_iter()
+                .chain(next.map(|next| format!("Stop and give to {next}")))
+                .collect(),
+        )
+    }
+
+    /// Opens the menu of the agent `agent` of the conversation `chat` at
+    /// `position`, if anything can be done to it; the row is chosen.
+    fn open_agent_menu(
+        &mut self,
+        chat: ChatId,
+        agent: &str,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.agent_can_stop(chat, agent).is_none() {
+            return;
+        }
+        self.agent_chosen = Some((chat, Some(agent.to_string())));
+        self.menu = Some(Menu {
+            chat,
+            position,
+            kind: MenuKind::Agent(agent.to_string()),
+            more: false,
+        });
+        cx.notify();
+    }
+
+    /// Puts the menu of an agent away once nothing can be done to it: it
+    /// ended while the menu was open.
+    pub(super) fn drop_stale_agent_menu(&mut self) {
+        let stale = self.menu.as_ref().is_some_and(|menu| {
+            matches!(&menu.kind, MenuKind::Agent(agent)
+                if self.agent_can_stop(menu.chat, agent).is_none())
+        });
+        if stale {
+            self.menu = None;
+        }
+    }
+
+    /// Stops the agent `agent` of the conversation `chat` alone: a task
+    /// stopped is not tried again, and the rest of its run goes on.
+    fn stop_agent(&mut self, chat: ChatId, agent: &str, cx: &mut Context<Self>) {
+        self.menu = None;
+        if self.agent_can_stop(chat, agent).is_some()
+            && let Some(session) = self
+                .index_of(chat)
+                .and_then(|at| self.chats[at].session.as_ref())
+        {
+            session.stop_agent(agent);
+        }
+        cx.notify();
+    }
+
+    /// Takes the work of the agent `agent` of the conversation `chat`
+    /// from its model and gives it to the next of its route.
+    fn give_agent_to_next(&mut self, chat: ChatId, agent: &str, cx: &mut Context<Self>) {
+        self.menu = None;
+        if matches!(self.agent_can_stop(chat, agent), Some(Some(_)))
+            && let Some(session) = self
+                .index_of(chat)
+                .and_then(|at| self.chats[at].session.as_ref())
+        {
+            session.give_to_next(agent);
+        }
+        cx.notify();
+    }
+
+    /// The menu of an agent, opening upwards from where it was asked for,
+    /// as the others of the panel do.
+    pub(super) fn render_agent_menu(
+        &self,
+        menu: &Menu,
+        agent: &str,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = theme();
+        let chat = menu.chat;
+        let next = self.agent_can_stop(chat, agent).flatten();
+        let row = |id: &'static str, label: String| {
+            div()
+                .id(id)
+                .h(px(MENU_ROW_HEIGHT))
+                .px_3()
+                .flex()
+                .items_center()
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                .child(div().min_w_0().truncate().child(SharedString::from(label)))
+        };
+        let viewed = agent.to_string();
+        let view = row("agent-view", "View".to_string()).on_click(cx.listener(
+            move |this, _: &ClickEvent, window, cx| {
+                this.menu = None;
+                this.open_agent_tab(chat, &viewed, window, cx);
+            },
+        ));
+        let stopped = agent.to_string();
+        let stop = row("agent-stop", "Stop".to_string()).on_click(cx.listener(
+            move |this, _: &ClickEvent, _, cx| {
+                this.stop_agent(chat, &stopped, cx);
+            },
+        ));
+        let give = next.map(|next| {
+            let given = agent.to_string();
+            row("agent-give", format!("Stop and give to {next}")).on_click(cx.listener(
+                move |this, _: &ClickEvent, _, cx| {
+                    this.give_agent_to_next(chat, &given, cx);
+                },
+            ))
+        });
+        let list = div()
+            .id("agent-menu")
+            .w(px(260.))
+            .py_1()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .text_color(theme.text)
+            .text_size(px(13.))
+            .border_1()
+            .border_color(theme.border)
+            .rounded_md()
+            .shadow_md()
+            .occlude()
+            .child(view)
+            .child(stop)
+            .children(give);
+        deferred(
+            anchored()
+                .anchor(Anchor::BottomLeft)
+                .position(menu.position)
+                .snap_to_window_with_margin(px(4.))
+                .child(list),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+
     /// Shows the conversation of the agent `agent` (its model, for
     /// `None`) of the conversation `chat`, with the keyboard in its
     /// message, at the card of the tool that started the agent.
@@ -417,6 +588,7 @@ impl AssistantPanel {
                 .into_any_element(),
         };
         let clicked = line.clone();
+        let (of, agent) = (line.chat, line.agent.clone());
         div()
             .id((list, index))
             .h(px((AGENT_ROW_HEIGHT * scale).round()))
@@ -433,6 +605,16 @@ impl AssistantPanel {
             .on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
                 this.click_agent(&clicked, event.click_count(), window, cx);
             }))
+            // A right click on an agent of the orchestrator's at work:
+            // what can be done to it alone.
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                    if let Some(agent) = &agent {
+                        this.open_agent_menu(of, agent, event.position, cx);
+                    }
+                }),
+            )
             .child(
                 div()
                     .w(px(12.))

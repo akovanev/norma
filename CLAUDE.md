@@ -135,7 +135,10 @@ both (`default-members`).
     default and a fallback model (`Slot`: as Norma starts it, none, or
     a `Pick` of either provider), and how many tasks of each provider
     run at once (1 to 8; 3 for Claude Code and 1 for Ollama as it
-    starts). What is not set is worked out from the models offered when
+    starts), and how many minutes a model of Ollama's is given for one
+    piece of work (`ollama_minutes`, 5 to 240, 20 as it starts or when
+    unset; kept in seconds so a test need not wait a minute). What is
+    not set is worked out from the models offered when
     asked (`Setup::resolve`): Claude Code's own names `opus`, `sonnet`,
     `haiku`, which it takes whatever it offers, and Ollama's first newer
     model (by name). Kept in `orchestration.json` beside the settings,
@@ -203,7 +206,8 @@ both (`default-members`).
     `State`s, no threads, no clock): `start_ready` marks running those
     whose needs are done, in the plan's order, while fewer of their
     provider run than `at_once` (at least one); `finished` takes an
-    `Outcome` of a running task only (an end heard twice is passed
+    `Outcome` of a running task only (`next_model` is the model such a
+    task would go to if it failed now; an end heard twice is passed
     over): a failure moves it to the next model of its route once, a
     refusal or a stop never; one that fails with none left fails, and
     what needs it, however far down, is skipped (`Skipped(need)`); one
@@ -240,7 +244,20 @@ both (`default-members`).
     else what collided stays left out; a refusal (a question denied) and
     Stop undo it too, with no fallback.
     Then the changes are said as `Event::Changed` and the turn ends; the copies are kept until another plan, `discard` or the
-    session's end. Each worker's latest `Spent` is kept (`Role::spent`,
+    session's end. **A worker on a model of Ollama's that takes longer
+    than the setup gives it has failed** (`time_out`, "It took more
+    than 20 minutes…"): the run's thread wakes when the first is due
+    (`deadline`, `recv_timeout`), and its work goes to the next model
+    as after any failure; the time counts from when it was hired or
+    the user last answered it (`Role::clock`), never while it waits
+    for an answer; Claude Code's are given all the time they take. One
+    worker is stopped alone (`Session::stop_agent`, by its agent's id:
+    a task ends `Stopped`, what needs it is skipped and the rest goes
+    on; the planner's or the integrator's is Stop) or has its work
+    given to the next model of its route (`Session::give_to_next`: as
+    a failure, "The user took it from this model.", nothing with none
+    left). Each time a worker is hired the model its work would go to
+    next is said (`Event::AgentNext`, kept as `Agent::next`). Each worker's latest `Spent` is kept (`Role::spent`,
     then `Spending` once its end is taken), never passed on as it is.
     Before every turn ends (`end_turn`, and `finish`) what was spent
     since the plan was asked for is said (`spent_words`, a block
@@ -434,7 +451,8 @@ both (`default-members`).
     asks, and the row of the list of sessions that opens it,
     `assistant/orchestration.rs` is the sheet of the orchestrator's
     setup (a default and a fallback model for each kind of work, how
-    many run at once, Reset to defaults) and the row ORCHESTRATION
+    many run at once, Ollama's time limit, Reset to defaults) and the
+    row ORCHESTRATION
     that opens it, `assistant/plan.rs` is a conversation with the
     orchestrator: choosing it (`choose_orchestrator`, the first row of
     the menu of models) and `/orchestrate …`, what a run is given
@@ -1146,6 +1164,7 @@ both (`default-members`).
   `task_notification`); only tasks of the type `local_agent` are
   agents (a command left running is a task too). `Wire` makes
   `Event::AgentStarted`, `AgentProgress`, `AgentModel`, `AgentEnded`
+  (and, of the orchestrator's workers only, `AgentNext`)
   and `AgentsLive` of them, and each `Chat` keeps an
   `agent::agents::Agents`, fed every event at the top of `heard`. What
   a subagent is told, says and does is heard wrapped
@@ -1184,7 +1203,18 @@ both (`default-members`).
   panel's `Menu`, of the kind `Agents`, so the workspace's cover
   closes it). A click chooses a row; a double click
   (`ClickEvent::click_count`) on a model shows its conversation, on an
-  agent its own tab. Under the list's last row is
+  agent its own tab. **A right click on an agent of the
+  orchestrator's that is at work opens a menu of what can be done to
+  it alone** (`open_agent_menu`, the panel's `Menu` of the kind
+  `Agent(id)`, so the workspace's cover closes it; it opens upwards
+  from the click, its rows `MENU_ROW_HEIGHT` tall, clicked by position
+  in `tests/ui/orchestrating.rs`, `click_agent_item`): View (the
+  agent's own tab, as a double click opens it), Stop, and Stop
+  and give to the model named, only where `Agent::next` names one
+  (`agent_can_stop`: the conversation is the orchestrator's, the
+  agent is running and under no other). It is put away once the agent
+  is no longer at work (`drop_stale_agent_menu`, as the panel is
+  drawn). Claude Code's own agents have no menu. Under the list's last row is
   `AGENTS_BOTTOM_PADDING` (14 at the default, through
   `sessions_height`), which the tests click from. An agent that is
   done stays listed, ticked, until its conversation is no longer
@@ -1264,7 +1294,12 @@ both (`default-members`).
   user's (it uses a file of its own in the temp folder). The rows,
   their two buttons, − and +, and Reset are clicked by position in
   `tests/ui/orchestration.rs` (`WORK_ROW_HEIGHT`,
-  `WORK_BUTTON_WIDTH`, `AT_ONCE_ROW_HEIGHT`…).
+  `WORK_BUTTON_WIDTH`, `AT_ONCE_ROW_HEIGHT`…). Under RUNNING AT ONCE
+  is TIME LIMIT, one row: the minutes a model of Ollama's is given
+  for a task, − and + five at a time (`MINUTES_STEP`,
+  `MINUTES_WIDTH`). In the test's window, 560 tall, that row and
+  Reset are out of view until the sheet is scrolled to its end, so
+  they are clicked from its bottom (`SHEET_BOTTOM`).
 - **The sheet has a Claude Code of its own** (`ServersSheet::session`,
   `start_servers`): started in the open folder as the sheet opens,
   with nothing said to it (no turn, no tokens), ended as the sheet is
@@ -1288,7 +1323,11 @@ both (`default-members`).
   first row of the menu of models (`MenuRow::Orchestrator`; the menu
   opens upwards, so the rows the tests click from the bottom stay put),
   makes the conversation shown one if nothing was said in it, else
-  opens a new one; `/orchestrate …` typed to Claude Code or Ollama
+  opens a new one; **chosen again in a conversation with the
+  orchestrator, it turns it off** (the row then says so): that
+  conversation is Claude Code's again if nothing was said in it, else
+  a new one is opened for Claude Code, on the model that planned, and
+  the run's conversation stays as it was; `/orchestrate …` typed to Claude Code or Ollama
   opens one and says the rest to it (taken in `send`, first). A model
   of Claude Code's chosen in it is its planner (`set_model`), and its
   label is `Orchestrator · <model>`. It is started as any provider (by
@@ -1805,7 +1844,9 @@ platform behaviour.
   full its context is), not what a turn cost; the model's own are of
   its last call too, and of a turn begun by `hear` in a test nothing.
   An agent's model is known once it has used a tool or is done. A
-  workflow's agents and teammates were never tried. There is no way to stop one agent alone.
+  workflow's agents and teammates were never tried. There is no way to
+  stop one agent of Claude Code's alone (only the orchestrator's
+  workers, by a right click).
   What an agent said is kept only while its conversation is open (not
   with the chat, not exported), and grows for as long as it is; its
   thinking and streamed pieces are not shown, it comes whole. A
@@ -2050,7 +2091,20 @@ The first click of a double click follows the link. The model chosen, the panel'
   copy is a whole checkout, and the untracked files are copied whole,
   however large. Copies are made one after another by whoever calls,
   and whether git takes several made at once in one repository was
-  not tried. The fallback is tried once, never a third model. A plan is
+  not tried. The fallback is tried once, never a third model. The
+  time limit is for a model of Ollama's only, one number for the
+  planner, a task and the integrator alike, counted by the clock, not
+  by whether the model still writes, and from when the worker was
+  hired: with more than one Ollama task at once, one that waits its
+  turn at the server uses up its time waiting; a model taken off for it is
+  hung up on, not unloaded, so its memory stays taken for as long as
+  Ollama keeps a model (five minutes unless set otherwise; not
+  checked). A task stopped alone can't be started again, and a task
+  given on by hand has used up its fallback. The menu of an agent has
+  no keys, covers the name of its row, and was only clicked in the
+  headless window, against the stand-in; the limit was only tried in
+  the model's tests, against a server that never answers, never with
+  a real Ollama. A plan is
   read from answers written for the tests, never yet from a real
   planner's; whether Claude Code keeps to the shape it is asked for
   is not known. The menu of a place lists every model Claude Code

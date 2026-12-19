@@ -51,6 +51,8 @@ pub struct Agent {
     pub kind: String,
     /// The model it runs on, once that is said.
     pub model: Option<String>,
+    /// The model its work is given to if it fails, where that is said.
+    pub next: Option<String>,
     /// The tokens of its last call: what it read and wrote.
     pub tokens: u64,
     /// What it was last said to be doing.
@@ -128,6 +130,7 @@ impl Agents {
                     name: tool.summary.clone(),
                     kind: String::new(),
                     model: None,
+                    next: None,
                     tokens: 0,
                     doing: String::new(),
                     state: State::Waiting,
@@ -182,6 +185,7 @@ impl Agents {
                             name: String::new(),
                             kind: String::new(),
                             model: None,
+                            next: None,
                             tokens: 0,
                             doing: String::new(),
                             state: State::Waiting,
@@ -225,6 +229,13 @@ impl Agents {
                     return false;
                 };
                 agent.model = Some(model.clone());
+                true
+            }
+            Event::AgentNext { id, next } => {
+                let Some(agent) = self.get_mut(id) else {
+                    return false;
+                };
+                agent.next.clone_from(next);
                 true
             }
             Event::AgentEnded { id, how, tokens } => {

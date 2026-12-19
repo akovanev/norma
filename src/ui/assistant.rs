@@ -44,9 +44,9 @@ pub use self::commands::COMMAND_ROWS;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 pub use self::orchestration::{
     AT_ONCE_BUTTON_WIDTH, AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT,
-    ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT,
-    ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
-    WORK_ROW_HEIGHT,
+    MINUTES_WIDTH, ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT,
+    ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, WORK_BUTTON_GAP,
+    WORK_BUTTON_WIDTH, WORK_ROW_HEIGHT,
 };
 pub use self::servers::{
     SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
@@ -363,7 +363,7 @@ struct Menu {
 }
 
 /// What a menu of the row under the message lists.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum MenuKind {
     Models,
     /// How hard the model is to think (`effort.rs`).
@@ -371,6 +371,9 @@ enum MenuKind {
     /// The agents at work in the conversation it was opened in
     /// (`agents.rs`).
     Agents,
+    /// What can be done to one agent of the orchestrator's at work, named
+    /// by its id: opened by a right click on its row (`agents.rs`).
+    Agent(String),
 }
 
 /// A row of the menu of models.
@@ -1395,6 +1398,7 @@ impl AssistantPanel {
             Event::AgentStarted { .. }
             | Event::AgentProgress { .. }
             | Event::AgentModel { .. }
+            | Event::AgentNext { .. }
             | Event::AgentEnded { .. }
             | Event::AgentsLive(_) => {}
             // Taken above; told is said only of an agent; what is said of
@@ -3379,7 +3383,11 @@ impl AssistantPanel {
                                     .min_w_0()
                                     .truncate()
                                     .text_size(px(11.))
-                                    .child("plans, then hands the work out"),
+                                    .child(if ticked {
+                                        "on: click to go back to Claude Code"
+                                    } else {
+                                        "plans, then hands the work out"
+                                    }),
                             )
                             .into_any_element()
                     }
@@ -3496,6 +3504,7 @@ impl Render for AssistantPanel {
         self.refresh_commands(cx);
         self.drop_stale_servers(window, cx);
         self.drop_stale_orchestration(window, cx);
+        self.drop_stale_agent_menu();
         let panel = div()
             .size_full()
             .flex()
@@ -3509,10 +3518,11 @@ impl Render for AssistantPanel {
         }
         let menu = self.menu.as_ref().map(|menu| {
             let most = (f32::from(window.viewport_size().height) - 16.).max(MENU_ROW_HEIGHT * 4.);
-            match menu.kind {
+            match &menu.kind {
                 MenuKind::Models => self.render_menu(menu, most, cx),
                 MenuKind::Effort => self.render_effort_menu(menu, most, cx),
                 MenuKind::Agents => self.render_agents_menu(menu, most, cx),
+                MenuKind::Agent(agent) => self.render_agent_menu(menu, agent, cx),
             }
         });
         // The sheet of MCP servers is over the conversation, in place of

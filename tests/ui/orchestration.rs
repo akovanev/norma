@@ -2,7 +2,8 @@
 //! sessions under MCP SERVERS, opens a sheet over the assistant that
 //! lists a default and a fallback model for each kind of work, chosen
 //! from a menu of Claude Code's and Ollama's models; how many tasks of
-//! each run at once; Reset to defaults. What is chosen is kept in a file
+//! each run at once; how many minutes a model of Ollama's is given;
+//! Reset to defaults. What is chosen is kept in a file
 //! and read back; a model no longer there is said so; Escape puts the
 //! menu away, then the sheet; another conversation shown puts it away.
 
@@ -15,9 +16,10 @@ use norma::{
     },
     ui::assistant::{
         AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, AT_ONCE_BUTTON_WIDTH, AT_ONCE_COUNT_WIDTH,
-        AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT, MENU_ROW_HEIGHT, ORCHESTRATION_COLUMNS_HEIGHT,
-        ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT,
-        WORK_BUTTON_GAP, WORK_BUTTON_WIDTH, WORK_ROW_HEIGHT,
+        AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT, MENU_ROW_HEIGHT, MINUTES_WIDTH,
+        ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT,
+        ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
+        WORK_ROW_HEIGHT,
     },
 };
 
@@ -109,14 +111,39 @@ fn step(provider: Provider, more: bool) -> (f32, f32) {
     (x, y)
 }
 
-/// Reset to defaults, under how many run at once.
+/// Where the sheet's rows end once it is scrolled to its end: in a
+/// window this short its last rows are out of view until then.
+#[cfg(unix)]
+const SHEET_BOTTOM: f32 = WINDOW_HEIGHT - 8.;
+
+/// Scrolls the sheet to its end.
+#[cfg(unix)]
+fn scroll_to_end(ui: &mut Ui) {
+    ui.scroll(PANEL_RIGHT - 300., 300., 0., -400.);
+}
+
+/// The − or the + of the minutes a model of Ollama's is given, in the
+/// row over Reset to defaults, the sheet scrolled to its end.
+#[cfg(unix)]
+fn minutes_step(more: bool) -> (f32, f32) {
+    let plus = PANEL_RIGHT - 12. - AT_ONCE_BUTTON_WIDTH / 2.;
+    let x = if more {
+        plus
+    } else {
+        plus - AT_ONCE_BUTTON_WIDTH - MINUTES_WIDTH
+    };
+    (x, SHEET_BOTTOM - RESET_ROW_HEIGHT - AT_ONCE_ROW_HEIGHT / 2.)
+}
+
+#[cfg(unix)]
+fn minutes(ui: &mut Ui) -> Option<u32> {
+    ui.assistant(|assistant, _, _| assistant.orchestration_minutes())
+}
+
+/// Reset to defaults, the last thing of the sheet scrolled to its end.
 #[cfg(unix)]
 fn reset() -> (f32, f32) {
-    let (_, ollama) = step(Provider::Ollama, true);
-    (
-        PANEL_RIGHT - 300.,
-        ollama + AT_ONCE_ROW_HEIGHT / 2. + 12. + 16.,
-    )
+    (PANEL_RIGHT - 300., SHEET_BOTTOM - 16.)
 }
 
 #[cfg(unix)]
@@ -250,6 +277,23 @@ pub fn set_up() {
     assert_eq!(at_once(&mut ui), Some((4, 2)));
     ui.screenshot("chosen");
 
+    // How long a model of Ollama's is given for a task: 20 minutes as
+    // Norma starts it, five at a time, never under five.
+    assert_eq!(minutes(&mut ui), Some(20));
+    scroll_to_end(&mut ui);
+    let (x, y) = minutes_step(true);
+    ui.click(x, y);
+    assert_eq!(minutes(&mut ui), Some(25));
+    let (x, y) = minutes_step(false);
+    for _ in 0..6 {
+        ui.click(x, y);
+    }
+    assert_eq!(minutes(&mut ui), Some(5));
+    let (x, y) = minutes_step(true);
+    ui.click(x, y);
+    assert_eq!(minutes(&mut ui), Some(10));
+    ui.screenshot("minutes");
+
     // It is kept as it is chosen, and read back as it was.
     let store = Store::new(file.clone());
     let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
@@ -276,6 +320,7 @@ pub fn set_up() {
         ]
     );
     assert_eq!(at_once(&mut ui), Some((3, 1)));
+    assert_eq!(minutes(&mut ui), Some(20));
     ui.wait_until("the reset kept", |_| store.load().is_as_started());
 
     // Escape puts the sheet away and gives the keyboard to the message.

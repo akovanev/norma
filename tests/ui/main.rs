@@ -305,6 +305,10 @@ fn main() {
             assistant::timing,
         ),
         (
+            "assistant: what a session spent, beside Copy under each turn",
+            assistant::spent_tokens,
+        ),
+        (
             "assistant: the dot on a tab, green while its model works",
             assistant::working_dot,
         ),

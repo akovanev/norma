@@ -14,7 +14,7 @@ use std::{
 use norma::app::actions::{
     NewChat, Paste, SelectAll, ToggleEditor, ToggleSessions, ToggleSidebar, Undo,
 };
-use norma::model::agent::{Asks, Command, Event, Model, Provider, Tool};
+use norma::model::agent::{Asks, Command, Event, Model, Provider, Spent, Tool, Use};
 use norma::ui::assistant::COMMAND_ROWS;
 use norma::ui::assistant::{
     ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow, WELCOME_SHARE,
@@ -2891,6 +2891,98 @@ pub fn timing() {
     ui.draw();
     assert!(!ticking(&mut ui));
     assert_eq!(working(&mut ui), None);
+}
+
+fn spent(uses: &[(&str, u64, u64)]) -> Spent {
+    Spent {
+        uses: uses
+            .iter()
+            .map(|&(model, input, output)| Use {
+                model: model.to_string(),
+                input,
+                output,
+                cache_read: 0,
+                cache_written: 0,
+            })
+            .collect(),
+        millis: 0,
+    }
+}
+
+/// What the session spent is said beside Copy, under each turn that
+/// ended: the latest totals replace the earlier ones for the next turn,
+/// the turn before keeps its own, and an agent's are passed over.
+pub fn spent_tokens() {
+    let mut ui = Ui::new("assistant-spent-tokens");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    let labels = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.spent_labels());
+
+    // No Spent heard: nothing.
+    ui.assistant(|assistant, _, cx| {
+        assistant.user_said("zero");
+        assistant.hear(
+            vec![said("m0/0", "Plain."), Event::TurnEnded { failure: None }],
+            cx,
+        )
+    });
+    ui.draw();
+    assert!(labels(&mut ui).is_empty());
+
+    ui.assistant(|assistant, _, cx| {
+        assistant.user_said("one");
+        assistant.hear(
+            vec![
+                said("m1/0", "First."),
+                Event::Spent(spent(&[("haiku", 6_000, 2_100), ("opus", 40_000, 1_200)])),
+                Event::TurnEnded { failure: None },
+            ],
+            cx,
+        )
+    });
+    ui.draw();
+    assert_eq!(labels(&mut ui), vec!["haiku 8.1k · opus 41.2k".to_string()]);
+    ui.screenshot("spent-first");
+
+    // The second turn's totals replace the first's under the second turn.
+    ui.assistant(|assistant, _, cx| {
+        assistant.user_said("two");
+        assistant.hear(
+            vec![
+                said("m2/0", "Second."),
+                // A Spent wrapped in an agent's events changes nothing.
+                Event::Subagent {
+                    tool: "toolu_1".to_string(),
+                    event: Box::new(Event::Spent(spent(&[("sonnet", 900_000, 0)]))),
+                },
+                Event::Spent(spent(&[("haiku", 6_000, 2_100), ("opus", 90_000, 3_000)])),
+                Event::TurnEnded { failure: None },
+            ],
+            cx,
+        )
+    });
+    ui.draw();
+    assert_eq!(
+        labels(&mut ui),
+        vec![
+            "haiku 8.1k · opus 41.2k".to_string(),
+            "haiku 8.1k · opus 93.0k".to_string()
+        ]
+    );
+    // It is no part of what was said.
+    assert_eq!(
+        transcript(&mut ui),
+        vec![
+            "me: zero".to_string(),
+            "answer: Plain.".to_string(),
+            "me: one".to_string(),
+            "answer: First.".to_string(),
+            "me: two".to_string(),
+            "answer: Second.".to_string()
+        ]
+    );
+    ui.screenshot("spent-second");
 }
 
 /// The dot before the name of a tab: green while its model works, grey

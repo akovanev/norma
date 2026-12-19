@@ -312,6 +312,14 @@ struct Chat {
     /// How long each turn that ended here took, by the part it starts
     /// at. Not kept with the conversation.
     took: HashMap<usize, Duration>,
+    /// What the session had spent in all, as last heard: replaced by each
+    /// `Spent`, never added to. When Claude Code is started anew (a
+    /// resume, a change of model) its totals start over, and so do these.
+    /// Not kept with the conversation.
+    spent: Option<agent::Spent>,
+    /// What had been spent when each turn that ended here ended, by the
+    /// part it starts at. Not kept with the conversation.
+    spent_at: HashMap<usize, agent::Spent>,
     /// The runs of tools drawn as their cards though words came after
     /// them, by the part each starts at. Not kept with the conversation.
     open_runs: HashSet<usize>,
@@ -585,6 +593,8 @@ impl AssistantPanel {
             busy: false,
             began: None,
             took: HashMap::new(),
+            spent: None,
+            spent_at: HashMap::new(),
             open_runs: HashSet::new(),
             plan: None,
             changes: None,
@@ -650,6 +660,18 @@ impl AssistantPanel {
         let chat = self.shown()?;
         let last = chat.parts.len().checked_sub(1)?;
         chat.worked_for(last)
+    }
+
+    /// What is said beside Copy under each turn of the conversation being
+    /// shown that ended with tokens spent, oldest first. For tests.
+    pub fn spent_labels(&self) -> Vec<String> {
+        let Some(chat) = self.shown() else {
+            return Vec::new();
+        };
+        (0..chat.parts.len())
+            .filter(|&index| chat.closes_turn(index))
+            .filter_map(|index| chat.spent_for(index))
+            .collect()
     }
 
     /// Whether the panel is drawn again each second, for the time beside
@@ -1318,6 +1340,16 @@ impl AssistantPanel {
         self.hear_unasked(events, cx);
     }
 
+    /// What the user said, put in the conversation being shown without
+    /// sending it anywhere: it parts the turns. For tests.
+    pub fn user_said(&mut self, text: &str) {
+        let index = self.hearing();
+        self.chats[index].push(Part::Mine {
+            text: text.into(),
+            pictures: Vec::new(),
+        });
+    }
+
     /// The same, of what a provider says with no turn under way: an
     /// agent left at work in the background, or a turn the provider
     /// begins by itself. For tests.
@@ -1374,6 +1406,8 @@ impl AssistantPanel {
             | Event::Servers(_)
             | Event::ServerChanged { .. }
             | Event::ServerSignIn(_) => {}
+            // The totals so far, shown under the turn that ends next.
+            Event::Spent(spent) => chat.spent = Some(spent),
             // What a run changed, which waits on its card.
             Event::Changed(changes) => {
                 chat.changes = Some(plan::ChangesCard {
@@ -2446,6 +2480,13 @@ impl AssistantPanel {
                             .text_color(theme.text_muted)
                             .child(worked)
                     });
+                    let spent = chat.spent_for(index).map(|spent| {
+                        div()
+                            .id("spent-tokens")
+                            .text_size(scaled(11.))
+                            .text_color(theme.text_muted)
+                            .child(spent)
+                    });
                     div()
                         .pt_1()
                         .flex()
@@ -2476,6 +2517,7 @@ impl AssistantPanel {
                                 .child("Copy"),
                         )
                         .children(worked)
+                        .children(spent)
                 });
                 row.child(prepared.render(&marker, cx))
                     .children(copy)
@@ -3816,11 +3858,30 @@ impl Chat {
         self.busy = false;
         // The tools at its end are drawn as those of a turn that is over.
         self.turn_changed();
+        let start = self.turn_of(self.parts.len()).start;
         if let Some(began) = self.began.take() {
-            let start = self.turn_of(self.parts.len()).start;
             self.took
                 .insert(start, now.saturating_duration_since(began));
         }
+        if let Some(spent) = self.spent.clone() {
+            self.spent_at.insert(start, spent);
+        }
+    }
+
+    /// What is said beside Copy after the time: what the session had
+    /// spent when the turn the part at `index` is in ended, each model
+    /// with its tokens.
+    fn spent_for(&self, index: usize) -> Option<String> {
+        let spent = self.spent_at.get(&self.turn_of(index).start)?;
+        if spent.uses.is_empty() {
+            return None;
+        }
+        let uses: Vec<String> = spent
+            .uses
+            .iter()
+            .map(|one| format!("{} {}", one.model, agent::tokens(one.total())))
+            .collect();
+        Some(uses.join(" · "))
     }
 
     /// What is said beside "Working…": how long the turn has been under

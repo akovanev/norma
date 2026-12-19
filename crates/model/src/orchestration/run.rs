@@ -29,6 +29,7 @@ use std::{
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
     thread,
+    time::{Duration, Instant},
 };
 
 use super::{
@@ -41,8 +42,8 @@ use super::{
 };
 use crate::{
     agent::{
-        AgentEnd, Asks, Event, Inbox, Model, Options, Provider, Session, Tool, files::is_secret,
-        locked,
+        AgentEnd, Asks, Event, Inbox, Model, Options, Provider, Session, Spent, Tool, Use,
+        files::is_secret, locked, tokens, took,
     },
     chats, git,
 };
@@ -148,6 +149,9 @@ impl Run {
             planning: None,
             proposed: None,
             working: None,
+            spending: Vec::new(),
+            turn_began: Instant::now(),
+            spent_said: 0,
         };
         let started = thread::Builder::new()
             .name("orchestrator".into())
@@ -227,6 +231,24 @@ struct Role {
     said: Vec<(String, String)>,
     /// The user refused something it asked: it is not tried again.
     denied: bool,
+    /// What it is listed as when what was spent is said: its agent's id,
+    /// and a task's title.
+    label: String,
+    /// The model it was asked on, as the route names it.
+    pick: String,
+    /// The latest of what it said it has spent, in all.
+    spent: Option<Spent>,
+    hired: Instant,
+}
+
+/// What a worker of the plan spent, kept past its end.
+struct Spending {
+    job: Job,
+    label: String,
+    pick: String,
+    spent: Option<Spent>,
+    /// From when it was hired to when its end was taken.
+    took: Duration,
 }
 
 /// The plan being made.
@@ -301,6 +323,13 @@ struct Conductor {
     planning: Option<Planning>,
     proposed: Option<Plan>,
     working: Option<Working>,
+    /// What each worker of this plan spent, in the order they ended: the
+    /// planner's, the tasks' and the integrator's, every try.
+    spending: Vec<Spending>,
+    /// When the turn under way began.
+    turn_began: Instant,
+    /// How many times what was spent has been said: the blocks' ids.
+    spent_said: u64,
 }
 
 impl Role {
@@ -346,6 +375,43 @@ impl Conductor {
         self.inbox.push(event);
     }
 
+    /// What every worker of the plan spent, as it is said before a turn
+    /// ends; nothing if no worker was hired.
+    fn spent_words(&mut self) -> Option<Event> {
+        if self.spending.is_empty() {
+            return None;
+        }
+        self.spent_said += 1;
+        Some(Event::Said {
+            block: format!("spent-{}", self.spent_said),
+            text: spent_table(&self.spending, self.turn_began.elapsed()),
+        })
+    }
+
+    /// Ends the turn, having said what was spent.
+    fn end_turn(&mut self, failure: Option<String>) {
+        if let Some(words) = self.spent_words() {
+            self.say(words);
+        }
+        self.say(Event::TurnEnded { failure });
+    }
+
+    /// How the worker on `job` is listed with what it spent.
+    fn label(&self, job: Job) -> String {
+        let id = self.agent(job);
+        let title = match job {
+            Job::Task(place) => self
+                .working
+                .as_ref()
+                .and_then(|working| working.plan.tasks.get(place)),
+            _ => None,
+        };
+        match title {
+            Some(task) => format!("{id} · {}", task.title),
+            None => id,
+        }
+    }
+
     /// The id of this plan's planner, or of its task at `place`: as an
     /// agent, and as the tool its words are kept by.
     fn agent(&self, job: Job) -> String {
@@ -358,8 +424,9 @@ impl Conductor {
 
     // ---- Workers ----
 
-    /// Starts a worker for `job` with `options`, and tells it `prompt`.
-    fn hire(&mut self, job: Job, options: Options, prompt: &str) -> u64 {
+    /// Starts a worker for `job` on the model `pick` names, with
+    /// `options`, and tells it `prompt`.
+    fn hire(&mut self, job: Job, pick: &str, options: Options, prompt: &str) -> u64 {
         self.next_worker += 1;
         let number = self.next_worker;
         let provider = options.provider;
@@ -379,6 +446,7 @@ impl Conductor {
             }
             workers.insert(number, session);
         }
+        let label = self.label(job);
         self.roles.insert(
             number,
             Role {
@@ -386,6 +454,10 @@ impl Conductor {
                 provider,
                 said: Vec::new(),
                 denied: false,
+                label,
+                pick: pick.to_string(),
+                spent: None,
+                hired: Instant::now(),
             },
         );
         number
@@ -406,7 +478,15 @@ impl Conductor {
             self.asked.remove(&key);
             self.say(Event::Withdrawn { request: key });
         }
-        self.roles.remove(&number)
+        let role = self.roles.remove(&number)?;
+        self.spending.push(Spending {
+            job: role.job,
+            label: role.label.clone(),
+            pick: role.pick.clone(),
+            spent: role.spent.clone(),
+            took: role.hired.elapsed(),
+        });
+        Some(role)
     }
 
     /// The options of a worker on `pick`, working in `folder`.
@@ -483,6 +563,13 @@ impl Conductor {
             }
             Event::TurnEnded { failure } => self.ended(number, failure),
             Event::Ended { why } => self.ended(number, Some(format!("Its model stopped: {why}"))),
+            // What a worker spent is kept, the latest (its totals), to be
+            // said as the turn ends; never passed on as it is.
+            Event::Spent(spent) => {
+                if let Some(role) = self.roles.get_mut(&number) {
+                    role.spent = Some(spent);
+                }
+            }
             // Its own models, commands and agents are its own.
             _ => {}
         }
@@ -590,6 +677,8 @@ impl Conductor {
         self.let_go();
         self.proposed = None;
         self.plans += 1;
+        self.spending.clear();
+        self.turn_began = Instant::now();
         let chosen = self.planner_model.as_ref().map(|id| Pick {
             provider: Provider::Claude,
             id: id.clone(),
@@ -604,9 +693,7 @@ impl Conductor {
             settings.ollama.offered(),
         );
         if !route.can_run() {
-            self.say(Event::TurnEnded {
-                failure: Some("No model can be asked to plan.".to_string()),
-            });
+            self.end_turn(Some("No model can be asked to plan.".to_string()));
             return;
         }
         self.planning = Some(Planning {
@@ -623,9 +710,7 @@ impl Conductor {
         };
         let Some(folder) = self.options.folder.clone() else {
             self.planning = None;
-            self.say(Event::TurnEnded {
-                failure: Some("Open a folder to plan in.".to_string()),
-            });
+            self.end_turn(Some("Open a folder to plan in.".to_string()));
             return;
         };
         let pick = planning.route.tries[planning.attempt].clone();
@@ -659,7 +744,7 @@ impl Conductor {
                 text: prompt.clone(),
             }),
         });
-        self.hire(Job::Planner, options, &prompt);
+        self.hire(Job::Planner, &pick.name, options, &prompt);
     }
 
     fn planner_ended(&mut self, role: Role, failure: Option<String>) {
@@ -702,9 +787,7 @@ impl Conductor {
             how: AgentEnd::Failed,
             tokens: None,
         });
-        self.say(Event::TurnEnded {
-            failure: Some(format!("No plan was made: {why}")),
-        });
+        self.end_turn(Some(format!("No plan was made: {why}")));
     }
 
     /// Says the plan and leaves it to be run.
@@ -732,7 +815,7 @@ impl Conductor {
             routes,
         }));
         self.proposed = Some(plan);
-        self.say(Event::TurnEnded { failure: None });
+        self.end_turn(None);
     }
 
     // ---- Running ----
@@ -742,14 +825,13 @@ impl Conductor {
             return;
         };
         // A turn of its own, begun here.
+        self.turn_began = Instant::now();
         self.say(Event::Started {
             model: "orchestrator".to_string(),
             conversation: None,
         });
         let Some(folder) = self.options.folder.clone() else {
-            self.say(Event::TurnEnded {
-                failure: Some("Open a folder to run in.".to_string()),
-            });
+            self.end_turn(Some("Open a folder to run in.".to_string()));
             return;
         };
         let room = match Room::open(&folder, &self.settings.runs, &chats::new_id()) {
@@ -757,7 +839,7 @@ impl Conductor {
             Err(why) => {
                 // The plan stays, to be run once that is put right.
                 self.proposed = Some(plan);
-                self.say(Event::TurnEnded { failure: Some(why) });
+                self.end_turn(Some(why));
                 return;
             }
         };
@@ -888,7 +970,7 @@ impl Conductor {
             tool: id,
             event: Box::new(Event::Told { text: told }),
         });
-        let number = self.hire(Job::Task(place), options, &prompt);
+        let number = self.hire(Job::Task(place), &start.pick.name, options, &prompt);
         if let Some(working) = &mut self.working {
             working.tasks[place].worker = Some(number);
         }
@@ -911,7 +993,10 @@ impl Conductor {
                 run.report = role.words();
                 Outcome::Done
             }
-            None => match run.copy.as_ref().map(Copy::patch) {
+            None => match run.copy.as_ref().map(|copy| {
+                let named: Vec<PathBuf> = task.files.iter().map(PathBuf::from).collect();
+                copy.patch(&named)
+            }) {
                 Some(Ok(patch)) if patch.is_empty() => {
                     Outcome::Failed("It changed nothing.".to_string())
                 }
@@ -955,6 +1040,15 @@ impl Conductor {
     fn finish(&mut self) {
         let inbox = self.inbox.clone();
         let plans = self.plans;
+        // Nobody is at work now: what was spent is as it will be said,
+        // should the turn end here.
+        let spent = self.spent_words();
+        let end = |inbox: &Inbox| {
+            if let Some(words) = &spent {
+                inbox.push(words.clone());
+            }
+            inbox.push(Event::TurnEnded { failure: None });
+        };
         let Some(working) = &mut self.working else {
             return;
         };
@@ -971,7 +1065,7 @@ impl Conductor {
             .filter(|place| working.tasks[*place].patch.is_some())
             .collect();
         if places.is_empty() {
-            inbox.push(Event::TurnEnded { failure: None });
+            end(&inbox);
             return;
         }
         let together = {
@@ -982,7 +1076,11 @@ impl Conductor {
                     Some((working.plan.tasks[*place].title.clone(), patch))
                 })
                 .collect();
-            put_together(&working.room, &done)
+            put_together(
+                &working.room,
+                &done,
+                &named_files(&working.plan, &working.tasks),
+            )
         };
         let together = match together {
             Ok(together) => together,
@@ -991,13 +1089,13 @@ impl Conductor {
                     block: format!("plan{plans}-together"),
                     text: format!("The work could not be put together: {why}"),
                 });
-                inbox.push(Event::TurnEnded { failure: None });
+                end(&inbox);
                 return;
             }
         };
         if together.left.is_empty() {
             inbox.push(Event::Changed(together.changes));
-            inbox.push(Event::TurnEnded { failure: None });
+            end(&inbox);
             return;
         }
         let settings = &self.settings;
@@ -1016,7 +1114,7 @@ impl Conductor {
                     .to_string(),
             });
             inbox.push(Event::Changed(together.changes));
-            inbox.push(Event::TurnEnded { failure: None });
+            end(&inbox);
             return;
         };
         let left = together.left.iter().map(|at| places[*at]).collect();
@@ -1067,7 +1165,7 @@ impl Conductor {
                 text: prompt.clone(),
             }),
         });
-        let number = self.hire(Job::Integrator, options, &prompt);
+        let number = self.hire(Job::Integrator, &pick.name, options, &prompt);
         if let Some(integrating) = self
             .working
             .as_mut()
@@ -1097,7 +1195,11 @@ impl Conductor {
         } else {
             match git::note_tree(&root) {
                 Ok(tree) if tree == integrating.before => Err("It changed nothing.".to_string()),
-                Ok(_) => changes_of(&integrating.whole).map(|files| (files, role.words())),
+                Ok(_) => changes_of(
+                    &integrating.whole,
+                    &named_files(&working.plan, &working.tasks),
+                )
+                .map(|files| (files, role.words())),
                 Err(error) => Err(error.to_string()),
             }
         };
@@ -1130,11 +1232,14 @@ impl Conductor {
                     ),
                 });
                 self.say(Event::Changed(changes));
-                self.say(Event::TurnEnded { failure: None });
+                self.end_turn(None);
             }
             Err(why) => {
                 // What it did is not kept.
-                git::restore_tree(&root, &integrating.before).ok();
+                let named = integrating
+                    .whole
+                    .named(&named_files(&working.plan, &working.tasks));
+                git::restore_tree(&root, &integrating.before, &named).ok();
                 if !role.denied && integrating.attempt + 1 < integrating.route.tries.len() {
                     integrating.attempt += 1;
                     let next = integrating.route.tries[integrating.attempt].name.clone();
@@ -1162,7 +1267,7 @@ impl Conductor {
                     ),
                 });
                 self.say(Event::Changed(changes));
-                self.say(Event::TurnEnded { failure: None });
+                self.end_turn(None);
             }
         }
     }
@@ -1180,7 +1285,12 @@ impl Conductor {
         if let Some(number) = integrating.worker {
             self.dismiss(number);
         }
-        git::restore_tree(integrating.whole.root(), &integrating.before).ok();
+        let named = self.working.as_ref().map_or(Vec::new(), |working| {
+            integrating
+                .whole
+                .named(&named_files(&working.plan, &working.tasks))
+        });
+        git::restore_tree(integrating.whole.root(), &integrating.before, &named).ok();
         self.say(Event::AgentEnded {
             id: self.agent(Job::Integrator),
             how: AgentEnd::Stopped,
@@ -1191,7 +1301,7 @@ impl Conductor {
             text: "Stopped: what collided is left out of the changes.".to_string(),
         });
         self.say(Event::Changed(integrating.changes));
-        self.say(Event::TurnEnded { failure: None });
+        self.end_turn(None);
     }
 
     fn stop(&mut self) {
@@ -1210,7 +1320,7 @@ impl Conductor {
                 how: AgentEnd::Stopped,
                 tokens: None,
             });
-            self.say(Event::TurnEnded { failure: None });
+            self.end_turn(None);
             return;
         }
         // A plan that waits is let go: Cancel.
@@ -1359,6 +1469,23 @@ fn told(task: &plan::Task, reports: &[(String, String)], folder: &Path) -> Strin
 /// The longest part of a patch the integrator is told, in characters.
 const LONGEST_PATCH: usize = 40_000;
 
+/// The files the tasks whose work was kept name, from the user's folder
+/// on, each once: carried even where git ignores them.
+fn named_files(plan: &Plan, tasks: &[TaskRun]) -> Vec<PathBuf> {
+    let mut named: Vec<PathBuf> = Vec::new();
+    for (task, run) in plan.tasks.iter().zip(tasks) {
+        if run.patch.is_none() {
+            continue;
+        }
+        for file in task.files.iter().map(PathBuf::from) {
+            if !named.contains(&file) {
+                named.push(file);
+            }
+        }
+    }
+    named
+}
+
 /// A patch as the integrator is told it: as text (what is not UTF-8
 /// replaced), at most `LONGEST_PATCH` characters, cut between two of
 /// them and said to be cut.
@@ -1457,6 +1584,92 @@ fn described(plan: &Plan, routes: &[Route]) -> String {
         text.push('\n');
     }
     text.push_str("\nNothing is done until it is run.");
+    text
+}
+
+/// `text` as a cell of a Markdown table: on one line, its bars not taken
+/// for the table's.
+fn cell(text: &str) -> String {
+    text.replace(['\n', '\r'], " ").replace('|', "\\|")
+}
+
+/// What one model's use came to, as it is said: `12.3k (in 10.1k, out
+/// 2.2k)`, with what was read from and written to a cache, if any.
+fn used(using: &Use) -> String {
+    let mut text = format!(
+        "{} (in {}, out {}",
+        tokens(using.total()),
+        tokens(using.input),
+        tokens(using.output)
+    );
+    let cached = using.cache_read.saturating_add(using.cache_written);
+    if cached > 0 {
+        text.push_str(&format!(", cache {}", tokens(cached)));
+    }
+    text.push(')');
+    text
+}
+
+/// What every worker spent, as it is said before a turn ends: a row for
+/// each model of each worker (the planner first, then the tasks in the
+/// plan's order, then the integrator; each try), its time on its first;
+/// then the totals of each model, and of all, in `all_took`.
+fn spent_table(spending: &[Spending], all_took: Duration) -> String {
+    let mut rows: Vec<&Spending> = spending.iter().collect();
+    rows.sort_by_key(|spending| match spending.job {
+        Job::Planner => 0,
+        Job::Task(place) => place + 1,
+        Job::Integrator => usize::MAX,
+    });
+    let mut text =
+        "**Spent**\n\n| Agent | Model | Tokens | Time |\n|---|---|---|---|\n".to_string();
+    let mut by_model: Vec<(String, u64)> = Vec::new();
+    for spending in rows {
+        let time = took(spending.took.as_secs());
+        let uses: &[Use] = spending.spent.as_ref().map_or(&[], |spent| &spent.uses);
+        let label = cell(&spending.label);
+        if uses.is_empty() {
+            text.push_str(&format!(
+                "| {label} | {} | — | {time} |\n",
+                cell(&spending.pick)
+            ));
+            continue;
+        }
+        for (index, using) in uses.iter().enumerate() {
+            let model = if using.model.is_empty() {
+                &spending.pick
+            } else {
+                &using.model
+            };
+            let time = if index == 0 { time.as_str() } else { "" };
+            text.push_str(&format!(
+                "| {label} | {} | {} | {time} |\n",
+                cell(model),
+                used(using)
+            ));
+            match by_model.iter_mut().find(|(kept, _)| kept == model) {
+                Some((_, total)) => *total = total.saturating_add(using.total()),
+                None => by_model.push((model.clone(), using.total())),
+            }
+        }
+    }
+    let all = by_model
+        .iter()
+        .fold(0u64, |all, (_, total)| all.saturating_add(*total));
+    let models = if by_model.is_empty() {
+        "nothing counted".to_string()
+    } else {
+        by_model
+            .iter()
+            .map(|(model, total)| format!("{} {}", cell(model), tokens(*total)))
+            .collect::<Vec<_>>()
+            .join(" · ")
+    };
+    text.push_str(&format!(
+        "\n**By model:** {models} — **all** {} in {}",
+        tokens(all),
+        took(all_took.as_secs())
+    ));
     text
 }
 

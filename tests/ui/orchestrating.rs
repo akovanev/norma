@@ -221,7 +221,7 @@ pub fn planned_and_run() {
     let summary = said
         .iter()
         .rev()
-        .find(|line| line.starts_with("answer: **"))
+        .find(|line| line.starts_with("answer: **") && line.contains(" tasks done.**"))
         .unwrap();
     assert!(
         summary.starts_with("answer: **2 of 2 tasks done.**"),

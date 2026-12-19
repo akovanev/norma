@@ -155,6 +155,16 @@ commit (the run says so and does nothing otherwise), a worktree has no `target` 
 `node_modules`, so a worker that builds starts cold, and what is not
 tracked and ignored (a `.env`) is not there.
 
+What is ignored is not handed in either, with one exception: the files
+a task names in its plan (`Task::files`). A task's patch, and the
+changes of the whole, carry those even where git ignores them, staged
+with `git add --force` (`git::add_all`). Only files that are there
+count: paths from the folder on, with no `..`, and never a folder, or
+all in it (`target/` too) would go (`Copy::named`). This is how a
+report a task writes into an ignored folder (`investigations/`, see
+`docs/model-test.md`) reaches the user's folder through Apply. Nothing
+else that is ignored is carried.
+
 ### 3. The plan is shown before anything runs
 
 The planner is Claude Code in the open folder with only the tools that
@@ -342,7 +352,12 @@ seen and tried by itself, and everything after reads it.
    script that stands in for Claude Code and the test's own Ollama
    server: a plan, two tasks side by side, a question passed up and
    answered, a default that is not there, a task that fails and is
-   done by its fallback, Stop, a worker that dies.
+   done by its fallback, Stop, a worker that dies. Also what a
+   run spent: each worker's provider says what its session has spent
+   (`Event::Spent`), the run keeps each worker's latest totals, and
+   before its turn ends it says a `**Spent**` table: each worker and
+   try, its model, tokens and time, then the totals by model and the
+   whole run's time (`spent_table`).
 8. **The plan card.** *(Built.)* Also `room::clear_away` as the app
    starts. `/orchestrate`, the card with each task's default and
    fallback, Run and Cancel; tasks in the Agents list and their tabs.

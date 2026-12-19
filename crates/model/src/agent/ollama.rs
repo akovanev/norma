@@ -25,7 +25,9 @@ use std::{
 
 use serde_json::{Value, json};
 
-use super::{Asks, Event, Image, Inbox, Leave, Model, Options, Provider, files, http, locked};
+use super::{
+    Asks, Event, Image, Inbox, Leave, Model, Options, Provider, Spent, Use, files, http, locked,
+};
 
 /// The port Ollama listens on unless told another.
 const PORT: u16 = 11434;
@@ -143,6 +145,8 @@ struct Shared {
     stopped: AtomicBool,
     /// Counts the turns, to name the answer of each.
     turns: AtomicU64,
+    /// What the session has spent so far: every answer's counts, by model.
+    spent: Mutex<Spent>,
 }
 
 #[derive(Default)]
@@ -198,6 +202,7 @@ impl Chat {
                 answered: Condvar::new(),
                 stopped: AtomicBool::new(false),
                 turns: AtomicU64::new(0),
+                spent: Mutex::new(Spent::default()),
             }),
         }
     }
@@ -215,6 +220,9 @@ impl Chat {
             turn(&turning, number);
         });
         if let Err(error) = started {
+            shared
+                .inbox
+                .push(Event::Spent(locked(&shared.spent).clone()));
             shared.inbox.push(Event::TurnEnded {
                 failure: Some(error.to_string()),
             });
@@ -312,6 +320,10 @@ fn turn(shared: &Shared, number: u64) {
     // A turn that was stopped did not fail.
     let failure = failure.filter(|_| !shared.stopped.load(Ordering::SeqCst));
 
+    // What was spent, failed or stopped too: whatever was counted.
+    shared
+        .inbox
+        .push(Event::Spent(locked(&shared.spent).clone()));
     shared.inbox.push(Event::TurnEnded { failure });
 }
 
@@ -566,10 +578,28 @@ fn ask(
             calls.extend(called.iter().cloned());
         }
         if said.get("done").and_then(Value::as_bool) == Some(true) {
+            count(shared, model, &said);
             break;
         }
     }
     Ok(())
+}
+
+/// Adds what the last chunk of an answer says it took to what the session
+/// has spent: what was read and written, and how long it took (given in
+/// nanoseconds).
+fn count(shared: &Shared, model: &str, done: &Value) {
+    let number = |field: &str| done.get(field).and_then(Value::as_u64).unwrap_or(0);
+    let mut spent = locked(&shared.spent);
+    spent.add(&Use {
+        model: model.to_string(),
+        input: number("prompt_eval_count"),
+        output: number("eval_count"),
+        ..Use::default()
+    });
+    spent.millis = spent
+        .millis
+        .saturating_add(number("total_duration") / 1_000_000);
 }
 
 #[cfg(test)]
@@ -581,7 +611,19 @@ mod tests {
         *,
     };
 
+    /// What is heard until `done`, but what was spent, which is looked at
+    /// by a test of its own (`what_is_spent_is_said_before_the_turn_ends`).
     fn wait_for(
+        session: &Session,
+        woken: &mpsc::Receiver<()>,
+        done: impl FnMut(&[Event]) -> bool,
+    ) -> Vec<Event> {
+        let mut events = wait_for_all(session, woken, done);
+        events.retain(|event| !matches!(event, Event::Spent(_)));
+        events
+    }
+
+    fn wait_for_all(
         session: &Session,
         woken: &mpsc::Receiver<()>,
         mut done: impl FnMut(&[Event]) -> bool,
@@ -720,6 +762,63 @@ mod tests {
                 Event::TurnEnded { failure: None }
             ]
         );
+    }
+
+    #[test]
+    fn what_is_spent_is_said_before_the_turn_ends() {
+        // A tool called, then an answer: two rounds, each with its counts.
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            let last = said["messages"].as_array().unwrap().last().unwrap();
+            chunked_head(stream);
+            let done = if last["role"] == "user" {
+                json!({
+                    "message": {"content": "", "tool_calls": [
+                        {"function": {"name": "read_file", "arguments": {"path": "a"}}}
+                    ]},
+                    "done": true,
+                    "prompt_eval_count": 100,
+                    "eval_count": 10,
+                    "total_duration": 1_500_000_000u64,
+                })
+            } else {
+                json!({
+                    "message": {"content": "done"},
+                    "done": true,
+                    "prompt_eval_count": 200,
+                    "eval_count": 20,
+                    "total_duration": 500_000_000u64,
+                })
+            };
+            chunk(stream, &format!("{done}\n"));
+            chunk(stream, "");
+        });
+        let (session, woken) = session(&address, "qwen");
+        session.send("look", &[]);
+        let events = wait_for_all(&session, &woken, turn_ended);
+        let spent: Vec<_> = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Spent(spent) => Some(spent.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            spent,
+            [Spent {
+                uses: vec![Use {
+                    model: "qwen".to_string(),
+                    input: 300,
+                    output: 30,
+                    ..Use::default()
+                }],
+                millis: 2000,
+            }],
+            "{events:?}"
+        );
+        let n = events.len();
+        assert!(matches!(events[n - 2], Event::Spent(_)), "{events:?}");
+        assert_eq!(events[n - 1], Event::TurnEnded { failure: None });
     }
 
     #[test]

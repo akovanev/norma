@@ -71,6 +71,13 @@ It checks the tools and builds `dist\Norma\norma.exe` (and
 `dist\Norma.zip`), a standalone exe. It is unsigned, so SmartScreen warns
 on first start (More info → Run anyway).
 
+To run it without making an exe:
+
+```powershell
+cargo run --release                  # empty window
+cargo run --release -- C:\code\app   # open a folder
+```
+
 No Windows PC? Actions → *Windows build* → Run workflow, then download
 `Norma-windows` from the run.
 

@@ -101,7 +101,15 @@ both (`default-members`).
     (`status --porcelain=v2`), and stages, unstages, discards, commits
     and pushes; and the text git keeps of a file, staged or committed
     (`file_text`, through `cat-file --batch`), and of the file on disk
-    (`working_text`). Blocking.
+    (`working_text`); and, for a run's copies, a snapshot of a work tree
+    as it is (`snapshot`: `stash create`, kept nowhere; the commit
+    checked out when nothing changed), the files git does not know of
+    (`untracked`), a work tree added on no branch with no hook run
+    (`add_worktree`, `core.hooksPath` an empty folder) and taken away
+    (`remove_worktree`, `prune_worktrees`), what a work tree is now
+    (`note_tree`), a patch since then (`patch_since`, written one way
+    whatever the user set for diffs) and a patch put in by three ways
+    (`apply_patch`). Blocking.
   - `session.rs` — what was left open in a workspace, kept between runs:
     its terminals (number, name, folder, which is shown, whether the panel
     is, its height), the editor's panes (each with its tabs in order, the
@@ -130,6 +138,51 @@ both (`default-members`).
     model (by name). Kept in `orchestration.json` beside the settings,
     only what was set; `Store` writes it, newest turn wins. Whatever the
     file, an answer, not a panic. Blocking.
+    `orchestration/plan.rs` is a plan the planner makes (`Plan`: a
+    summary and at most `MOST_TASKS`, 12, `Task`s, each an id, a title,
+    what to do in full, the ids it needs done first, a `Kind` — simple,
+    look, medium, hard, each a `Work` — and the files it expects to
+    touch); what the planner is asked (`prompt`, whose own example is a
+    plan that is read); and `read`, which finds the plan in an answer
+    loosely (the last fenced block that holds one, the answer as it is,
+    then each `{` or `[` from the start), takes the names models give
+    the fields (`depends_on`, `difficulty`, `description`…; a kind no
+    word names is medium; a missing id is the task's place), and
+    refuses with why (`Refusal`: no plan, no tasks, too many, a task
+    that says nothing to do, two of one id, a need not in the plan, a
+    task that needs itself, a ring of tasks that need each other, named
+    from its task written first). `order` is the tasks one after
+    another, each after what it needs; `shared_files` the files named by
+    tasks that may run at once. Every start of an answer is read
+    (`every_start_of_an_answer_is_read`), never a panic.
+    `orchestration/room.rs` is where a run's tasks work: `Room::open`
+    takes the folder as it is (in no repository, or one with no commit,
+    a run is refused), `copy` makes a task's copy (a work tree of the
+    snapshot in `runs/<run>/norma-<run>-<task>` beside the settings, the
+    untracked files copied in but those that may hold secrets, the
+    patches it needs put in, then its tree noted), `Copy::folder` is the
+    copy of the user's folder (as far down as it is in its repository),
+    `Copy::patch` the task's own work since, and `clear`, and
+    `clear_away` for what a run that never ended left (each run's folder
+    names its repository), take the copies out of git and off the
+    disk. Blocking.
+    `orchestration/route.rs` is the one place that says which models a
+    piece of work is asked on (`route` → `Route`: `tries`, at most two,
+    each once, and `passed`): the task's own choice or the default of
+    its kind, then the fallback of its kind; a model whose provider is
+    not there or no longer offers it is passed over at once, one whose
+    provider's models are not known yet is kept.
+    `orchestration/schedule.rs` is which tasks may start (`Schedule`, a table of
+    `State`s, no threads, no clock): `start_ready` marks running those
+    whose needs are done, in the plan's order, while fewer of their
+    provider run than `at_once` (at least one); `finished` takes an
+    `Outcome` of a running task only (an end heard twice is passed
+    over): a failure moves it to the next model of its route once, a
+    refusal or a stop never; one that fails with none left fails, and
+    what needs it, however far down, is skipped (`Skipped(need)`); one
+    no model can be asked for fails when its turn comes. `stop` gives
+    back the tasks running, to be stopped, and starts nothing more; a
+    failure after it is not tried again.
   - `terminal.rs` and `terminal/` — a shell and the screen it draws on
     (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
     of its own per terminal; keys as the bytes a terminal sends; `folder()`
@@ -157,7 +210,14 @@ both (`default-members`).
     `agent/http.rs` (one request a connection, no TLS).
     `agent/files.rs` is the tools such a model is given to look at the
     open folder with (list a folder, read a file, look for text), which
-    change nothing and reach nothing outside it. Blocking.
+    change nothing and reach nothing outside it; and, only with
+    `Options::writes` (a task of a run, in a copy of the folder; never
+    a conversation), three that change files: `edit_file` (one text
+    that is there exactly once put in place of another, the rest byte
+    for byte; in a file of `\r\n` a text given with `\n` is taken as
+    written there), `write_file` (a file that is there, whole, through
+    `file_ops::write_file`) and `create_file` (a new file and its
+    folders; never one that is there, `create_new`). Blocking.
     `agent/servers.rs` is the MCP servers a provider runs (`Server`: a
     name, where it is set up, how it is doing, how many tools; never how
     it is reached), listed under their headings and filtered (`groups`),
@@ -910,6 +970,25 @@ both (`default-members`).
   waits for the answer with no connection open, so `stop` wakes it. A
   model that says it uses no tools is asked again without them and not
   offered them again (`without_tools`), and is told it can't look.
+- **A change to a file by a model of Ollama's is asked about each
+  time** (`Call::asks`: `Asks::Once`, never kept for the folder;
+  `Asks::Secret` for what may hold secrets), and the tools that make
+  one are offered and run only with `Options::writes`, which nothing
+  sets but a run; without it there is no such tool ("There is no tool
+  called edit_file"). The model is told it may change files only then
+  (`system`). A change is shown in the shape of Claude Code's Write
+  and Edit (`file_path`, `content`; `old_string`, `new_string`; Create
+  as Write), so its card shows all of the text, an edit as what goes
+  and what comes. A new file's path has no `..`; the part of it that
+  is there is followed through its links and must stay inside.
+- **A run's tasks never work in the user's folder**, but each in a
+  copy (`orchestration::room`): a git work tree kept in the app's own
+  folder, never inside the open one, so the tree and the watcher see
+  nothing of it. Making one changes nothing of the user's: no stash,
+  branch or commit is kept, and none of the repository's hooks runs.
+  What git keeps of a copy under `.git/worktrees/norma-…` is no news to
+  the sidebar (`is_status_file`, `git::RUN_COPY`), or each task's
+  `git add` would have git asked again.
 - **What is allowed is what is shown.** While a card asks it shows the
   path in full and all the tool was given (`ToolCard::asked`), in a box
   that scrolls when it is long; only afterwards is it cut. In its head a
@@ -1726,9 +1805,24 @@ The first click of a double click follows the link. The model chosen, the panel'
   Deny too. The menu of providers opens where it was clicked, partly
   over the ×. In a list of sessions dragged narrow the row's name is
   cut.
-- Orchestration: only its setup is built (steps 1 and 2 of
-  `docs/orchestrator-plan.md`); nothing reads it yet, and no run can
-  be started. The menu of a place lists every model Claude Code
+- Orchestration: only its setup, the reading of a plan, the routing,
+  the schedule and the tools that let a model of Ollama's change files
+  are built (steps 1 to 5 of `docs/orchestrator-plan.md`), as model
+  code with its tests; nothing in the window uses the last four yet,
+  no planner is asked, and no run can be started. The tools that
+  change files were tried from a probe with the real qwen3.6 and
+  qwen4 on one small task each (read, one edit, a new file: both did
+  it right in about 20 s), never in the window. There is no tool that
+  deletes or renames a file. The copies are made and cleared away only
+  in the model's tests, against repositories made there: never yet of
+  a real project, nor with submodules, LFS or a large repository; each
+  copy is a whole checkout, and the untracked files are copied whole,
+  however large. Copies are made one after another by whoever calls,
+  and whether git takes several made at once in one repository was
+  not tried. `clear_away` is not called anywhere yet. The fallback is tried once, never a third model. A plan is
+  read from answers written for the tests, never yet from a real
+  planner's; whether Claude Code keeps to the shape it is asked for
+  is not known. The menu of a place lists every model Claude Code
   offers, older ones too, with no search; one opened near the bottom
   of the window is moved up to fit. Only seen in the headless window,
   in the dark colours; the real Claude Code's list of models was read

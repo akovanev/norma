@@ -281,13 +281,13 @@ In `crates/model` (no `gpui`; all of it unit-tested without a window):
 
 | File | What it is |
 | --- | --- |
-| `orchestrate/plan.rs` | A plan and its tasks; read from a model's answer; what is wrong with one. Whatever the text, an answer, not a panic |
-| `orchestrate/schedule.rs` | Which tasks may start now, given what is done, failed, stopped, and how many run for each provider. No threads, no clock: a table of states |
-| `orchestrate/route.rs` | Which provider and model a piece of work gets, and which after it: the task's own choice, the default, the fallback |
+| `orchestration/plan.rs` | A plan and its tasks; read from a model's answer; what is wrong with one. Whatever the text, an answer, not a panic |
+| `orchestration/schedule.rs` | Which tasks may start now, given what is done, failed, stopped, and how many run for each provider. No threads, no clock: a table of states |
+| `orchestration/route.rs` | Which provider and model a piece of work gets, and which after it: the task's own choice, the default, the fallback |
 | `orchestration.rs` | The setup: a default and a fallback for each kind of work, how many at once; what it starts as, given the models offered; kept in `orchestration.json` (`Store`, newest turn wins). A file that can't be understood is the setup Norma starts with |
-| `orchestrate/room.rs` | The snapshot, a copy for a task, its patch, clearing away. Blocking |
-| `orchestrate/integrate.rs` | Patches into the copy of the whole; what collided; what a file is to become in the open folder (as it is, merged, or left). Blocking |
-| `orchestrate/run.rs` | A run: the thread that owns the planner, the workers and the integrator, and says what happens as `Event`s |
+| `orchestration/room.rs` | The snapshot, a copy for a task, its patch, clearing away. Blocking |
+| `orchestration/integrate.rs` | Patches into the copy of the whole; what collided; what a file is to become in the open folder (as it is, merged, or left). Blocking |
+| `orchestration/run.rs` | A run: the thread that owns the planner, the workers and the integrator, and says what happens as `Event`s |
 | `agent.rs` | `Provider::Orchestrator`; `Event::Planned` and `Event::Changed`; `Session::run`, `changes` and `discard`; `Options` says whether the tools may write |
 | `agent/files.rs` | Write, Edit (one text for another, once) and Create, beside List, Read and Search |
 | `git.rs` | `snapshot`, `add_worktree`, `remove_worktree`, `patch_of`, `apply_patch`, `merge_file` |
@@ -318,18 +318,18 @@ seen and tried by itself, and everything after reads it.
    two menus, None, a model that is not there, how many at once, Reset.
    A scenario in `tests/ui/orchestration.rs`, screenshots to look at.
    Nothing uses the setup yet.
-3. **The plan.** `plan.rs`: the types, reading, refusing. Tests: plans
+3. **The plan.** *(Built.)* `plan.rs`: the types, reading, refusing. Tests: plans
    that are well, every start of one, cycles, letters of several bytes.
-4. **The schedule and the models.** `schedule.rs`: tasks that need
+4. **The schedule and the models.** *(Built.)* `schedule.rs`: tasks that need
    others, the most at once, a failure skipping what needs it, Stop.
    `route.rs`: the default, the fallback at once, the fallback
    afterwards. Tests only.
-5. **Tools that write.** `files.rs`: Write, Edit, Create, only when
+5. **Tools that write.** *(Built.)* `files.rs`: Write, Edit, Create, only when
    `Options` says so, which nothing but a run does. Tests: nothing
    outside the root, links, secrets, an Edit whose text is not there or
    there twice. Then one task of a real qwen from a probe, to see what
    it makes of them.
-6. **Copies.** `git.rs` and `room.rs`, against repositories made in the
+6. **Copies.** *(Built.)* `git.rs` and `room.rs`, against repositories made in the
    tests: changes not committed, new files, a folder that is no
    repository, one with no commit, clearing away after a crash.
 7. **The run.** `run.rs` and `Provider::Orchestrator`, with the shell

@@ -126,6 +126,8 @@ struct Shared {
     folder: Mutex<Option<PathBuf>>,
     /// What the user let the tools do without asking.
     leave: Leave,
+    /// The tools may change files: a task of a run ([`Options::writes`]).
+    writes: bool,
     /// The models that said they use no tools: they are given none.
     without_tools: Mutex<HashSet<String>>,
     /// What was said so far, as the server is sent it: messages of the
@@ -180,6 +182,7 @@ impl Chat {
                 model: Mutex::new(options.model.unwrap_or_default()),
                 folder: Mutex::new(options.folder),
                 leave: options.leave,
+                writes: options.writes,
                 without_tools: Mutex::new(HashSet::new()),
                 said: Mutex::new(
                     options
@@ -264,8 +267,14 @@ impl Drop for Chat {
 /// What a model is told of the folder the user works in: its path, and
 /// what it can do there, so that it neither makes up what is in it nor
 /// says it can't look.
-fn system(folder: &Path, tools: bool) -> String {
-    let can = if tools {
+fn system(folder: &Path, tools: bool, writes: bool) -> String {
+    let can = if tools && writes {
+        "You can list its folders, read its files and search them, and \
+         change its files (edit_file, write_file, create_file) with your \
+         tools, which the user is asked to allow; you cannot run \
+         commands. Paths are from that folder on. Read a file before you \
+         change it."
+    } else if tools {
         "You can list its folders, read its files and search them with \
          your tools, which the user is asked to allow; you \
          cannot change anything or run commands. Paths are from that \
@@ -394,7 +403,7 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
     let Some(folder) = folder else {
         return failed("No folder is open.".to_string());
     };
-    let call = match files::prepare(folder, name, arguments) {
+    let call = match files::prepare(folder, name, arguments, shared.writes) {
         Ok(call) => call,
         Err(why) => return failed(why),
     };
@@ -409,7 +418,9 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
         });
         text
     };
-    if !call.secret && shared.leave.has(call.root(), call.title) {
+    // Only a look is let be done again in the folder without asking: a
+    // change is asked about each time.
+    if call.asks() == Asks::Folder && shared.leave.has(call.root(), call.title) {
         if shared.stopped.load(Ordering::SeqCst) {
             return "The user stopped before this was done.".to_string();
         }
@@ -428,11 +439,7 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
     shared.inbox.push(Event::Asked {
         request: id.clone(),
         tool: super::tool(&id, call.title, &call.shown),
-        leave: if call.secret {
-            Asks::Secret
-        } else {
-            Asks::Folder
-        },
+        leave: call.asks(),
     });
     let allowed = {
         let mut asking = locked(&shared.asking);
@@ -457,8 +464,8 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
         None => "The user stopped before allowing this.".to_string(),
         Some((false, _)) => "The user did not allow this.".to_string(),
         Some((true, keep)) => {
-            // A secret is asked about each time.
-            if keep && !call.secret {
+            // A secret is asked about each time, and so is a change.
+            if keep && call.asks() == Asks::Folder {
                 shared.leave.give(call.root(), call.title);
             }
             done(&call)
@@ -484,13 +491,15 @@ fn ask(
         let enough = tools && !may_use_tools;
         let messages: Vec<Value> = folder
             .iter()
-            .map(|folder| json!({"role": "system", "content": system(folder, tools)}))
+            .map(
+                |folder| json!({"role": "system", "content": system(folder, tools, shared.writes)}),
+            )
             .chain(locked(&shared.said).iter().cloned())
             .chain(enough.then(|| json!({"role": "user", "content": ENOUGH})))
             .collect();
         let mut body = json!({"model": model, "messages": messages, "stream": true});
         if tools && may_use_tools {
-            body["tools"] = files::offered();
+            body["tools"] = files::offered(shared.writes);
         }
         let body = body.to_string();
         let connection = http::connect(address).map_err(|error| explain(address, &error))?;
@@ -999,6 +1008,106 @@ mod tests {
         session.send("and again", &[]);
         let (_, request) = until_asked(&session, &woken);
         assert!(request.is_some());
+    }
+
+    /// A session of a model of Ollama's in `folder` whose tools may
+    /// change files, as a task of a run's are.
+    fn writing(address: String, folder: &Path, writes: bool) -> (Session, mpsc::Receiver<()>) {
+        let mut options = Options::new(Provider::Ollama);
+        options.host = Some(address);
+        options.model = Some("qwen".to_string());
+        options.folder = Some(folder.to_path_buf());
+        options.writes = writes;
+        let (wake, woken) = mpsc::channel();
+        let session = Session::start(options, move || {
+            wake.send(()).ok();
+        });
+        (session, woken)
+    }
+
+    #[test]
+    fn a_change_is_asked_about_each_time_and_made_once_allowed() {
+        let dir = files::tests::project("ollama-writes");
+        let root = dir.join("project");
+        let edit = json!({"path": "README.md", "old_text": "small", "new_text": "smaller"});
+        let (session, woken) = writing(looker("edit_file", edit.clone()), &root, true);
+        session.send("make it smaller", &[]);
+        let (events, request) = until_asked(&session, &woken);
+        let [Event::Asked { tool, leave, .. }] = &events[..] else {
+            panic!("heard {events:?}");
+        };
+        // Shown as what goes and what comes, and asked for this once.
+        assert_eq!(tool.name, "Edit");
+        assert!(tool.is_diff);
+        assert_eq!(tool.detail, "- small\n+ smaller");
+        assert_eq!(*leave, Asks::Once);
+        // Nothing is changed before it is allowed.
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "# Norma\nA small édítor.\n"
+        );
+        session.answer(&request.unwrap(), true);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert_eq!(last_said(&events).1, "Replaced it.");
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "# Norma\nA smaller édítor.\n"
+        );
+        // Allowed once, it is asked about again.
+        session.send("again", &[]);
+        let (_, request) = until_asked(&session, &woken);
+        let request = request.expect("asked again");
+        // Refused, nothing changes, and the model is told.
+        session.answer(&request, false);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert_eq!(last_said(&events).1, "The user did not allow this.");
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "# Norma\nA smaller édítor.\n"
+        );
+
+        // Where it may not change files, there is no such tool: it is
+        // not offered, and a call of it is refused without asking.
+        let (looking, looking_woken) = writing(looker("edit_file", edit), &root, false);
+        looking.send("make it smaller", &[]);
+        let (events, request) = until_asked(&looking, &looking_woken);
+        assert_eq!(request, None, "{events:?}");
+        assert_eq!(last_said(&events).1, "There is no tool called edit_file.");
+        assert_eq!(
+            fs::read_to_string(root.join("README.md")).unwrap(),
+            "# Norma\nA smaller édítor.\n"
+        );
+    }
+
+    #[test]
+    fn a_model_that_may_change_files_is_told_so_and_given_the_tools() {
+        let dir = files::tests::project("ollama-told-writes");
+        let root = dir.join("project");
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            let system = said["messages"][0]["content"]
+                .as_str()
+                .unwrap()
+                .replace('"', "'");
+            let tools = said["tools"].as_array().map_or(0, Vec::len);
+            chunked_head(stream);
+            chunk(
+                stream,
+                &format!("{{\"message\":{{\"content\":\"{system}|{tools}\"}},\"done\":true}}\n"),
+            );
+            chunk(stream, "");
+        });
+        let (session, woken) = writing(address.clone(), &root, true);
+        session.send("hi", &[]);
+        let (system, tools) = last_said(&wait_for(&session, &woken, turn_ended));
+        assert!(system.contains("change its files (edit_file"), "{system}");
+        assert!(!system.contains("cannot change"), "{system}");
+        assert_eq!(tools, "6");
+        let (session, woken) = writing(address, &root, false);
+        session.send("hi", &[]);
+        let (system, tools) = last_said(&wait_for(&session, &woken, turn_ended));
+        assert!(system.contains("cannot change anything"), "{system}");
+        assert_eq!(tools, "3");
     }
 
     #[test]

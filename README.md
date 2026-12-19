@@ -51,8 +51,6 @@ built on.
 
 ## Build on Windows
 
-Not tried yet on Windows; expect rough edges.
-
 Install once:
 
 ```powershell

@@ -26,10 +26,12 @@ beside it, and the agents at work listed under the sessions](assets/screenshots/
 
 ## Status
 
-- Runs on macOS and Windows (Windows has not been built or run yet).
+- Runs on macOS and Windows.
 - No Run or Debug options — not yet.
 
-## Getting started
+## macOS
+
+### Getting started
 
 ```sh
 cargo run --release                 # launch the IDE
@@ -37,7 +39,7 @@ cargo run --release -- <folder>...  # open folders
 cargo test                          # run all tests
 ```
 
-## Install as an app (macOS)
+### Install as an app
 
 ```sh
 scripts/bundle.sh             # build target/release/Norma.app
@@ -46,10 +48,11 @@ scripts/bundle.sh --install   # and copy it to /Applications
 
 It's then started from Launchpad, Spotlight or the Dock like any other app,
 and takes the `PATH` of your login shell, so Claude Code and its tools find
-what they find in your terminal. The app is signed only for the Mac it was
-built on.
+what they find in your terminal.
 
-## Build on Windows
+## Windows
+
+### Build
 
 Install once:
 

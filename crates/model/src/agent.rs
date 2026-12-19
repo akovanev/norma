@@ -16,7 +16,7 @@
 pub mod agents;
 pub mod claude;
 pub(crate) mod files;
-mod http;
+pub(crate) mod http;
 pub mod ollama;
 pub mod servers;
 
@@ -42,22 +42,28 @@ pub enum Provider {
     /// Ollama, with the models kept on this machine: a chat, which sees
     /// only what is said to it.
     Ollama,
+    /// Norma's own orchestrator (`orchestration::run`): what is asked of
+    /// it is planned by one model and done in tasks by the two above,
+    /// each in a copy of the folder. It has no models of its own.
+    Orchestrator,
 }
 
 impl Provider {
-    /// In the order they are listed.
+    /// The providers of models, in the order they are listed: not the
+    /// orchestrator, which hands work to these.
     pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Ollama];
 
     pub fn name(self) -> &'static str {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Ollama => "Ollama",
+            Provider::Orchestrator => "Orchestrator",
         }
     }
 
     /// Whether it works in a folder, and so needs one to be open.
     pub fn needs_folder(self) -> bool {
-        self == Provider::Claude
+        matches!(self, Provider::Claude | Provider::Orchestrator)
     }
 }
 
@@ -242,6 +248,13 @@ pub enum Event {
     /// What the user is to do to sign in to a server
     /// ([`Session::sign_in_to_server`]), or why they can't.
     ServerSignIn(Result<servers::SignIn, String>),
+    /// The orchestrator made a plan, which waits to be run
+    /// ([`Session::run`]) or let go ([`Session::stop`]): its tasks, and
+    /// the models each would be asked on.
+    Planned(crate::orchestration::run::Proposal),
+    /// What a run changed, put together, which waits to be applied to the
+    /// folder or let go ([`Session::discard`]).
+    Changed(crate::orchestration::integrate::Changes),
 }
 
 /// How an agent ended.
@@ -359,6 +372,15 @@ pub struct Options {
     /// a run says so, working in a copy of the folder; never a
     /// conversation.
     pub writes: bool,
+    /// The only tools of its own Claude Code may use (`--tools`), by
+    /// name, and then no MCP server; all of them without. The
+    /// orchestrator's planner and the tasks that only look are given
+    /// those that look.
+    pub tools: Option<String>,
+    /// What the orchestrator hands work out by: the setup, the models
+    /// offered, and where its copies go. Only for
+    /// [`Provider::Orchestrator`].
+    pub run: Option<crate::orchestration::run::Settings>,
 }
 
 impl Options {
@@ -374,6 +396,8 @@ impl Options {
             history: Vec::new(),
             leave: Leave::default(),
             writes: false,
+            tools: None,
+            run: None,
         }
     }
 }
@@ -412,6 +436,7 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 enum Backend {
     Claude(claude::Process),
     Ollama(ollama::Chat),
+    Run(crate::orchestration::run::Run),
 }
 
 /// One conversation with one provider. Dropping it ends it, and whatever
@@ -434,6 +459,10 @@ impl Session {
         let backend = match options.provider {
             Provider::Claude => Backend::Claude(claude::Process::start(options, inbox.clone())),
             Provider::Ollama => Backend::Ollama(ollama::Chat::start(options, inbox.clone())),
+            Provider::Orchestrator => Backend::Run(crate::orchestration::run::Run::start(
+                options,
+                inbox.clone(),
+            )),
         };
         Self { backend, inbox }
     }
@@ -450,6 +479,35 @@ impl Session {
         match &self.backend {
             Backend::Claude(process) => process.send(text, images),
             Backend::Ollama(chat) => chat.send(text, images),
+            // What is asked is planned: pictures are not handed on.
+            Backend::Run(run) => run.send(text),
+        }
+    }
+
+    /// Runs the plan the orchestrator made ([`Event::Planned`]), each task
+    /// on the model chosen for it in `chosen` (by the task's id), or as
+    /// the setup says. Nothing for another provider.
+    pub fn run(&self, chosen: std::collections::HashMap<String, crate::orchestration::Pick>) {
+        if let Backend::Run(run) = &self.backend {
+            run.run(chosen);
+        }
+    }
+
+    /// The orchestrator hands work out by `settings` from now on: the
+    /// setup and the models as they are when a plan is asked for or run,
+    /// not as they were when the conversation began. Nothing for another
+    /// provider.
+    pub fn set_run_settings(&self, settings: crate::orchestration::run::Settings) {
+        if let Backend::Run(run) = &self.backend {
+            run.set_settings(settings);
+        }
+    }
+
+    /// Lets go of what a run left (its copies of the folder). Nothing for
+    /// another provider.
+    pub fn discard(&self) {
+        if let Backend::Run(run) = &self.backend {
+            run.discard();
         }
     }
 
@@ -458,6 +516,7 @@ impl Session {
         match &self.backend {
             Backend::Claude(process) => process.interrupt(),
             Backend::Ollama(chat) => chat.stop(),
+            Backend::Run(run) => run.stop(),
         }
     }
 
@@ -466,6 +525,7 @@ impl Session {
         match &self.backend {
             Backend::Claude(process) => process.set_model(id),
             Backend::Ollama(chat) => chat.set_model(id),
+            Backend::Run(run) => run.set_model(id),
         }
     }
 
@@ -474,7 +534,7 @@ impl Session {
     pub fn set_effort(&self, effort: Option<&str>) {
         match &self.backend {
             Backend::Claude(process) => process.set_effort(effort),
-            Backend::Ollama(_) => {}
+            Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
 
@@ -484,7 +544,7 @@ impl Session {
     pub fn ask_servers(&self) {
         match &self.backend {
             Backend::Claude(process) => process.ask_servers(),
-            Backend::Ollama(_) => {}
+            Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
 
@@ -496,7 +556,7 @@ impl Session {
     pub fn change_server(&self, name: &str, change: servers::Change) -> String {
         match &self.backend {
             Backend::Claude(process) => process.change_server(name, change),
-            Backend::Ollama(_) => String::new(),
+            Backend::Ollama(_) | Backend::Run(_) => String::new(),
         }
     }
 
@@ -506,7 +566,7 @@ impl Session {
     pub fn sign_in_to_server(&self, name: &str) {
         match &self.backend {
             Backend::Claude(process) => process.sign_in_to_server(name),
-            Backend::Ollama(_) => {}
+            Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
 
@@ -514,7 +574,7 @@ impl Session {
     /// started again when it changes) that the user works in `folder` now.
     pub fn set_folder(&self, folder: Option<&Path>) {
         match &self.backend {
-            Backend::Claude(_) => {}
+            Backend::Claude(_) | Backend::Run(_) => {}
             Backend::Ollama(chat) => chat.set_folder(folder),
         }
     }
@@ -524,6 +584,7 @@ impl Session {
         match &self.backend {
             Backend::Claude(process) => process.answer(request, allow),
             Backend::Ollama(chat) => chat.answer(request, allow, true),
+            Backend::Run(run) => run.answer(request, allow, false),
         }
     }
 
@@ -534,6 +595,7 @@ impl Session {
         match &self.backend {
             Backend::Claude(process) => process.answer(request, true),
             Backend::Ollama(chat) => chat.answer(request, true, false),
+            Backend::Run(run) => run.answer(request, true, true),
         }
     }
 }

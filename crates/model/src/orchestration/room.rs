@@ -210,6 +210,12 @@ impl Copy {
         &self.root
     }
 
+    /// The tree it was when it was made: the folder as the run began, with
+    /// what it was given.
+    pub fn base(&self) -> &str {
+        &self.base
+    }
+
     /// What the task changed in it since it was made.
     pub fn patch(&self) -> Result<Patch, String> {
         let (bytes, files) = git::patch_since(&self.root, &self.base).map_err(said)?;
@@ -287,16 +293,20 @@ fn clear_run(place: &Path, top: Option<&Path>) -> Result<(), String> {
 
 /// Clears away what runs that never ended left in `runs` (the app was
 /// quit or crashed during them): each run's copies, out of its repository
-/// and off the disk. For when no run is under way. Says how many runs
-/// were cleared away.
+/// and off the disk. The runs there are listed first, and only those are
+/// cleared: one begun meanwhile is not touched. For as the app starts.
+/// Says how many runs were cleared away.
 pub fn clear_away(runs: &Path) -> usize {
     let Ok(entries) = fs::read_dir(runs) else {
         return 0;
     };
-    entries
+    let left: Vec<PathBuf> = entries
         .flatten()
-        .filter(|entry| entry.path().is_dir())
-        .filter(|entry| clear_run(&entry.path(), None).is_ok())
+        .map(|entry| entry.path())
+        .filter(|path| path.is_dir())
+        .collect();
+    left.iter()
+        .filter(|place| clear_run(place, None).is_ok())
         .count()
 }
 

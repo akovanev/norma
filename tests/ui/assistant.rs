@@ -609,10 +609,10 @@ pub fn drawing() {
         )
     });
     open_menu(&mut ui);
-    assert_eq!(menu(&mut ui).len(), 1 + 3 + 1 + 2);
-    let more = menu_row(&mut ui, 4, 7);
+    assert_eq!(menu(&mut ui).len(), 1 + 1 + 3 + 1 + 2);
+    let more = menu_row(&mut ui, 5, 8);
     ui.click(more.0, more.1);
-    assert_eq!(menu(&mut ui).len(), 1 + 30 + 2);
+    assert_eq!(menu(&mut ui).len(), 1 + 1 + 30 + 2);
     ui.screenshot("menu-long");
     ui.click(100., 300.);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
@@ -969,6 +969,7 @@ fn menu(ui: &mut Ui) -> Vec<String> {
         .expect("the menu of models")
         .into_iter()
         .map(|row| match row {
+            MenuRow::Orchestrator => "Orchestrator".to_string(),
             MenuRow::Provider(provider) => format!("[{}]", provider.name()),
             MenuRow::Model(model) => model.name,
             MenuRow::Note(note) => format!("({note})"),
@@ -1021,6 +1022,7 @@ pub fn models() {
     assert_eq!(
         menu(&mut ui),
         [
+            "Orchestrator",
             "[Claude Code]",
             "Default (recommended)",
             "Opus 5.5",
@@ -1039,9 +1041,9 @@ pub fn models() {
 
     // The older models are listed when asked for.
     open_menu(&mut ui);
-    let more = menu_row(&mut ui, 4, 8);
+    let more = menu_row(&mut ui, 5, 9);
     ui.click(more.0, more.1);
-    assert_eq!(menu(&mut ui)[4], "Opus 4.6");
+    assert_eq!(menu(&mut ui)[5], "Opus 4.6");
     ui.screenshot("menu-more");
     ui.workspace(|workspace, _, cx| {
         workspace
@@ -1052,7 +1054,7 @@ pub fn models() {
     // A model chosen before anything is said is what Claude Code is
     // started with.
     open_menu(&mut ui);
-    let haiku = menu_row(&mut ui, 3, 8);
+    let haiku = menu_row(&mut ui, 4, 9);
     ui.click(haiku.0, haiku.1);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
     assert_eq!(label(&mut ui), "Haiku 5.5");
@@ -1065,7 +1067,7 @@ pub fn models() {
     );
     // One chosen later is what the same conversation goes on with.
     open_menu(&mut ui);
-    let opus = menu_row(&mut ui, 2, 8);
+    let opus = menu_row(&mut ui, 3, 9);
     ui.click(opus.0, opus.1);
     assert_eq!(label(&mut ui), "Opus 5.5");
     ui.type_text("say hello");
@@ -1080,7 +1082,7 @@ pub fn models() {
     // A model of another provider can't go on with what Claude Code was
     // told: it gets a conversation of its own.
     open_menu(&mut ui);
-    let qwen = menu_row(&mut ui, 7, 8);
+    let qwen = menu_row(&mut ui, 8, 9);
     ui.click(qwen.0, qwen.1);
     assert_eq!(titles(&mut ui), ["say hello", "New chat"]);
     assert_eq!(ui.assistant(|assistant, _, _| assistant.active()), 1);
@@ -1119,7 +1121,7 @@ pub fn models() {
     assert_eq!(titles(&mut ui).len(), 3);
     assert_eq!(label(&mut ui), "llama3.2:3b");
     open_menu(&mut ui);
-    let default = menu_row(&mut ui, 1, 8);
+    let default = menu_row(&mut ui, 2, 9);
     ui.click(default.0, default.1);
     assert_eq!(titles(&mut ui).len(), 3);
     assert_eq!(label(&mut ui), "Default (recommended)");
@@ -1141,10 +1143,11 @@ pub fn no_providers() {
     ui.toggle_assistant();
     open_menu(&mut ui);
     let rows = menu(&mut ui);
-    assert_eq!(rows.len(), 4, "{rows:#?}");
-    assert_eq!(rows[0], "[Claude Code]");
-    assert_eq!(rows[2], "[Ollama]");
-    assert!(rows[3].contains("ollama serve"), "{rows:#?}");
+    assert_eq!(rows.len(), 5, "{rows:#?}");
+    assert_eq!(rows[0], "Orchestrator");
+    assert_eq!(rows[1], "[Claude Code]");
+    assert_eq!(rows[3], "[Ollama]");
+    assert!(rows[4].contains("ollama serve"), "{rows:#?}");
     ui.screenshot("menu");
     // A click beside it puts it away.
     ui.click(100., 500.);
@@ -1644,7 +1647,7 @@ pub fn pictures() {
     // A model of Ollama's that sees is sent it as well.
     ui.action(NewChat);
     open_menu(&mut ui);
-    let llama = menu_row(&mut ui, 6, 8);
+    let llama = menu_row(&mut ui, 7, 9);
     ui.click(llama.0, llama.1);
     assert_eq!(label(&mut ui), "llama3.2:3b");
     ui.copy_picture(
@@ -1668,7 +1671,7 @@ pub fn pictures() {
     // conversation goes on without the picture.
     ui.action(NewChat);
     open_menu(&mut ui);
-    let qwen = menu_row(&mut ui, 7, 8);
+    let qwen = menu_row(&mut ui, 8, 9);
     ui.click(qwen.0, qwen.1);
     assert_eq!(label(&mut ui), "qwen");
     ui.key(shortcut('v'));
@@ -1795,7 +1798,7 @@ pub fn history_kept() {
     ui.wait_until("the answer", |ui| transcript(ui).len() == 2 && !is_busy(ui));
     // A chat with Ollama, in a tab of its own.
     open_menu(&mut ui);
-    let qwen = menu_row(&mut ui, 7, 8);
+    let qwen = menu_row(&mut ui, 8, 9);
     ui.click(qwen.0, qwen.1);
     ui.type_text("hello");
     ui.key("enter");

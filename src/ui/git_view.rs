@@ -749,6 +749,7 @@ impl Sidebar {
             renamed_from,
             staged,
             change,
+            given: None,
         })
     }
 

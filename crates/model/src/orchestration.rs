@@ -28,9 +28,11 @@
 //! Norma starts it; a part of it that can't be understood is passed over,
 //! and the rest is kept.
 
+pub mod integrate;
 pub mod plan;
 pub mod room;
 pub mod route;
+pub mod run;
 pub mod schedule;
 
 use std::{
@@ -167,6 +169,7 @@ impl Pick {
             "provider": match self.provider {
                 Provider::Claude => "claude",
                 Provider::Ollama => "ollama",
+                Provider::Orchestrator => "orchestrator",
             },
             "id": self.id,
             "name": self.name,
@@ -219,7 +222,7 @@ pub const MOST_AT_ONCE: u32 = 8;
 pub fn starting_at_once(provider: Provider) -> u32 {
     match provider {
         Provider::Claude => 3,
-        Provider::Ollama => 1,
+        Provider::Ollama | Provider::Orchestrator => 1,
     }
 }
 
@@ -313,6 +316,7 @@ impl Setup {
         match provider {
             Provider::Claude => self.claude_at_once,
             Provider::Ollama => self.ollama_at_once,
+            Provider::Orchestrator => 1,
         }
     }
 
@@ -323,6 +327,7 @@ impl Setup {
         match provider {
             Provider::Claude => self.claude_at_once = count,
             Provider::Ollama => self.ollama_at_once = count,
+            Provider::Orchestrator => {}
         }
     }
 
@@ -414,6 +419,7 @@ impl Setup {
                 let key = match provider {
                     Provider::Claude => "claude",
                     Provider::Ollama => "ollama",
+                    Provider::Orchestrator => continue,
                 };
                 if let Some(count) = at_once.get(key).and_then(Value::as_u64) {
                     setup.set_at_once(provider, count.min(u64::from(u32::MAX)) as u32);
@@ -444,6 +450,8 @@ pub fn is_offered(pick: &Pick, claude: Offered, ollama: Offered) -> Option<bool>
     let offered = match pick.provider {
         Provider::Claude => claude,
         Provider::Ollama => ollama,
+        // It has no models.
+        Provider::Orchestrator => Offered::Absent,
     };
     match offered {
         Offered::Unknown => None,

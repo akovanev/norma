@@ -1,0 +1,867 @@
+//! A run against a stand-in for Claude Code (a script that does what its
+//! `--model` says) and one for Ollama (a server whose model makes a
+//! file), in repositories made for each test.
+
+use std::{
+    fs,
+    process::Command as Process,
+    sync::mpsc,
+    time::{Duration, Instant},
+};
+
+use serde_json::{Value, json};
+
+use super::*;
+use crate::{
+    agent::{
+        AgentEnd,
+        http::testing::{chunk, chunked_head, serve},
+    },
+    git::tests::{do_git, repo},
+    orchestration::{Slot, Which},
+};
+
+/// The folder the stand-ins leave marks in for the test `name`.
+fn shared(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("norma-run-{name}-{}", std::process::id()));
+    fs::remove_dir_all(&dir).ok();
+    fs::create_dir_all(dir.join("runs")).unwrap();
+    dir
+}
+
+/// `text` as a word of the shell, whatever is in it.
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// The line Claude Code writes of an answer that says `text`.
+fn said_line(id: &str, text: &str) -> String {
+    json!({"type": "assistant", "message": {"id": id, "content": [{"type": "text", "text": text}]}})
+        .to_string()
+}
+
+/// A plan of `tasks` (id, kind, the word its worker goes by, needs), as
+/// a planner answers it, with words around it.
+fn plan_answer(tasks: &[(&str, &str, &str, &[&str])]) -> String {
+    let tasks: Vec<Value> = tasks
+        .iter()
+        .map(|(id, kind, word, needs)| {
+            json!({"id": id, "title": format!("Task {id}"), "task": format!("Do {word}."), "kind": kind, "needs": needs})
+        })
+        .collect();
+    let plan = json!({"summary": "The plan.", "tasks": tasks});
+    format!("I looked.\n\n```json\n{plan}\n```")
+}
+
+/// The stand-in for Claude Code. As the planner (`--model planner`) it
+/// answers `plan`; as `badplanner` something that is no plan. As
+/// `worker` it does what the word in its task says; `fixer` makes a
+/// file whatever it is told; `dies` ends at once; `slow` waits a minute,
+/// having left its number in the shared folder. Each start is logged
+/// there with its model, tools and folder.
+fn claude(shared: &Path, plan: &str) -> String {
+    let shared = shared.to_string_lossy();
+    let plan = quoted(&said_line("plan-1", plan));
+    let no_plan = quoted(&said_line("plan-1", "I can't plan that."));
+    let after = quoted(&said_line("plan-2", "Shall I go on?"));
+    let ask = quoted(
+        &json!({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "make"}, "tool_use_id": "toolu_1"}}).to_string(),
+    );
+    format!(
+        r#"
+model=""; tools="-"; prev=""
+for a in "$0" "$@"; do
+  [ "$prev" = "--model" ] && model="$a"
+  [ "$prev" = "--tools" ] && tools="$a"
+  [ "$a" = "--strict-mcp-config" ] && tools="$tools, no MCP"
+  prev="$a"
+done
+echo "$model|$tools|$PWD" >> '{shared}/started.log'
+echo $$ > '{shared}/pid-'"$model"
+say() {{ printf '%s\n' "{{\"type\":\"assistant\",\"message\":{{\"id\":\"$1\",\"content\":[{{\"type\":\"text\",\"text\":\"$2\"}}]}}}}"; }}
+done_turn() {{ echo '{{"type":"result","subtype":"success","is_error":false}}'; }}
+edit() {{ echo '{{"type":"control_request","request_id":"'"$1"'","request":{{"subtype":"can_use_tool","tool_name":"Edit","input":{{"file_path":"'"$2"'","old_string":"x","new_string":"y"}},"tool_use_id":"toolu_'"$1"'"}}}}'; }}
+wait_for() {{ i=0; while [ ! -f "$1" ] && [ $i -lt 200 ]; do sleep 0.05; i=$((i+1)); done; }}
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      id=${{line#*\"request_id\":\"}}; id=${{id%%\"*}}
+      echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"'"$id"'","response":{{"commands":[],"models":[]}}}}}}' ;;
+    *'"behavior":"allow"'*)
+      case "$line" in
+        *edit-in*) echo y > edited.txt ;;
+        *) echo ran > allowed.txt ;;
+      esac
+      say a2 "Ran it."; done_turn ;;
+    *'"behavior":"deny"'*) say d2 "It was not allowed."
+      echo '{{"type":"result","subtype":"error_during_execution","is_error":true,"errors":["denied"]}}' ;;
+    *'"type":"user"'*)
+      case "$model" in
+        planner) printf '%s\n' {plan}; done_turn ;;
+        badplanner) printf '%s\n' {no_plan}; done_turn ;;
+        chatty) printf '%s\n' {plan}; printf '%s\n' {after}; done_turn ;;
+        dies) exit 3 ;;
+        slow) sleep 60 ;;
+        fixer) echo fixed > fixed.txt; say f "Fixed it."; done_turn ;;
+        worker)
+          case "$line" in
+            *"Do TASK-A."*) echo a > a.txt; touch '{shared}/a'; wait_for '{shared}/b'
+              [ -f '{shared}/b' ] && touch '{shared}/together'; say a "Made a."; done_turn ;;
+            *"Do TASK-B."*) echo b > b.txt; touch '{shared}/b'; wait_for '{shared}/a'; say b "Made b."; done_turn ;;
+            *"Do TASK-C."*) [ -f a.txt ] && cat a.txt > c.txt; say c "Made c."; done_turn ;;
+            *"Do TASK-ONE."*) echo one > one.txt; say o "Made one."; done_turn ;;
+            *"Do TASK-LOOK."*) say l "FOUND the answer is 42"; done_turn ;;
+            *"Do TASK-USES."*) case "$line" in *"FOUND the answer is 42"*) echo 42 > uses.txt ;; esac
+              say u "Used it."; done_turn ;;
+            *"Do TASK-ASK."*) printf '%s\n' {ask} ;;
+            *"Do TASK-EDIT."*) edit edit-in "$PWD/edited.txt" ;;
+            *"Do TASK-OUT."*) edit edit-out '{shared}/outside.txt' ;;
+            *) say n "Nothing to do."; done_turn ;;
+          esac ;;
+      esac ;;
+  esac
+done
+"#
+    )
+}
+
+/// A stand-in for Ollama whose model makes `local.txt` with its tool,
+/// then says so.
+fn ollama() -> String {
+    serve(|asked, stream| {
+        let said: Value = serde_json::from_str(&asked.body).unwrap();
+        let last = said["messages"].as_array().unwrap().last().unwrap().clone();
+        chunked_head(stream);
+        let line = if last["role"] == "user" {
+            json!({"message": {"content": "", "tool_calls": [
+                {"function": {"name": "create_file", "arguments": {"path": "local.txt", "content": "local\n"}}}
+            ]}, "done": false})
+        } else {
+            json!({"message": {"content": "Made it."}, "done": false})
+        };
+        chunk(stream, &format!("{line}\n"));
+        chunk(stream, "{\"message\":{\"content\":\"\"},\"done\":true}\n");
+        chunk(stream, "");
+    })
+}
+
+fn pick(provider: Provider, id: &str) -> Pick {
+    Pick {
+        provider,
+        id: id.to_string(),
+        name: id.to_string(),
+    }
+}
+
+fn model(provider: Provider, id: &str) -> Model {
+    Model {
+        provider,
+        id: id.to_string(),
+        name: id.to_string(),
+        note: String::new(),
+        resolved: String::new(),
+        more: false,
+        efforts: Vec::new(),
+    }
+}
+
+/// The setup the tests run by: the planner plans; simple tasks go to
+/// Ollama, then the fixer; looking to the worker alone; medium to the
+/// worker, then the fixer; hard to one that dies, then the fixer.
+fn settings(runs: PathBuf) -> Settings {
+    let mut setup = Setup::default();
+    let set = |setup: &mut Setup, work, which, slot| setup.set(work, which, slot);
+    let claude = |id| Slot::Model(pick(Provider::Claude, id));
+    set(&mut setup, Work::Planner, Which::Default, claude("planner"));
+    set(&mut setup, Work::Planner, Which::Fallback, Slot::Nothing);
+    set(
+        &mut setup,
+        Work::Simple,
+        Which::Default,
+        Slot::Model(pick(Provider::Ollama, "qwen")),
+    );
+    set(&mut setup, Work::Simple, Which::Fallback, claude("fixer"));
+    set(&mut setup, Work::Look, Which::Default, claude("worker"));
+    set(&mut setup, Work::Look, Which::Fallback, Slot::Nothing);
+    set(&mut setup, Work::Medium, Which::Default, claude("worker"));
+    set(&mut setup, Work::Medium, Which::Fallback, claude("fixer"));
+    set(&mut setup, Work::Hard, Which::Default, claude("dies"));
+    set(&mut setup, Work::Hard, Which::Fallback, claude("fixer"));
+    let claude = [
+        "planner",
+        "badplanner",
+        "chatty",
+        "worker",
+        "fixer",
+        "dies",
+        "slow",
+    ]
+    .map(|id| model(Provider::Claude, id))
+    .to_vec();
+    Settings {
+        setup,
+        claude: Known::Models(claude),
+        ollama: Known::Models(vec![model(Provider::Ollama, "qwen")]),
+        runs,
+    }
+}
+
+/// A run in `folder`, its planner the model `planner`.
+fn start(
+    folder: &Path,
+    shared: &Path,
+    plan: &str,
+    planner: &str,
+    host: Option<String>,
+) -> (Session, mpsc::Receiver<()>) {
+    start_with(
+        folder,
+        shared,
+        plan,
+        planner,
+        host,
+        settings(shared.join("runs")),
+    )
+}
+
+/// A run in `folder` by `settings`.
+fn start_with(
+    folder: &Path,
+    shared: &Path,
+    plan: &str,
+    planner: &str,
+    host: Option<String>,
+    settings: Settings,
+) -> (Session, mpsc::Receiver<()>) {
+    let mut options = Options::new(Provider::Orchestrator);
+    options.folder = Some(folder.to_path_buf());
+    options.model = Some(planner.to_string());
+    options.program = Some((
+        "/bin/sh".to_string(),
+        vec!["-c".to_string(), claude(shared, plan)],
+    ));
+    options.host = host;
+    options.run = Some(settings);
+    let (wake, woken) = mpsc::channel();
+    let session = Session::start(options, move || {
+        wake.send(()).ok();
+    });
+    (session, woken)
+}
+
+/// What is heard until `done` says so.
+fn wait_for(
+    session: &Session,
+    woken: &mpsc::Receiver<()>,
+    mut done: impl FnMut(&[Event]) -> bool,
+) -> Vec<Event> {
+    let mut events = Vec::new();
+    let start = Instant::now();
+    while !done(&events) {
+        assert!(
+            start.elapsed() < Duration::from_secs(30),
+            "waited too long; heard {events:#?}"
+        );
+        woken.recv_timeout(Duration::from_millis(50)).ok();
+        events.extend(session.take_events());
+    }
+    events
+}
+
+fn turn_ended(events: &[Event]) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, Event::TurnEnded { .. }))
+}
+
+fn failure(events: &[Event]) -> Option<String> {
+    events.iter().find_map(|event| match event {
+        Event::TurnEnded { failure } => Some(failure.clone()),
+        _ => None,
+    })?
+}
+
+/// What was said last under a block that ends so.
+fn said(events: &[Event], ending: &str) -> String {
+    events
+        .iter()
+        .rev()
+        .find_map(|event| match event {
+            Event::Said { block, text } if block.ends_with(ending) => Some(text.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("nothing said under …{ending} in {events:#?}"))
+}
+
+fn ended(events: &[Event]) -> Vec<(String, AgentEnd)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::AgentEnded { id, how, .. } => Some((id.clone(), *how)),
+            _ => None,
+        })
+        .collect()
+}
+
+/// Plans `request`: the proposal made, and all that was heard.
+fn planned(session: &Session, woken: &mpsc::Receiver<()>) -> (Proposal, Vec<Event>) {
+    session.send("Build it.", &[]);
+    let events = wait_for(session, woken, turn_ended);
+    assert_eq!(failure(&events), None, "{events:#?}");
+    let proposal = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Planned(proposal) => Some(proposal.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no plan in {events:#?}"));
+    (proposal, events)
+}
+
+fn lines(path: &Path) -> Vec<String> {
+    fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .map(str::to_string)
+        .collect()
+}
+
+/// What git says of `args` in `folder`.
+fn git_said(folder: &Path, args: &[&str]) -> String {
+    let output = Process::new("git")
+        .arg("-C")
+        .arg(folder)
+        .args(args)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .output()
+        .unwrap();
+    String::from_utf8_lossy(&output.stdout).into_owned()
+}
+
+/// Waits for what the run left to be cleared away once it is let go.
+fn cleared(runs: &Path, repo: &Path) {
+    let start = Instant::now();
+    loop {
+        let left = fs::read_dir(runs).map_or(0, |entries| entries.count());
+        let trees = git_said(repo, &["worktree", "list"]).lines().count();
+        if left == 0 && trees == 1 {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "{left} runs and {trees} trees left"
+        );
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// Whether the process numbered as `file` says is still there.
+fn alive(file: &Path) -> bool {
+    let pid = fs::read_to_string(file).unwrap().trim().to_string();
+    Process::new("kill")
+        .args(["-0", &pid])
+        .status()
+        .unwrap()
+        .success()
+}
+
+#[test]
+fn a_plan_is_made_then_run_side_by_side_in_copies() {
+    let Some(repo) = repo("run-side", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("side");
+    let plan = plan_answer(&[
+        ("a", "medium", "TASK-A", &[]),
+        ("b", "medium", "TASK-B", &[]),
+        ("c", "medium", "TASK-C", &["a"]),
+        ("look", "look", "TASK-LOOK", &[]),
+        ("uses", "medium", "TASK-USES", &["look"]),
+    ]);
+    let (session, woken) = start(&repo, &shared, &plan, "planner", None);
+    let (proposal, events) = planned(&session, &woken);
+    assert_eq!(proposal.plan.tasks.len(), 5);
+    assert_eq!(
+        proposal.routes[0]
+            .tries
+            .iter()
+            .map(|pick| pick.id.as_str())
+            .collect::<Vec<_>>(),
+        ["worker", "fixer"]
+    );
+    // The plan is said, and the planner was an agent told the request.
+    assert!(said(&events, "plan1").contains("1. **Task a** (medium): worker, then fixer"));
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Subagent { tool, event } if tool == "plan1-planner"
+            && matches!(&**event, Event::Told { text } if text.starts_with("Build it."))
+    )));
+    // It planned in the folder, with only the tools that look.
+    assert_eq!(
+        lines(&shared.join("started.log")),
+        [format!("planner|Read,Bash, no MCP|{}", repo.display())]
+    );
+
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert_eq!(failure(&events), None, "{events:#?}");
+    // A turn of its own, begun by the run.
+    assert!(matches!(events[0], Event::Started { .. }));
+    let summary = said(&events, "plan1-done");
+    assert!(summary.starts_with("**5 of 5 tasks done.**"), "{summary}");
+    // A and B ran side by side: each waited for the other to begin.
+    assert!(shared.join("together").exists());
+    // C was given A's work; the task that used what was looked at was
+    // told it; the look changed nothing and made no patch.
+    assert!(
+        summary.contains("- ✓ Task c (worker): `c.txt`"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("- ✓ Task uses (worker): `uses.txt`"),
+        "{summary}"
+    );
+    assert!(summary.contains("- ✓ Task look (worker)\n"), "{summary}");
+    // The tasks worked in copies, not in the folder, which is as it was;
+    // the look with only the tools that look, the rest with all theirs.
+    for line in lines(&shared.join("started.log")).iter().skip(1) {
+        assert!(
+            line.contains(&*shared.join("runs").to_string_lossy()),
+            "{line}"
+        );
+        let looks = line.contains("-t4-1");
+        assert_eq!(line.contains("|Read,Bash, no MCP|"), looks, "{line}");
+    }
+    assert!(!repo.join("a.txt").exists());
+    assert_eq!(git_said(&repo, &["status", "--porcelain"]), "");
+    // Each task was an agent of its own, done.
+    let mut ends = ended(&events);
+    ends.sort_by(|one, other| one.0.cmp(&other.0));
+    assert_eq!(
+        ends,
+        [
+            "plan1-task1",
+            "plan1-task2",
+            "plan1-task3",
+            "plan1-task4",
+            "plan1-task5"
+        ]
+        .map(|id| (id.to_string(), AgentEnd::Done))
+    );
+
+    // The work put together, to be applied: each file the run made, as
+    // it was (not there) and as it is now.
+    let changes = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Changed(changes) => Some(changes.clone()),
+            _ => None,
+        })
+        .expect("the changes");
+    assert_eq!(changes.top, repo);
+    assert!(changes.left_out.is_empty());
+    assert_eq!(
+        changes
+            .files
+            .iter()
+            .map(|change| format!("{} {}", change.letter(), change.path.display()))
+            .collect::<Vec<_>>(),
+        ["A a.txt", "A b.txt", "A c.txt", "A uses.txt"]
+    );
+    assert_eq!(changes.files[2].after.as_deref(), Some(&b"a\n"[..]));
+
+    // Let go, the copies are cleared away.
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn what_touches_only_a_copy_is_answered_by_the_run_and_the_rest_asked() {
+    let Some(repo) = repo("run-asks", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("asks");
+    let plan = plan_answer(&[
+        ("ask", "medium", "TASK-ASK", &[]),
+        ("edit", "medium", "TASK-EDIT", &[]),
+        ("out", "medium", "TASK-OUT", &[]),
+        ("local", "simple", "TASK-LOCAL", &[]),
+    ]);
+    let (session, woken) = start(&repo, &shared, &plan, "planner", Some(ollama()));
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    // Bash, and an edit of a file outside the copy, are asked of the user;
+    // the edit inside the copy and Ollama's new file are not.
+    let mut asked = Vec::new();
+    let events = wait_for(&session, &woken, |events| {
+        asked = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Asked { request, tool, .. } => Some((request.clone(), tool.name.clone())),
+                _ => None,
+            })
+            .collect();
+        asked.len() == 2
+    });
+    asked.sort_by(|one, other| one.1.cmp(&other.1));
+    assert_eq!(asked[0].1, "Bash");
+    assert_eq!(asked[1].1, "Edit");
+    assert!(
+        asked
+            .iter()
+            .all(|(key, _)| key.starts_with("orchestrator-ask-"))
+    );
+    // Ollama's tool is shown in its task's conversation.
+    let local = events.iter().find_map(|event| match event {
+        Event::Subagent { tool, event } if tool == "plan1-task4" => match &**event {
+            Event::ToolUsed(used) => Some(used.name.clone()),
+            _ => None,
+        },
+        _ => None,
+    });
+    let events = if local.is_none() {
+        wait_for(&session, &woken, |events| {
+            events.iter().any(|event| {
+                matches!(event, Event::Subagent { tool, event } if tool == "plan1-task4"
+                    && matches!(&**event, Event::ToolUsed(_)))
+            })
+        })
+    } else {
+        events
+    };
+    drop(events);
+    // An answer to something else is nobody's; Bash allowed by Allow
+    // all, the edit outside refused, after which its worker fails.
+    session.answer("ask-1", true);
+    session.allow_by_all(&asked[0].0);
+    session.answer(&asked[1].0, false);
+    let events = wait_for(&session, &woken, turn_ended);
+    let summary = said(&events, "plan1-done");
+    assert!(summary.starts_with("**3 of 4 tasks done.**"), "{summary}");
+    assert!(
+        summary.contains("- ✓ Task ask (worker): `allowed.txt`"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("- ✓ Task edit (worker): `edited.txt`"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("- ✓ Task local (qwen): `local.txt`"),
+        "{summary}"
+    );
+    // Refused, it is not given to its fallback.
+    assert!(
+        summary.contains("- ✗ Task out (worker): Something it asked for was not allowed."),
+        "{summary}"
+    );
+    assert!(!shared.join("outside.txt").exists());
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_task_that_fails_goes_to_its_fallback_and_what_needs_one_that_fails_is_skipped() {
+    let Some(repo) = repo("run-fallback", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("fallback");
+    let plan = plan_answer(&[
+        ("nothing", "medium", "TASK-NOTHING", &[]),
+        ("hard", "hard", "TASK-HARD", &[]),
+        ("gone", "medium", "TASK-GONE", &[]),
+        ("lk", "look", "TASK-LOOK", &[]),
+        ("after", "medium", "TASK-AFTER", &["lk"]),
+    ]);
+    let (session, woken) = start(&repo, &shared, &plan, "planner", None);
+    planned(&session, &woken);
+    // A model chosen that is not offered is passed over at once; the
+    // look is chosen to die, and has no fallback.
+    session.run(HashMap::from([
+        ("gone".to_string(), pick(Provider::Claude, "gone")),
+        ("lk".to_string(), pick(Provider::Claude, "dies")),
+    ]));
+    let events = wait_for(&session, &woken, turn_ended);
+    let summary = said(&events, "plan1-done");
+    assert!(summary.starts_with("**3 of 5 tasks done.**"), "{summary}");
+    // Changed nothing, then done by the fallback, which is told why.
+    assert!(
+        summary.contains("- ✓ Task nothing (fixer): `fixed.txt`"),
+        "{summary}"
+    );
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Subagent { tool, event } if tool == "plan1-task1"
+            && matches!(&**event, Event::Told { text }
+                if text.starts_with("(It failed on the model before: It changed nothing.)"))
+    )));
+    // Its worker died, then the fallback did it.
+    assert!(
+        summary.contains("- ✓ Task hard (fixer): `fixed.txt`"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("- ✓ Task gone (fixer): `fixed.txt`"),
+        "{summary}"
+    );
+    assert!(summary.contains("- ✗ Task lk (dies): "), "{summary}");
+    assert!(
+        summary.contains("- – Task after: not started, as “lk” did not get done."),
+        "{summary}"
+    );
+    // Nobody was asked to start the model that is not there.
+    assert!(
+        !lines(&shared.join("started.log"))
+            .iter()
+            .any(|line| line.starts_with("gone|"))
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn stop_and_letting_go_end_the_workers() {
+    let Some(repo) = repo("run-stop", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("stop");
+    let plan = plan_answer(&[
+        ("slow", "medium", "TASK-SLOW", &[]),
+        ("next", "medium", "TASK-NEXT", &["slow"]),
+    ]);
+    let slow = HashMap::from([("slow".to_string(), pick(Provider::Claude, "slow"))]);
+    let pid = shared.join("pid-slow");
+    let (session, woken) = start(&repo, &shared, &plan, "planner", None);
+    planned(&session, &woken);
+    session.run(slow.clone());
+    let since = Instant::now();
+    while !pid.exists() {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert!(alive(&pid));
+    session.stop();
+    let events = wait_for(&session, &woken, turn_ended);
+    assert_eq!(failure(&events), None);
+    assert!(ended(&events).contains(&("plan1-task1".to_string(), AgentEnd::Stopped)));
+    let summary = said(&events, "plan1-done");
+    assert!(summary.contains("- ■ Task slow: stopped."), "{summary}");
+    assert!(summary.contains("- ■ Task next: stopped."), "{summary}");
+    let since = Instant::now();
+    while alive(&pid) {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "the worker is still there"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+
+    // Dropping the session ends a worker at once, whatever its run's
+    // thread is doing.
+    fs::remove_file(&pid).unwrap();
+    session.send("Again.", &[]);
+    wait_for(&session, &woken, turn_ended);
+    session.run(slow);
+    let since = Instant::now();
+    while !pid.exists() {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(session);
+    let since = Instant::now();
+    while alive(&pid) {
+        assert!(
+            since.elapsed() < Duration::from_secs(2),
+            "the worker outlived its session"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    cleared(&shared.join("runs"), &repo);
+
+    // Stopped while planning, the planner goes too.
+    let (planning, woken) = start(&repo, &shared, &plan, "slow", None);
+    fs::remove_file(&pid).ok();
+    planning.send("Plan slowly.", &[]);
+    let begun = Instant::now();
+    while !pid.exists() {
+        assert!(begun.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    planning.stop();
+    let events = wait_for(&planning, &woken, turn_ended);
+    assert_eq!(failure(&events), None);
+    assert!(ended(&events).contains(&("plan1-planner".to_string(), AgentEnd::Stopped)));
+    assert!(
+        !events
+            .iter()
+            .any(|event| matches!(event, Event::Planned(_)))
+    );
+}
+
+#[test]
+fn a_planner_that_makes_no_plan_is_followed_by_its_fallback_or_said_to() {
+    let Some(repo) = repo("run-planner", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("planner");
+    let plan = plan_answer(&[("a", "medium", "TASK-A", &[])]);
+    // Chosen for the conversation, the bad planner is asked first; the
+    // fallback of planning after it.
+    let mut with_fallback = settings(shared.join("runs"));
+    with_fallback.setup.set(
+        Work::Planner,
+        Which::Fallback,
+        Slot::Model(pick(Provider::Claude, "planner")),
+    );
+    let (session, woken) = start_with(&repo, &shared, &plan, "badplanner", None, with_fallback);
+    let (proposal, events) = planned(&session, &woken);
+    assert_eq!(proposal.plan.tasks[0].id, "a");
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Subagent { event, .. } if matches!(&**event, Event::Told { text }
+            if text.starts_with("(It failed: The planner's answer has no plan in it."))
+    )));
+    // Words after the plan leave it the plan.
+    let (chatty, woken_chatty) = start(&repo, &shared, &plan, "chatty", None);
+    let (proposal, _) = planned(&chatty, &woken_chatty);
+    assert_eq!(proposal.plan.tasks[0].id, "a");
+    // With no fallback, the turn fails and says why.
+    let (lonely, woken) = start(&repo, &shared, &plan, "badplanner", None);
+    lonely.send("Build it.", &[]);
+    let events = wait_for(&lonely, &woken, turn_ended);
+    assert_eq!(
+        failure(&events).as_deref(),
+        Some("No plan was made: The planner's answer has no plan in it.")
+    );
+    assert!(ended(&events).contains(&("plan1-planner".to_string(), AgentEnd::Failed)));
+}
+
+#[test]
+fn a_run_needs_a_repository_and_its_plan_waits_till_it_has_one() {
+    let shared = shared("no-repo");
+    let folder = shared.join("plain");
+    fs::create_dir_all(&folder).unwrap();
+    let plan = plan_answer(&[("a", "medium", "TASK-ONE", &[])]);
+    let (session, woken) = start(&folder, &shared, &plan, "planner", None);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    let why = failure(&events).unwrap_or_default();
+    // Unless the temp folder is itself in a repository.
+    if why.is_empty() {
+        return;
+    }
+    assert_eq!(
+        why,
+        "A run needs the folder to be in a git repository; it is in none."
+    );
+    // The plan waits: made a repository, it runs.
+    do_git(&folder, &["init", "--quiet"]);
+    fs::write(folder.join("README.md"), "hi\n").unwrap();
+    crate::git::tests::commit_all(&folder, "first");
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert_eq!(failure(&events), None, "{events:#?}");
+    assert!(said(&events, "plan1-done").contains("- ✓ Task a (worker): `one.txt`"));
+    drop(session);
+    cleared(&shared.join("runs"), &folder);
+}
+
+#[test]
+fn the_run_answers_only_what_touches_its_copy() {
+    let shared = shared("answers");
+    let copy = shared.join("copy");
+    fs::create_dir_all(copy.join("src")).unwrap();
+    fs::write(copy.join("src/a.rs"), "a").unwrap();
+    let copy = copy.canonicalize().unwrap();
+    let tool = |name: &str, input: Value| crate::agent::tool("t", name, &input);
+    let path = |inside: &str| copy.join(inside).to_string_lossy().into_owned();
+    let claude = |tool: &Tool| answers_itself(Provider::Claude, tool, Asks::Once, &copy);
+    // Claude Code's file tools, inside: a file there, a new one, one in a
+    // new folder.
+    assert!(claude(&tool(
+        "Edit",
+        json!({"file_path": path("src/a.rs"), "old_string": "a", "new_string": "b"})
+    )));
+    assert!(claude(&tool(
+        "Write",
+        json!({"file_path": path("src/new.rs"), "content": "x"})
+    )));
+    assert!(claude(&tool(
+        "Write",
+        json!({"file_path": path("new/deep/b.rs"), "content": "x"})
+    )));
+    assert!(claude(&tool(
+        "Read",
+        json!({"file_path": path("src/a.rs")})
+    )));
+    // Not outside, nor up through `..`, nor a path not written in full.
+    assert!(!claude(&tool(
+        "Edit",
+        json!({"file_path": shared.join("x.rs").to_string_lossy(), "old_string": "a", "new_string": "b"})
+    )));
+    assert!(!claude(&tool(
+        "Write",
+        json!({"file_path": format!("{}/../x.rs", copy.display()), "content": "x"})
+    )));
+    assert!(!claude(&tool(
+        "Write",
+        json!({"file_path": "src/a.rs", "content": "x"})
+    )));
+    // Nor what may hold secrets, nor anything but a file tool.
+    assert!(!claude(&tool(
+        "Write",
+        json!({"file_path": path(".env"), "content": "KEY=1"})
+    )));
+    assert!(!claude(&tool("Bash", json!({"command": "ls"}))));
+    assert!(!claude(&tool(
+        "WebFetch",
+        json!({"url": "https://example.com"})
+    )));
+    // What decides is the path, whatever else the edit takes.
+    assert!(claude(&tool(
+        "Edit",
+        json!({"file_path": path("src/a.rs"), "old_string": "a", "new_string": "b", "replace_all": true})
+    )));
+    // Nor through a link that leads out, or that leads nowhere.
+    #[cfg(unix)]
+    {
+        std::os::unix::fs::symlink(&shared, copy.join("up")).unwrap();
+        std::os::unix::fs::symlink(shared.join("nothing"), copy.join("dangling")).unwrap();
+        assert!(!claude(&tool(
+            "Write",
+            json!({"file_path": path("up/x.rs"), "content": "x"})
+        )));
+        assert!(!claude(&tool(
+            "Write",
+            json!({"file_path": path("dangling"), "content": "x"})
+        )));
+    }
+    // Nothing through `.git`, which names the repository git works in.
+    let git = tool(
+        "Write",
+        json!({"file_path": path(".git"), "content": "gitdir: /elsewhere"}),
+    );
+    assert!(!claude(&git));
+    assert!(!answers_itself(Provider::Ollama, &git, Asks::Once, &copy));
+    assert!(!claude(&tool(
+        "Edit",
+        json!({"file_path": path("sub/.git/config"), "old_string": "a", "new_string": "b"})
+    )));
+    // Nor NotebookEdit, whose path is not a file_path.
+    assert!(!claude(&tool(
+        "NotebookEdit",
+        json!({"notebook_path": path("a.ipynb"), "new_source": "x"})
+    )));
+    // Ollama's tools reach nothing else: all but secrets.
+    let read = tool("Read", json!({"path": path("src/a.rs")}));
+    assert!(answers_itself(Provider::Ollama, &read, Asks::Folder, &copy));
+    assert!(answers_itself(Provider::Ollama, &read, Asks::Once, &copy));
+    assert!(!answers_itself(
+        Provider::Ollama,
+        &read,
+        Asks::Secret,
+        &copy
+    ));
+}

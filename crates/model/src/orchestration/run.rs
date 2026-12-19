@@ -1,0 +1,1195 @@
+//! A run of the orchestrator: [`Provider::Orchestrator`]'s side of a
+//! `Session`. What the user asks is planned by one model (Claude Code
+//! with only the tools that look, or a model of Ollama's, in the open
+//! folder); the plan is said ([`Event::Planned`]) and waits. Run
+//! ([`Session::run`]) takes the folder as it is ([`Room`]) and hands the
+//! tasks out ([`Schedule`]), each to a worker of its own (a `Session` of
+//! Claude Code or Ollama) in a copy of the folder, the models as
+//! [`route`] says; a task that fails is given to its fallback once.
+//! When no task is left to start, what each did is said, and the
+//! patches are kept for what comes after (putting them together, then
+//! the user's Apply), with the copies, until the run is let go.
+//!
+//! The run is heard as the events of any conversation: each worker is an
+//! agent (`AgentStarted` … `AgentEnded`, by an id of this plan's), what it
+//! says and does is wrapped in `Event::Subagent`, and what it asks the
+//! user is passed up as `Event::Asked` under a key of the run's own. In
+//! a task's copy, what only touches files inside it is answered by the
+//! run itself: every tool of Ollama's (they reach nothing else, and ask
+//! about secrets as such), and Claude Code's file tools whose path is in
+//! the copy, links followed. Everything else is asked of the user.
+//!
+//! On a thread of its own, told what to do and that a worker has news
+//! through one channel. The workers are held where dropping the session
+//! reaches them at once, so that closing a conversation, or quitting,
+//! ends every process a run started.
+
+use std::{
+    collections::HashMap,
+    path::{Component, Path, PathBuf},
+    sync::{Arc, Mutex, mpsc},
+    thread,
+};
+
+use super::{
+    Offered, Pick, Setup, Work,
+    integrate::put_together,
+    plan::{self, Kind, Plan},
+    room::{Copy, Patch, Room},
+    route::{Route, route},
+    schedule::{Outcome, Schedule, Start, State},
+};
+use crate::{
+    agent::{
+        AgentEnd, Asks, Event, Inbox, Model, Options, Provider, Session, Tool, files::is_secret,
+        locked,
+    },
+    chats,
+};
+
+/// What a provider's models are known to be, owned: for a run, which
+/// lives on its own thread.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Known {
+    /// Not asked, or not answered yet.
+    Unknown,
+    /// The provider is not there.
+    Absent,
+    Models(Vec<Model>),
+}
+
+impl Known {
+    pub fn offered(&self) -> Offered<'_> {
+        match self {
+            Known::Unknown => Offered::Unknown,
+            Known::Absent => Offered::Absent,
+            Known::Models(models) => Offered::Known(models),
+        }
+    }
+}
+
+/// What a run hands its work out by.
+#[derive(Debug, Clone)]
+pub struct Settings {
+    pub setup: Setup,
+    pub claude: Known,
+    pub ollama: Known,
+    /// Where each run keeps its copies, a folder of its own each
+    /// (`room::default_folder`).
+    pub runs: PathBuf,
+}
+
+/// A plan made, as it is said: the tasks, and the models each would be
+/// asked on (in the plan's order), as the setup has them now.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Proposal {
+    pub plan: Plan,
+    pub routes: Vec<Route>,
+}
+
+/// The tools of Claude Code's that a planner, or a task that only looks,
+/// is given: reading, and commands, which Claude Code asks about (and the
+/// user answers) unless its own settings let them be.
+const LOOKING_TOOLS: &str = "Read,Bash";
+/// Claude Code's tools that touch one file, by its path (`file_path`):
+/// answered by the run where the path is in the task's copy.
+const FILE_TOOLS: &[&str] = &["Read", "Edit", "Write", "MultiEdit"];
+
+/// What the run is told, by the session and by its workers.
+enum Command {
+    Plan(String),
+    Run(HashMap<String, Pick>),
+    Answer {
+        request: String,
+        allow: bool,
+        by_all: bool,
+    },
+    Stop,
+    Discard,
+    SetModel(String),
+    Settings(Box<Settings>),
+    /// The worker numbered so has news.
+    Woke(u64),
+    End,
+}
+
+/// The workers at work, by their number: held here so that dropping the
+/// run drops them, and the processes they started, at once.
+type Workers = Arc<Mutex<HashMap<u64, Session>>>;
+
+/// The orchestrator's side of a `Session`.
+pub(crate) struct Run {
+    commands: mpsc::Sender<Command>,
+    workers: Workers,
+}
+
+impl Run {
+    pub(crate) fn start(options: Options, inbox: Arc<Inbox>) -> Self {
+        let (commands, heard) = mpsc::channel();
+        let workers = Workers::default();
+        let Some(settings) = options.run.clone() else {
+            inbox.push(Event::Ended {
+                why: "The orchestrator was started with nothing to hand work out by.".to_string(),
+            });
+            return Self { commands, workers };
+        };
+        let conductor = Conductor {
+            planner_model: options.model.clone(),
+            options,
+            settings,
+            inbox: inbox.clone(),
+            commands: commands.clone(),
+            workers: workers.clone(),
+            roles: HashMap::new(),
+            next_worker: 0,
+            asked: HashMap::new(),
+            next_question: 0,
+            plans: 0,
+            planning: None,
+            proposed: None,
+            working: None,
+        };
+        let started = thread::Builder::new()
+            .name("orchestrator".into())
+            .spawn(move || conductor.conduct(heard));
+        if let Err(error) = started {
+            inbox.push(Event::Ended {
+                why: error.to_string(),
+            });
+        }
+        Self { commands, workers }
+    }
+
+    fn tell(&self, command: Command) {
+        self.commands.send(command).ok();
+    }
+
+    pub(crate) fn send(&self, text: &str) {
+        self.tell(Command::Plan(text.to_string()));
+    }
+
+    pub(crate) fn run(&self, chosen: HashMap<String, Pick>) {
+        self.tell(Command::Run(chosen));
+    }
+
+    pub(crate) fn stop(&self) {
+        self.tell(Command::Stop);
+    }
+
+    pub(crate) fn discard(&self) {
+        self.tell(Command::Discard);
+    }
+
+    pub(crate) fn set_settings(&self, settings: Settings) {
+        self.tell(Command::Settings(Box::new(settings)));
+    }
+
+    /// The planner of the next plans is the model of Claude Code's `id`.
+    pub(crate) fn set_model(&self, id: &str) {
+        self.tell(Command::SetModel(id.to_string()));
+    }
+
+    pub(crate) fn answer(&self, request: &str, allow: bool, by_all: bool) {
+        self.tell(Command::Answer {
+            request: request.to_string(),
+            allow,
+            by_all,
+        });
+    }
+}
+
+impl Drop for Run {
+    fn drop(&mut self) {
+        // The workers' processes end now, not when the run's thread gets
+        // round to it: the app may be quitting.
+        let workers = std::mem::take(&mut *locked(&self.workers));
+        drop(workers);
+        self.tell(Command::End);
+    }
+}
+
+/// What a worker works on.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Job {
+    Planner,
+    /// The task at this place in the plan.
+    Task(usize),
+}
+
+/// A worker, as the run knows it.
+struct Role {
+    job: Job,
+    provider: Provider,
+    /// What it said, each block of words as it is now, in order: a
+    /// planner's plan, a task's report.
+    said: Vec<(String, String)>,
+    /// The user refused something it asked: it is not tried again.
+    denied: bool,
+}
+
+/// The plan being made.
+struct Planning {
+    request: String,
+    route: Route,
+    attempt: usize,
+}
+
+/// The run of a plan.
+struct Working {
+    plan: Plan,
+    schedule: Schedule,
+    room: Room,
+    tasks: Vec<TaskRun>,
+    /// The places of the tasks that were done with a patch, in the order
+    /// they ended: the order their work is put together in.
+    ended: Vec<usize>,
+    /// No task is left to start, and what was done has been said.
+    over: bool,
+}
+
+/// What became of a task.
+#[derive(Default)]
+struct TaskRun {
+    copy: Option<Copy>,
+    /// What it changed, once done.
+    patch: Option<Patch>,
+    /// What it said last, for the tasks that need it.
+    report: String,
+    /// The worker on it now.
+    worker: Option<u64>,
+}
+
+/// The run's thread: all it knows, and what it does with what it is told.
+struct Conductor {
+    options: Options,
+    settings: Settings,
+    /// The model of Claude Code's chosen for the conversation, which
+    /// plans in place of the setup's default.
+    planner_model: Option<String>,
+    inbox: Arc<Inbox>,
+    commands: mpsc::Sender<Command>,
+    workers: Workers,
+    roles: HashMap<u64, Role>,
+    next_worker: u64,
+    /// The questions passed up, by the key they were passed up with: the
+    /// worker that asked, and its own key.
+    asked: HashMap<String, (u64, String)>,
+    next_question: u64,
+    /// How many plans were begun: what this plan's agents are named by.
+    plans: u64,
+    planning: Option<Planning>,
+    proposed: Option<Plan>,
+    working: Option<Working>,
+}
+
+impl Role {
+    /// All it said, its blocks in order.
+    fn words(&self) -> String {
+        self.said
+            .iter()
+            .map(|(_, text)| text.as_str())
+            .collect::<Vec<_>>()
+            .join("\n\n")
+    }
+}
+
+impl Conductor {
+    fn conduct(mut self, heard: mpsc::Receiver<Command>) {
+        while let Ok(command) = heard.recv() {
+            if self.inbox.is_closed() {
+                break;
+            }
+            match command {
+                Command::End => break,
+                Command::Plan(text) => self.plan(text),
+                Command::Run(chosen) => self.run(chosen),
+                Command::Answer {
+                    request,
+                    allow,
+                    by_all,
+                } => self.answer(&request, allow, by_all),
+                Command::Stop => self.stop(),
+                Command::Discard => self.let_go(),
+                Command::SetModel(id) => self.planner_model = Some(id),
+                Command::Settings(settings) => self.settings = *settings,
+                Command::Woke(worker) => self.woke(worker),
+            }
+        }
+        // Whatever is left: the workers, then the copies.
+        let workers = std::mem::take(&mut *locked(&self.workers));
+        drop(workers);
+        self.let_go();
+    }
+
+    fn say(&self, event: Event) {
+        self.inbox.push(event);
+    }
+
+    /// The id of this plan's planner, or of its task at `place`: as an
+    /// agent, and as the tool its words are kept by.
+    fn agent(&self, job: Job) -> String {
+        match job {
+            Job::Planner => format!("plan{}-planner", self.plans),
+            Job::Task(place) => format!("plan{}-task{}", self.plans, place + 1),
+        }
+    }
+
+    // ---- Workers ----
+
+    /// Starts a worker for `job` with `options`, and tells it `prompt`.
+    fn hire(&mut self, job: Job, options: Options, prompt: &str) -> u64 {
+        self.next_worker += 1;
+        let number = self.next_worker;
+        let provider = options.provider;
+        let commands = self.commands.clone();
+        let session = Session::start(options, move || {
+            commands.send(Command::Woke(number)).ok();
+        });
+        session.send(prompt, &[]);
+        {
+            let mut workers = locked(&self.workers);
+            // The session was dropped meanwhile (while a copy was being
+            // made): nobody will end this one but here.
+            if self.inbox.is_closed() {
+                drop(workers);
+                drop(session);
+                return number;
+            }
+            workers.insert(number, session);
+        }
+        self.roles.insert(
+            number,
+            Role {
+                job,
+                provider,
+                said: Vec::new(),
+                denied: false,
+            },
+        );
+        number
+    }
+
+    /// Lets the worker `number` go: its process ends, and what it was
+    /// asking is asked no more.
+    fn dismiss(&mut self, number: u64) -> Option<Role> {
+        let session = locked(&self.workers).remove(&number);
+        drop(session);
+        let withdrawn: Vec<String> = self
+            .asked
+            .iter()
+            .filter(|(_, (worker, _))| *worker == number)
+            .map(|(key, _)| key.clone())
+            .collect();
+        for key in withdrawn {
+            self.asked.remove(&key);
+            self.say(Event::Withdrawn { request: key });
+        }
+        self.roles.remove(&number)
+    }
+
+    /// The options of a worker on `pick`, working in `folder`.
+    fn worker_options(&self, pick: &Pick, folder: &Path) -> Options {
+        let mut options = Options::new(pick.provider);
+        options.model = Some(pick.id.clone());
+        options.folder = Some(folder.to_path_buf());
+        options.program = self.options.program.clone();
+        options.host = self.options.host.clone();
+        options
+    }
+
+    fn woke(&mut self, number: u64) {
+        let events = locked(&self.workers).get(&number).map(Session::take_events);
+        for event in events.unwrap_or_default() {
+            if !self.roles.contains_key(&number) {
+                break;
+            }
+            self.heard(number, event);
+        }
+    }
+
+    /// What the worker `number` said.
+    fn heard(&mut self, number: u64, event: Event) {
+        let Some(job) = self.roles.get(&number).map(|role| role.job) else {
+            return;
+        };
+        let id = self.agent(job);
+        let wrapped = |event: Event| Event::Subagent {
+            tool: id.clone(),
+            event: Box::new(event),
+        };
+        match event {
+            Event::Started { model, .. } => self.say(Event::AgentModel { id, model }),
+            Event::Said { block, text } => {
+                if let Some(role) = self.roles.get_mut(&number) {
+                    match role.said.iter_mut().find(|(said, _)| *said == block) {
+                        Some((_, kept)) => kept.clone_from(&text),
+                        None => role.said.push((block.clone(), text.clone())),
+                    }
+                }
+                let block = format!("{id}-{block}");
+                self.say(wrapped(Event::Said { block, text }));
+            }
+            Event::ToolUsed(tool) => {
+                self.say(Event::AgentProgress {
+                    id: id.clone(),
+                    tokens: 0,
+                    doing: tool.name.clone(),
+                });
+                self.say(wrapped(Event::ToolUsed(tool)));
+            }
+            Event::ToolAnswered { .. } => self.say(wrapped(event)),
+            Event::Tokens(tokens) => self.say(Event::AgentProgress {
+                id,
+                tokens,
+                doing: String::new(),
+            }),
+            Event::Asked {
+                request,
+                tool,
+                leave,
+            } => self.asked(number, request, tool, leave),
+            Event::Withdrawn { request } => {
+                let key = self
+                    .asked
+                    .iter()
+                    .find(|(_, (worker, asked))| *worker == number && *asked == request)
+                    .map(|(key, _)| key.clone());
+                if let Some(key) = key {
+                    self.asked.remove(&key);
+                    self.say(Event::Withdrawn { request: key });
+                }
+            }
+            Event::TurnEnded { failure } => self.ended(number, failure),
+            Event::Ended { why } => self.ended(number, Some(format!("Its model stopped: {why}"))),
+            // Its own models, commands and agents are its own.
+            _ => {}
+        }
+    }
+
+    /// The worker `number` asks `tool` with `leave`: answered here when
+    /// it only touches the task's copy, else passed up to the user.
+    fn asked(&mut self, number: u64, request: String, tool: Tool, leave: Asks) {
+        let Some(role) = self.roles.get(&number) else {
+            return;
+        };
+        let (job, provider) = (role.job, role.provider);
+        let copy = match job {
+            Job::Task(place) => self
+                .working
+                .as_ref()
+                .and_then(|working| working.tasks[place].copy.as_ref())
+                .map(|copy| copy.root().to_path_buf()),
+            Job::Planner => None,
+        };
+        if let Some(copy) = &copy
+            && answers_itself(provider, &tool, leave, copy)
+        {
+            if let Some(session) = locked(&self.workers).get(&number) {
+                session.answer(&request, true);
+            }
+            // Ollama says nothing more of a tool it asked about; its card
+            // is made from this.
+            if provider == Provider::Ollama {
+                self.say(Event::Subagent {
+                    tool: self.agent(job),
+                    event: Box::new(Event::ToolUsed(tool)),
+                });
+            }
+            return;
+        }
+        // A file of Claude Code's that may hold secrets is asked about as
+        // one, as Ollama's are.
+        let leave = match &copy {
+            Some(copy)
+                if provider == Provider::Claude
+                    && tool.is_path
+                    && is_secret(
+                        Path::new(&tool.summary)
+                            .strip_prefix(copy)
+                            .unwrap_or(Path::new(&tool.summary)),
+                    ) =>
+            {
+                Asks::Secret
+            }
+            _ => leave,
+        };
+        self.next_question += 1;
+        let key = format!("orchestrator-ask-{}", self.next_question);
+        self.asked.insert(key.clone(), (number, request));
+        self.say(Event::Asked {
+            request: key,
+            tool,
+            leave,
+        });
+    }
+
+    fn answer(&mut self, key: &str, allow: bool, by_all: bool) {
+        let Some((number, request)) = self.asked.remove(key) else {
+            return;
+        };
+        if let Some(session) = locked(&self.workers).get(&number) {
+            if by_all {
+                session.allow_by_all(&request);
+            } else {
+                session.answer(&request, allow);
+            }
+        }
+        if !allow && let Some(role) = self.roles.get_mut(&number) {
+            role.denied = true;
+        }
+    }
+
+    /// The worker `number`'s turn is over, or it is: with why, if it
+    /// failed.
+    fn ended(&mut self, number: u64, failure: Option<String>) {
+        let Some(role) = self.dismiss(number) else {
+            return;
+        };
+        match role.job {
+            Job::Planner => self.planner_ended(role, failure),
+            Job::Task(place) => self.task_ended(place, role, failure),
+        }
+    }
+
+    // ---- Planning ----
+
+    fn plan(&mut self, request: String) {
+        // One thing at a time: a plan being made or run is not left for
+        // another. What was run before is let go.
+        if self.planning.is_some() || self.working.as_ref().is_some_and(|working| !working.over) {
+            return;
+        }
+        self.let_go();
+        self.proposed = None;
+        self.plans += 1;
+        let chosen = self.planner_model.as_ref().map(|id| Pick {
+            provider: Provider::Claude,
+            id: id.clone(),
+            name: id.clone(),
+        });
+        let settings = &self.settings;
+        let route = route(
+            &settings.setup,
+            Work::Planner,
+            chosen.as_ref(),
+            settings.claude.offered(),
+            settings.ollama.offered(),
+        );
+        if !route.can_run() {
+            self.say(Event::TurnEnded {
+                failure: Some("No model can be asked to plan.".to_string()),
+            });
+            return;
+        }
+        self.planning = Some(Planning {
+            request,
+            route,
+            attempt: 0,
+        });
+        self.hire_planner();
+    }
+
+    fn hire_planner(&mut self) {
+        let Some(planning) = &self.planning else {
+            return;
+        };
+        let Some(folder) = self.options.folder.clone() else {
+            self.planning = None;
+            self.say(Event::TurnEnded {
+                failure: Some("Open a folder to plan in.".to_string()),
+            });
+            return;
+        };
+        let pick = planning.route.tries[planning.attempt].clone();
+        let prompt = plan::prompt(&planning.request);
+        let first = planning.attempt == 0;
+        let mut options = self.worker_options(&pick, &folder);
+        // It looks, in the user's own folder; whatever else it would do
+        // is asked of the user, as Claude Code asks.
+        options.leave = self.options.leave.clone();
+        if pick.provider == Provider::Claude {
+            options.tools = Some(LOOKING_TOOLS.to_string());
+        }
+        let id = self.agent(Job::Planner);
+        if first {
+            self.say(Event::AgentStarted {
+                id: id.clone(),
+                parent: None,
+                tool: id.clone(),
+                name: "Planning".to_string(),
+                kind: "planner".to_string(),
+                background: false,
+            });
+        }
+        self.say(Event::AgentModel {
+            id: id.clone(),
+            model: pick.name.clone(),
+        });
+        self.say(Event::Subagent {
+            tool: id,
+            event: Box::new(Event::Told {
+                text: prompt.clone(),
+            }),
+        });
+        self.hire(Job::Planner, options, &prompt);
+    }
+
+    fn planner_ended(&mut self, role: Role, failure: Option<String>) {
+        let Some(planning) = &mut self.planning else {
+            return;
+        };
+        let id = format!("plan{}-planner", self.plans);
+        let read = match failure {
+            Some(why) => Err(why),
+            None => plan::read(&role.words()).map_err(|refusal| refusal.to_string()),
+        };
+        let why = match read {
+            Ok(plan) => {
+                self.planning = None;
+                self.say(Event::AgentEnded {
+                    id,
+                    how: AgentEnd::Done,
+                    tokens: None,
+                });
+                self.propose(plan);
+                return;
+            }
+            Err(why) => why,
+        };
+        if planning.attempt + 1 < planning.route.tries.len() {
+            planning.attempt += 1;
+            let next = planning.route.tries[planning.attempt].name.clone();
+            self.say(Event::Subagent {
+                tool: id,
+                event: Box::new(Event::Told {
+                    text: format!("(It failed: {why} Asked again of {next}.)"),
+                }),
+            });
+            self.hire_planner();
+            return;
+        }
+        self.planning = None;
+        self.say(Event::AgentEnded {
+            id,
+            how: AgentEnd::Failed,
+            tokens: None,
+        });
+        self.say(Event::TurnEnded {
+            failure: Some(format!("No plan was made: {why}")),
+        });
+    }
+
+    /// Says the plan and leaves it to be run.
+    fn propose(&mut self, plan: Plan) {
+        let settings = &self.settings;
+        let routes: Vec<Route> = plan
+            .tasks
+            .iter()
+            .map(|task| {
+                route(
+                    &settings.setup,
+                    task.kind.work(),
+                    None,
+                    settings.claude.offered(),
+                    settings.ollama.offered(),
+                )
+            })
+            .collect();
+        self.say(Event::Said {
+            block: format!("plan{}", self.plans),
+            text: described(&plan, &routes),
+        });
+        self.say(Event::Planned(Proposal {
+            plan: plan.clone(),
+            routes,
+        }));
+        self.proposed = Some(plan);
+        self.say(Event::TurnEnded { failure: None });
+    }
+
+    // ---- Running ----
+
+    fn run(&mut self, chosen: HashMap<String, Pick>) {
+        let Some(plan) = self.proposed.take() else {
+            return;
+        };
+        // A turn of its own, begun here.
+        self.say(Event::Started {
+            model: "orchestrator".to_string(),
+            conversation: None,
+        });
+        let Some(folder) = self.options.folder.clone() else {
+            self.say(Event::TurnEnded {
+                failure: Some("Open a folder to run in.".to_string()),
+            });
+            return;
+        };
+        let room = match Room::open(&folder, &self.settings.runs, &chats::new_id()) {
+            Ok(room) => room,
+            Err(why) => {
+                // The plan stays, to be run once that is put right.
+                self.proposed = Some(plan);
+                self.say(Event::TurnEnded { failure: Some(why) });
+                return;
+            }
+        };
+        let settings = &self.settings;
+        let schedule = Schedule::new(
+            &plan,
+            &settings.setup,
+            &chosen,
+            settings.claude.offered(),
+            settings.ollama.offered(),
+        );
+        let tasks = plan.tasks.iter().map(|_| TaskRun::default()).collect();
+        self.working = Some(Working {
+            plan,
+            schedule,
+            room,
+            tasks,
+            ended: Vec::new(),
+            over: false,
+        });
+        self.pump();
+    }
+
+    /// Starts what can start, and says what was done once nothing is
+    /// left.
+    fn pump(&mut self) {
+        loop {
+            if self.inbox.is_closed() {
+                return;
+            }
+            let Some(working) = &mut self.working else {
+                return;
+            };
+            if working.over {
+                return;
+            }
+            let starts = working.schedule.start_ready();
+            if starts.is_empty() {
+                break;
+            }
+            for start in starts {
+                self.start_task(start);
+            }
+        }
+        if self
+            .working
+            .as_ref()
+            .is_some_and(|working| working.schedule.is_over())
+        {
+            self.finish();
+        }
+    }
+
+    fn start_task(&mut self, start: Start) {
+        let Some(working) = &mut self.working else {
+            return;
+        };
+        let Some(place) = working
+            .plan
+            .tasks
+            .iter()
+            .position(|task| task.id == start.id)
+        else {
+            return;
+        };
+        let task = working.plan.tasks[place].clone();
+        // The work of everything it needs, however far up, in an order
+        // it can be put in.
+        let patches: Vec<&Patch> = working
+            .plan
+            .order()
+            .iter()
+            .filter(|other| working.plan.depends_on(&task.id, &other.id))
+            .filter_map(|other| {
+                let at = working.plan.tasks.iter().position(|t| t.id == other.id)?;
+                working.tasks[at].patch.as_ref()
+            })
+            .collect();
+        let name = format!("t{}-{}", place + 1, start.attempt + 1);
+        let copy = match working.room.copy(&name, &patches) {
+            Ok(copy) => copy,
+            Err(why) => {
+                working.schedule.finished(&task.id, Outcome::Failed(why));
+                self.settled(place);
+                return;
+            }
+        };
+        let reports: Vec<(String, String)> = task
+            .needs
+            .iter()
+            .filter_map(|need| {
+                let at = working.plan.tasks.iter().position(|t| t.id == *need)?;
+                let report = &working.tasks[at].report;
+                (!report.is_empty()).then(|| (working.plan.tasks[at].title.clone(), report.clone()))
+            })
+            .collect();
+        let prompt = told(&task, &reports, copy.folder());
+        let failures = working.schedule.failures(&task.id).to_vec();
+        let folder = copy.folder().to_path_buf();
+        working.tasks[place].copy = Some(copy);
+        let mut options = self.worker_options(&start.pick, &folder);
+        if task.kind == Kind::Look {
+            if start.pick.provider == Provider::Claude {
+                options.tools = Some(LOOKING_TOOLS.to_string());
+            }
+        } else {
+            options.writes = start.pick.provider == Provider::Ollama;
+        }
+        let id = self.agent(Job::Task(place));
+        self.say(Event::AgentStarted {
+            id: id.clone(),
+            parent: None,
+            tool: id.clone(),
+            name: task.title.clone(),
+            kind: task.kind.key().to_string(),
+            background: false,
+        });
+        self.say(Event::AgentModel {
+            id: id.clone(),
+            model: start.pick.name.clone(),
+        });
+        let told = match failures.last() {
+            Some(why) => format!("(It failed on the model before: {why})\n\n{prompt}"),
+            None => prompt.clone(),
+        };
+        self.say(Event::Subagent {
+            tool: id,
+            event: Box::new(Event::Told { text: told }),
+        });
+        let number = self.hire(Job::Task(place), options, &prompt);
+        if let Some(working) = &mut self.working {
+            working.tasks[place].worker = Some(number);
+        }
+    }
+
+    fn task_ended(&mut self, place: usize, role: Role, failure: Option<String>) {
+        let Some(working) = &mut self.working else {
+            return;
+        };
+        let task = working.plan.tasks[place].clone();
+        let run = &mut working.tasks[place];
+        run.worker = None;
+        // A refusal stands, whatever the worker did after it.
+        let outcome = match failure {
+            _ if role.denied => {
+                Outcome::Refused("Something it asked for was not allowed.".to_string())
+            }
+            Some(why) => Outcome::Failed(why),
+            None if task.kind == Kind::Look => {
+                run.report = role.words();
+                Outcome::Done
+            }
+            None => match run.copy.as_ref().map(Copy::patch) {
+                Some(Ok(patch)) if patch.is_empty() => {
+                    Outcome::Failed("It changed nothing.".to_string())
+                }
+                Some(Ok(patch)) => {
+                    run.patch = Some(patch);
+                    run.report = role.words();
+                    working.ended.push(place);
+                    Outcome::Done
+                }
+                Some(Err(why)) => Outcome::Failed(why),
+                None => Outcome::Failed("Its copy is gone.".to_string()),
+            },
+        };
+        working.schedule.finished(&task.id, outcome);
+        self.settled(place);
+        self.pump();
+    }
+
+    /// Says the end of the task at `place`, if it is over (not given to
+    /// its fallback).
+    fn settled(&mut self, place: usize) {
+        let Some(working) = &self.working else {
+            return;
+        };
+        let how = match working.schedule.state(&working.plan.tasks[place].id) {
+            Some(State::Done) => AgentEnd::Done,
+            Some(State::Failed(_)) => AgentEnd::Failed,
+            Some(State::Stopped) => AgentEnd::Stopped,
+            _ => return,
+        };
+        self.say(Event::AgentEnded {
+            id: self.agent(Job::Task(place)),
+            how,
+            tokens: None,
+        });
+    }
+
+    /// Says what each task came to, and ends the run's turn. The patches
+    /// and copies are kept.
+    fn finish(&mut self) {
+        let Some(working) = &mut self.working else {
+            return;
+        };
+        working.over = true;
+        let working = &*working;
+        let inbox = &self.inbox;
+        inbox.push(Event::Said {
+            block: format!("plan{}-done", self.plans),
+            text: summary(working),
+        });
+        // The work put together, in the order it ended, to be applied.
+        let done: Vec<(String, &Patch)> = working
+            .ended
+            .iter()
+            .filter_map(|place| {
+                let patch = working.tasks[*place].patch.as_ref()?;
+                Some((working.plan.tasks[*place].title.clone(), patch))
+            })
+            .collect();
+        if !done.is_empty() {
+            match put_together(&working.room, &done) {
+                Ok((_, changes)) => inbox.push(Event::Changed(changes)),
+                Err(why) => inbox.push(Event::Said {
+                    block: format!("plan{}-together", self.plans),
+                    text: format!("The work could not be put together: {why}"),
+                }),
+            }
+        }
+        inbox.push(Event::TurnEnded { failure: None });
+    }
+
+    fn stop(&mut self) {
+        if self.planning.take().is_some() {
+            let planners: Vec<u64> = self
+                .roles
+                .iter()
+                .filter(|(_, role)| role.job == Job::Planner)
+                .map(|(number, _)| *number)
+                .collect();
+            for number in planners {
+                self.dismiss(number);
+            }
+            self.say(Event::AgentEnded {
+                id: self.agent(Job::Planner),
+                how: AgentEnd::Stopped,
+                tokens: None,
+            });
+            self.say(Event::TurnEnded { failure: None });
+            return;
+        }
+        // A plan that waits is let go: Cancel.
+        self.proposed = None;
+        let Some(working) = &mut self.working else {
+            return;
+        };
+        if working.over {
+            return;
+        }
+        let running = working.schedule.stop();
+        for id in running {
+            let Some(working) = &mut self.working else {
+                return;
+            };
+            let Some(place) = working.plan.tasks.iter().position(|task| task.id == id) else {
+                continue;
+            };
+            // A task is not a conversation to go on with: its worker goes.
+            if let Some(number) = working.tasks[place].worker.take() {
+                self.dismiss(number);
+            }
+            if let Some(working) = &mut self.working {
+                working.schedule.finished(&id, Outcome::Stopped);
+            }
+            self.settled(place);
+        }
+        self.pump();
+    }
+
+    /// Lets go of what a run left: its copies, out of git and off the
+    /// disk.
+    fn let_go(&mut self) {
+        if let Some(working) = self.working.take() {
+            let numbers: Vec<u64> = working
+                .tasks
+                .iter()
+                .filter_map(|task| task.worker)
+                .collect();
+            for number in numbers {
+                self.dismiss(number);
+            }
+            working.room.clear().ok();
+        }
+    }
+}
+
+/// Whether the run answers `tool`, asked by a worker of `provider` with
+/// `leave`, itself: what touches only the task's copy at `copy`. Never
+/// what may hold secrets, nor anything through `.git`. Every tool of
+/// Ollama's (they reach nothing outside the folder they are given); of
+/// Claude Code's, only those that touch one file, by a path that is in
+/// the copy with its links followed.
+fn answers_itself(provider: Provider, tool: &Tool, leave: Asks, copy: &Path) -> bool {
+    if leave == Asks::Secret {
+        return false;
+    }
+    // A copy's `.git` names the repository Norma's own git runs in it
+    // with: what goes there is asked, whoever asks.
+    let through_git = tool.is_path
+        && Path::new(&tool.summary)
+            .components()
+            .any(|part| part.as_os_str() == ".git");
+    if through_git {
+        return false;
+    }
+    match provider {
+        Provider::Ollama => true,
+        Provider::Claude => {
+            let path = Path::new(&tool.summary);
+            FILE_TOOLS.contains(&tool.name.as_str())
+                && tool.is_path
+                && inside(copy, path)
+                && !is_secret(path.strip_prefix(copy).unwrap_or(path))
+        }
+        Provider::Orchestrator => false,
+    }
+}
+
+/// Whether `path`, written in full and with no `..`, is in the folder
+/// `root` once its links are followed: the part of it that is there is
+/// followed, and a link that leads nowhere is not taken.
+fn inside(root: &Path, path: &Path) -> bool {
+    if !path.is_absolute()
+        || path
+            .components()
+            .any(|part| matches!(part, Component::ParentDir))
+    {
+        return false;
+    }
+    let Ok(root) = root.canonicalize() else {
+        return false;
+    };
+    let mut there = path;
+    loop {
+        if let Ok(real) = there.canonicalize() {
+            return real.starts_with(&root);
+        }
+        // A link whose end is not there: where a write would go is not
+        // known.
+        if std::fs::symlink_metadata(there).is_ok() {
+            return false;
+        }
+        match there.parent() {
+            Some(parent) => there = parent,
+            None => return false,
+        }
+    }
+}
+
+/// What a task's worker is told.
+fn told(task: &plan::Task, reports: &[(String, String)], folder: &Path) -> String {
+    let mut text = format!(
+        "You are doing one task of a larger plan, in a copy of the user's project at {}. \
+         Other tasks are done by others: do only this one, and change only what it needs.\n\n\
+         Task: {}\n\n{}\n",
+        folder.display(),
+        task.title,
+        task.todo
+    );
+    if !reports.is_empty() {
+        text.push_str("\nWhat the tasks this one needs found or did:\n");
+        for (title, report) in reports {
+            text.push_str(&format!("\n### {title}\n{report}\n"));
+        }
+    }
+    text.push_str(if task.kind == Kind::Look {
+        "\nChange nothing: only read. When you are done, say what you found, in full: \
+         the tasks after this one are told it."
+    } else {
+        "\nWhen you are done, say in a few lines what you changed."
+    });
+    text
+}
+
+/// The models of a route as they are said: `qwen3.6, then Haiku 5.5`.
+fn models(route: &Route) -> String {
+    if route.tries.is_empty() {
+        return "no model can be asked".to_string();
+    }
+    route
+        .tries
+        .iter()
+        .map(|pick| pick.name.as_str())
+        .collect::<Vec<_>>()
+        .join(", then ")
+}
+
+/// A plan as it is said, before it is run.
+fn described(plan: &Plan, routes: &[Route]) -> String {
+    let mut text = String::new();
+    if !plan.summary.is_empty() {
+        text.push_str(&plan.summary);
+        text.push_str("\n\n");
+    }
+    for (index, (task, route)) in plan.tasks.iter().zip(routes).enumerate() {
+        text.push_str(&format!(
+            "{}. **{}** ({}): {}",
+            index + 1,
+            task.title,
+            task.kind.key(),
+            models(route)
+        ));
+        if !task.needs.is_empty() {
+            text.push_str(&format!("; after {}", task.needs.join(", ")));
+        }
+        text.push('\n');
+    }
+    text.push_str("\nNothing is done until it is run.");
+    text
+}
+
+/// What each task of a run came to, as it is said once the run is over.
+fn summary(working: &Working) -> String {
+    let done = working
+        .plan
+        .tasks
+        .iter()
+        .filter(|task| working.schedule.state(&task.id) == Some(&State::Done))
+        .count();
+    let mut text = format!("**{done} of {} tasks done.**\n\n", working.plan.tasks.len());
+    for (task, run) in working.plan.tasks.iter().zip(&working.tasks) {
+        let model = working
+            .schedule
+            .model(&task.id)
+            .map_or(String::new(), |pick| format!(" ({})", pick.name));
+        let line = match working.schedule.state(&task.id) {
+            Some(State::Done) => {
+                let files = run.patch.as_ref().map_or(Vec::new(), |patch| {
+                    patch
+                        .files
+                        .iter()
+                        .map(|file| format!("`{}`", file.to_string_lossy().replace('\\', "/")))
+                        .collect()
+                });
+                if files.is_empty() {
+                    format!("- ✓ {}{model}", task.title)
+                } else {
+                    format!("- ✓ {}{model}: {}", task.title, files.join(", "))
+                }
+            }
+            Some(State::Failed(why)) => format!("- ✗ {}{model}: {why}", task.title),
+            Some(State::Skipped(need)) => {
+                format!(
+                    "- – {}: not started, as “{need}” did not get done.",
+                    task.title
+                )
+            }
+            Some(State::Stopped) => format!("- ■ {}: stopped.", task.title),
+            _ => format!("- {}", task.title),
+        };
+        text.push_str(&line);
+        text.push('\n');
+    }
+    text.push_str(
+        "\nWhat was changed is kept apart; nothing in the folder changes until it is applied.",
+    );
+    text
+}
+
+#[cfg(test)]
+mod tests;

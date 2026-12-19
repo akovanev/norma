@@ -780,6 +780,87 @@ pub fn apply_patch(at: &Path, patch: &[u8]) -> io::Result<()> {
     }
 }
 
+/// Puts the work tree at `at` back as the tree `tree` has it, its index
+/// too: what a patch that did not go in left is taken away (files it made
+/// as well). Blocking.
+pub fn restore_tree(at: &Path, tree: &str) -> io::Result<()> {
+    done(git(at).args(["read-tree", "--reset", "-u", tree]))
+}
+
+/// How a file differs from a tree.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Since {
+    Added,
+    Changed,
+    Deleted,
+}
+
+/// The files of the work tree at `at` that differ from `tree` (what is
+/// ignored aside), from the top on, and how: renames as a file taken
+/// away and one put in. Blocking.
+pub fn changed_since(at: &Path, tree: &str) -> io::Result<Vec<(PathBuf, Since)>> {
+    done(git(at).args(["add", "--all"]))?;
+    let listed = run(git(at)
+        .args(["diff", "--cached", "--no-renames", "--name-status", "-z"])
+        .arg(tree))?
+    .ok_or_else(no_git)?;
+    if !listed.status.success() {
+        return Err(failure(&listed));
+    }
+    let mut fields = listed.stdout.split(|byte| *byte == 0);
+    let mut changed = Vec::new();
+    while let (Some(status), Some(name)) = (fields.next(), fields.next()) {
+        let since = match status.first() {
+            Some(b'A') => Since::Added,
+            Some(b'D') => Since::Deleted,
+            Some(_) => Since::Changed,
+            None => continue,
+        };
+        changed.push((path_of(name), since));
+    }
+    Ok(changed)
+}
+
+/// The bytes of the file `path` (from the top on) in the tree `tree` of
+/// the repository the work tree at `at` is of. Blocking.
+pub fn blob(at: &Path, tree: &str, path: &Path) -> io::Result<Vec<u8>> {
+    let name = path.to_string_lossy().replace('\\', "/");
+    let read = run(git(at)
+        .args(["cat-file", "blob"])
+        .arg(format!("{tree}:{name}")))?
+    .ok_or_else(no_git)?;
+    if !read.status.success() {
+        return Err(failure(&read));
+    }
+    Ok(read.stdout)
+}
+
+/// `current` and `other`, two texts made of `base`, put together by three
+/// ways (`git merge-file`): `None` where both changed the same lines, or
+/// the texts are not ones git merges (binary). Blocking.
+pub fn merge_file(current: &[u8], base: &[u8], other: &[u8]) -> io::Result<Option<Vec<u8>>> {
+    static COUNT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let place = std::env::temp_dir().join(format!(
+        "norma-merge-{}-{}",
+        std::process::id(),
+        COUNT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+    ));
+    fs::create_dir_all(&place)?;
+    let written = (|| {
+        fs::write(place.join("current"), current)?;
+        fs::write(place.join("base"), base)?;
+        fs::write(place.join("other"), other)?;
+        run(git(&place).args(["merge-file", "-p", "current", "base", "other"]))?.ok_or_else(no_git)
+    })();
+    fs::remove_dir_all(&place).ok();
+    let merged = written?;
+    // The count of what collided; below nothing, it could not be merged.
+    Ok(match merged.status.code() {
+        Some(0) => Some(merged.stdout),
+        _ => None,
+    })
+}
+
 /// A git command to run in `folder` that talks to another machine. There
 /// is no terminal to ask for a name or a password in: without one that is
 /// kept somewhere, the command fails instead of waiting for ever.
@@ -1433,6 +1514,32 @@ pub(crate) mod tests {
                 Path::new("/real/repo/out.txt"),
                 Path::new("/shortcut/in.txt")
             ]
+        );
+    }
+
+    #[test]
+    fn two_changes_of_one_text_are_merged_where_they_are_apart() {
+        if run(Command::new("git").arg("--version")).unwrap().is_none() {
+            return;
+        }
+        let base = b"one\ntwo\nthree\nfour\n";
+        let mine = b"ONE\ntwo\nthree\nfour\n";
+        let theirs = b"one\ntwo\nthree\nFOUR\n";
+        assert_eq!(
+            merge_file(mine, base, theirs).unwrap().as_deref(),
+            Some(&b"ONE\ntwo\nthree\nFOUR\n"[..])
+        );
+        // Both changed the same line.
+        assert_eq!(
+            merge_file(mine, base, b"Uno\ntwo\nthree\nfour\n").unwrap(),
+            None
+        );
+        // Lines ending in \r\n stay so.
+        assert_eq!(
+            merge_file(b"A\r\nb\r\nc\r\n", b"a\r\nb\r\nc\r\n", b"a\r\nb\r\nC\r\n")
+                .unwrap()
+                .as_deref(),
+            Some(&b"A\r\nb\r\nC\r\n"[..])
         );
     }
 

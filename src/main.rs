@@ -56,6 +56,7 @@ fn main() {
                 workspace.use_agents(cx);
                 workspace.use_chats(chats::default_folder(), cx);
                 workspace.use_orchestration(orchestration::default_file(), cx);
+                workspace.use_runs(orchestration::room::default_folder(), cx);
                 workspace.use_recent(recent::default_file(), cx);
                 workspace.watch_disk(cx);
                 workspace.open_paths(paths, window, cx);

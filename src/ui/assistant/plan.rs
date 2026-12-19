@@ -1,0 +1,773 @@
+//! A conversation with the orchestrator (`model::orchestration::run`):
+//! chosen in the menu of models (Orchestrator, over Claude Code's and
+//! Ollama's), or begun by `/orchestrate …` typed to either, which opens a
+//! conversation of its own for it. What is said there is planned; the
+//! plan waits on a card over the message, which lists its tasks with the
+//! models each would be asked on (the default, then the fallback, as the
+//! setup has them) and the files two tasks side by side would both
+//! change, with Run and Cancel. Run hands the tasks out, each an agent
+//! of the conversation (in the Agents list, with a tab of its own);
+//! Cancel lets the plan go. What a run is given is the setup and the
+//! models as they are when it is asked (`run_settings`), and its copies
+//! go where `main.rs` says (`use_runs`), cleared away as the app starts.
+
+use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
+
+use gpui::{
+    Bounds, ClickEvent, Context, Div, FontWeight, Pixels, SharedString, Window, canvas, div,
+    prelude::*, px,
+};
+
+use super::{AssistantEvent, AssistantPanel, Offers};
+use crate::{
+    model::{
+        agent::{Provider, Session},
+        orchestration::{
+            integrate::{Applied, Changes},
+            room,
+            run::{Known, Proposal, Settings},
+        },
+    },
+    ui::theme::theme,
+};
+
+/// What a run of a conversation with the orchestrator changed, put
+/// together: it waits to be applied or let go.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ChangesCard {
+    pub(super) changes: Changes,
+    /// Apply was clicked, and the workspace applies them.
+    pub(super) applying: bool,
+}
+
+/// What a conversation with the orchestrator has made and not yet run.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct PlanCard {
+    pub(super) proposal: Proposal,
+    pub(super) state: PlanState,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum PlanState {
+    /// Waits for Run or Cancel, on its card.
+    Waiting,
+    /// Run was clicked: it is being run, and the card is not drawn. A run
+    /// that could not begin (no repository) leaves it waiting again.
+    Running,
+}
+
+/// Where each button of the card was painted last, by name: for the test,
+/// which clicks there.
+pub(super) type PlanButtons = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>;
+
+/// The most a card's list of tasks is tall before it scrolls.
+const TASKS_MOST: f32 = 200.;
+/// What `/orchestrate` is typed as.
+const ORCHESTRATE: &str = "/orchestrate";
+
+/// What follows `/orchestrate` in `text`, if that is what was typed.
+pub(super) fn orchestrate_rest(text: &str) -> Option<&str> {
+    let rest = text.strip_prefix(ORCHESTRATE)?;
+    (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
+}
+
+/// What a provider's models are known to be, as a run takes them.
+fn known(offers: &Offers) -> Known {
+    match offers {
+        Offers::Unknown | Offers::Asking => Known::Unknown,
+        Offers::Failed(_) => Known::Absent,
+        Offers::Known(models) => Known::Models(models.clone()),
+    }
+}
+
+impl AssistantPanel {
+    // ---- What tests ask ----
+
+    /// The tasks on the plan card of the conversation shown, if one
+    /// waits: `1. Login form · simple · qwen3.6 → Haiku 5.5`, with
+    /// `after …` where it needs others, then a line for each file two
+    /// tasks side by side both change.
+    pub fn plan_rows(&self) -> Option<Vec<String>> {
+        let card = self.waiting_plan()?;
+        let plan = &card.proposal.plan;
+        let mut rows: Vec<String> = plan
+            .tasks
+            .iter()
+            .zip(&card.proposal.routes)
+            .enumerate()
+            .map(|(index, (task, route))| {
+                let models = route
+                    .tries
+                    .iter()
+                    .map(|pick| pick.name.as_str())
+                    .collect::<Vec<_>>()
+                    .join(" → ");
+                let after = if task.needs.is_empty() {
+                    String::new()
+                } else {
+                    format!(" · after {}", task.needs.join(", "))
+                };
+                format!(
+                    "{}. {} · {} · {}{after}",
+                    index + 1,
+                    task.title,
+                    task.kind.key(),
+                    if models.is_empty() {
+                        "no model"
+                    } else {
+                        &models
+                    }
+                )
+            })
+            .collect();
+        rows.extend(shared_lines(&card.proposal));
+        Some(rows)
+    }
+
+    /// The middle of the card's button `name` (`run`, `cancel`), where it
+    /// was painted last, if the card is drawn.
+    pub fn plan_button(&self, name: &str) -> Option<(f32, f32)> {
+        self.waiting_plan()?;
+        let bounds = *self.plan_buttons.borrow().get(name)?;
+        let center = bounds.center();
+        Some((f32::from(center.x), f32::from(center.y)))
+    }
+
+    /// The files on the card of what a run changed, if one is drawn in
+    /// the conversation shown: `M src/a.rs`, then a line for each task
+    /// whose work was left out.
+    pub fn changes_rows(&self) -> Option<Vec<String>> {
+        let card = self.waiting_changes()?;
+        let changes = &card.changes;
+        Some(
+            changes
+                .files
+                .iter()
+                .map(|change| format!("{} {}", change.letter(), shown_path(&change.path)))
+                .chain(left_out_lines(changes))
+                .collect(),
+        )
+    }
+
+    /// The middle of the button `name` (`apply`, `discard`) of the card of
+    /// what a run changed, where it was painted last, if it is drawn.
+    pub fn changes_button(&self, name: &str) -> Option<(f32, f32)> {
+        self.waiting_changes()?;
+        let bounds = *self.plan_buttons.borrow().get(name)?;
+        let center = bounds.center();
+        Some((f32::from(center.x), f32::from(center.y)))
+    }
+
+    fn waiting_changes(&self) -> Option<&ChangesCard> {
+        let chat = self.shown()?;
+        chat.changes
+            .as_ref()
+            .filter(|card| !card.applying && !chat.busy)
+    }
+
+    fn waiting_plan(&self) -> Option<&PlanCard> {
+        let chat = self.shown()?;
+        chat.plan
+            .as_ref()
+            .filter(|card| card.state == PlanState::Waiting && !chat.busy)
+    }
+
+    // ---- What a run is given ----
+
+    /// Keeps the copies of runs in `folder`, and clears away, on a
+    /// background thread, what runs that never ended left there. Only
+    /// `main.rs` says where; elsewhere they go into the temp folder.
+    pub fn use_runs(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        if let Some(folder) = &folder {
+            let left = folder.clone();
+            cx.background_spawn(async move {
+                room::clear_away(&left);
+            })
+            .detach();
+        }
+        self.runs = folder;
+    }
+
+    /// What a run hands its work out by, as things are now.
+    pub(super) fn run_settings(&self) -> Settings {
+        Settings {
+            setup: self.orchestration_kept.setup.clone(),
+            claude: known(&self.claude),
+            ollama: known(&self.ollama),
+            runs: self.runs.clone().unwrap_or_else(|| {
+                std::env::temp_dir().join(format!("norma-runs-{}", std::process::id()))
+            }),
+        }
+    }
+
+    // ---- Choosing, running, letting go ----
+
+    /// Has the conversation shown talk to the orchestrator: itself, if
+    /// nothing was said in it yet, or else a new one.
+    pub fn choose_orchestrator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.menu = None;
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        if chat.provider == Provider::Orchestrator {
+        } else if chat.parts.is_empty() && !chat.busy {
+            chat.session = None;
+            chat._woken = None;
+            chat.resume = None;
+            chat.running = None;
+            chat.provider = Provider::Orchestrator;
+            chat.effort = None;
+            chat.model = None;
+            chat.refused = None;
+            chat.plan = None;
+        } else {
+            self.open_orchestrator(String::new());
+        }
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// Opens a new conversation with the orchestrator, `message` typed in
+    /// it.
+    pub(super) fn open_orchestrator(&mut self, message: String) {
+        let mut chat = self.new_conversation();
+        chat.provider = Provider::Orchestrator;
+        chat.model = None;
+        chat.effort = None;
+        chat.message.set_text(&message);
+        self.chats.push(chat);
+        self.active = self.chats.len() - 1;
+    }
+
+    /// Runs the plan that waits in the conversation shown, by the setup
+    /// as it is now.
+    pub fn run_plan(&mut self, cx: &mut Context<Self>) {
+        let settings = self.run_settings();
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        let Some(card) = chat.plan.as_mut() else {
+            return;
+        };
+        if card.state != PlanState::Waiting || chat.busy {
+            return;
+        }
+        card.state = PlanState::Running;
+        if let Some(session) = &chat.session {
+            session.set_run_settings(settings);
+            session.run(HashMap::new());
+        }
+        cx.notify();
+    }
+
+    /// Lets the plan that waits in the conversation shown go.
+    pub fn cancel_plan(&mut self, cx: &mut Context<Self>) {
+        let index = self.active;
+        let Some(chat) = self.chats.get_mut(index) else {
+            return;
+        };
+        if chat.plan.take().is_none() {
+            return;
+        }
+        if let Some(session) = &chat.session {
+            session.stop();
+        }
+        chat.note("The plan was let go.", false);
+        self.save(index, cx);
+        cx.notify();
+    }
+
+    /// Applies what the run of the conversation shown changed: the
+    /// workspace does, by the editor's rules, and says back what came of
+    /// it ([`AssistantPanel::applied`]).
+    pub fn apply_changes(&mut self, cx: &mut Context<Self>) {
+        if self.applying.is_some() {
+            return;
+        }
+        let Some(chat) = self.shown_mut() else {
+            return;
+        };
+        let Some(card) = chat.changes.as_mut().filter(|card| !card.applying) else {
+            return;
+        };
+        card.applying = true;
+        let changes = card.changes.clone();
+        let id = chat.id;
+        self.applying = Some(id);
+        cx.emit(AssistantEvent::Apply(changes));
+        cx.notify();
+    }
+
+    /// Lets go of what the run of the conversation shown changed, and of
+    /// its copies.
+    pub fn discard_changes(&mut self, cx: &mut Context<Self>) {
+        let index = self.active;
+        let Some(chat) = self.chats.get_mut(index) else {
+            return;
+        };
+        if chat.changes.as_ref().is_none_or(|card| card.applying) {
+            return;
+        }
+        chat.changes = None;
+        if let Some(session) = &chat.session {
+            session.discard();
+        }
+        chat.note("What the run changed was let go.", false);
+        self.save(index, cx);
+        cx.notify();
+    }
+
+    /// Shows the file at `at` of the card of what the run changed, as it
+    /// was and as the run made it.
+    pub fn compare_change(&mut self, at: usize, cx: &mut Context<Self>) {
+        let Some(card) = self.waiting_changes() else {
+            return;
+        };
+        let Some(change) = card.changes.files.get(at) else {
+            return;
+        };
+        cx.emit(AssistantEvent::Compare(
+            card.changes.top.clone(),
+            change.clone(),
+        ));
+    }
+
+    /// What came of applying what a run changed, from the workspace: said
+    /// in its conversation, and the run's copies let go.
+    pub fn applied(&mut self, results: Vec<(PathBuf, Applied)>, cx: &mut Context<Self>) {
+        let Some(id) = self.applying.take() else {
+            return;
+        };
+        let Some(index) = self.index_of(id) else {
+            return;
+        };
+        let chat = &mut self.chats[index];
+        let top = chat
+            .changes
+            .take()
+            .map(|card| card.changes.top)
+            .unwrap_or_default();
+        if let Some(session) = &chat.session {
+            session.discard();
+        }
+        let shown = |path: &PathBuf| shown_path(path.strip_prefix(&top).unwrap_or(path));
+        let written = results
+            .iter()
+            .filter(|(_, applied)| matches!(applied, Applied::Written { .. }))
+            .count();
+        let merged: Vec<String> = results
+            .iter()
+            .filter(|(_, applied)| *applied == Applied::Written { merged: true })
+            .map(|(path, _)| shown(path))
+            .collect();
+        let trashed = results
+            .iter()
+            .filter(|(_, applied)| *applied == Applied::Trashed)
+            .count();
+        let left: Vec<String> = results
+            .iter()
+            .filter_map(|(path, applied)| match applied {
+                Applied::Left(why) => Some(format!("{}: {why}", shown(path))),
+                _ => None,
+            })
+            .collect();
+        let mut text = format!(
+            "Applied: {written} {} written, {trashed} put in the Trash.",
+            if written == 1 { "file" } else { "files" }
+        );
+        if !merged.is_empty() {
+            text.push_str(&format!(
+                " Merged with what was there: {}.",
+                merged.join(", ")
+            ));
+        }
+        if !left.is_empty() {
+            // Each reason is a sentence of its own.
+            text.push_str(&format!(" Left as they are: {}", left.join(" ")));
+        }
+        chat.note(&text, !left.is_empty());
+        self.save(index, cx);
+        cx.notify();
+    }
+
+    /// Tells the orchestrator of the conversation at `index` how to hand
+    /// work out now, before it is asked for a plan.
+    pub(super) fn tell_run_settings(&self, session: &Session) {
+        session.set_run_settings(self.run_settings());
+    }
+
+    // ---- Drawing ----
+
+    /// The card of the plan that waits, over the message.
+    pub(super) fn render_plan(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let card = self.waiting_plan()?;
+        let theme = theme();
+        self.plan_buttons.borrow_mut().clear();
+        let plan = &card.proposal.plan;
+        let tasks = plan
+            .tasks
+            .iter()
+            .zip(&card.proposal.routes)
+            .enumerate()
+            .map(|(index, (task, route))| {
+                let models = if route.tries.is_empty() {
+                    "no model can be asked".to_string()
+                } else {
+                    route
+                        .tries
+                        .iter()
+                        .map(|pick| pick.name.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" → ")
+                };
+                let under = (!task.needs.is_empty()).then(|| {
+                    div()
+                        .pl(px(18.))
+                        .text_size(px(11.))
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(format!(
+                            "after {}",
+                            task.needs.join(", ")
+                        )))
+                });
+                div()
+                    .py_0p5()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .w(px(14.))
+                                    .flex_none()
+                                    .text_color(theme.text_muted)
+                                    .child(SharedString::from(format!("{}.", index + 1))),
+                            )
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .truncate()
+                                    .child(SharedString::from(task.title.clone())),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .text_size(px(11.))
+                                    .text_color(theme.text_muted)
+                                    .child(task.kind.key()),
+                            )
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(180.))
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(if route.tries.is_empty() {
+                                        theme.error
+                                    } else {
+                                        theme.text_muted
+                                    })
+                                    .child(SharedString::from(models)),
+                            ),
+                    )
+                    .children(under)
+            });
+        let shared = shared_lines(&card.proposal).into_iter().map(|line| {
+            div()
+                .pt_1()
+                .text_size(px(11.))
+                .text_color(theme.warning)
+                .child(SharedString::from(line))
+        });
+        let button = |name: &'static str, label: &'static str, strong: bool| {
+            let spots = self.plan_buttons.clone();
+            div()
+                .id(name)
+                .relative()
+                .h(px(26.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .when(strong, |button| {
+                    button
+                        .bg(theme.accent)
+                        .border_color(theme.accent)
+                        .text_color(theme.on_accent)
+                })
+                .when(!strong, |button| {
+                    button
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                        .hover(|style| style.bg(theme.hover))
+                })
+                // Where it is painted, for the test that clicks it.
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            spots.borrow_mut().insert(name, bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(label)
+        };
+        let id = self.shown().map_or(0, |chat| chat.id.0);
+        Some(
+            div()
+                .mx_3()
+                .mb_2()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.sidebar)
+                .text_size(px(13.))
+                .text_color(theme.text)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(SharedString::from(format!(
+                                    "Plan · {} {}",
+                                    plan.tasks.len(),
+                                    if plan.tasks.len() == 1 {
+                                        "task"
+                                    } else {
+                                        "tasks"
+                                    }
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(theme.text_muted)
+                                .child("Nothing is done until it is run."),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(("plan-tasks", id))
+                        .max_h(px(TASKS_MOST))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(tasks)
+                        .children(shared),
+                )
+                .child(
+                    div()
+                        .pt_1()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(button("cancel", "Cancel", false).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_plan(cx)),
+                        ))
+                        .child(button("run", "Run", true).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.run_plan(cx)),
+                        )),
+                ),
+        )
+    }
+}
+
+impl AssistantPanel {
+    /// The card of what a run changed, over the message: each file, a
+    /// click on which compares it, what was left out, Discard and Apply.
+    pub(super) fn render_changes(&self, cx: &mut Context<Self>) -> Option<Div> {
+        let card = self.waiting_changes()?;
+        let theme = theme();
+        if self.waiting_plan().is_none() {
+            self.plan_buttons.borrow_mut().clear();
+        }
+        let changes = &card.changes;
+        let id = self.shown().map_or(0, |chat| chat.id.0);
+        let files = changes.files.iter().enumerate().map(|(at, change)| {
+            let letter = change.letter();
+            div()
+                .id(("run-change", at))
+                .py_0p5()
+                .px_1()
+                .flex()
+                .items_center()
+                .gap_2()
+                .rounded_md()
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.compare_change(at, cx);
+                }))
+                .child(
+                    div()
+                        .w(px(12.))
+                        .flex_none()
+                        .text_color(match letter {
+                            'A' => theme.git_added,
+                            'D' => theme.git_deleted,
+                            _ => theme.git_modified,
+                        })
+                        .child(SharedString::from(letter.to_string())),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(shown_path(&change.path))),
+                )
+        });
+        let left = left_out_lines(changes).into_iter().map(|line| {
+            div()
+                .pt_1()
+                .text_size(px(11.))
+                .text_color(theme.warning)
+                .child(SharedString::from(line))
+        });
+        let button = |name: &'static str, label: &'static str, strong: bool| {
+            let spots = self.plan_buttons.clone();
+            div()
+                .id(name)
+                .relative()
+                .h(px(26.))
+                .px_3()
+                .flex()
+                .items_center()
+                .rounded_md()
+                .border_1()
+                .cursor_pointer()
+                .text_size(px(12.))
+                .when(strong, |button| {
+                    button
+                        .bg(theme.accent)
+                        .border_color(theme.accent)
+                        .text_color(theme.on_accent)
+                })
+                .when(!strong, |button| {
+                    button
+                        .border_color(theme.border)
+                        .text_color(theme.text)
+                        .hover(|style| style.bg(theme.hover))
+                })
+                .child(
+                    canvas(
+                        move |bounds, _, _| {
+                            spots.borrow_mut().insert(name, bounds);
+                        },
+                        |_, _, _, _| {},
+                    )
+                    .absolute()
+                    .size_full(),
+                )
+                .child(label)
+        };
+        let count = changes.files.len();
+        Some(
+            div()
+                .mx_3()
+                .mb_2()
+                .p_2()
+                .flex()
+                .flex_col()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .bg(theme.sidebar)
+                .text_size(px(13.))
+                .text_color(theme.text)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_weight(FontWeight::BOLD)
+                                .child(SharedString::from(format!(
+                                    "Changes · {count} {}",
+                                    if count == 1 { "file" } else { "files" }
+                                ))),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(11.))
+                                .text_color(theme.text_muted)
+                                .child(
+                                    "Click a file to compare it. Nothing is written until applied.",
+                                ),
+                        ),
+                )
+                .child(
+                    div()
+                        .id(("run-changes", id))
+                        .max_h(px(TASKS_MOST))
+                        .overflow_y_scroll()
+                        .flex()
+                        .flex_col()
+                        .children(files)
+                        .children(left),
+                )
+                .child(
+                    div()
+                        .pt_1()
+                        .flex()
+                        .justify_end()
+                        .gap_2()
+                        .child(button("discard", "Discard", false).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.discard_changes(cx)),
+                        ))
+                        .child(button("apply", "Apply", true).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.apply_changes(cx)),
+                        )),
+                ),
+        )
+    }
+}
+
+/// A path from the top of a repository on, as it is shown: with `/`.
+fn shown_path(path: &std::path::Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+/// What the card says of the tasks whose work was left out.
+fn left_out_lines(changes: &Changes) -> Vec<String> {
+    changes
+        .left_out
+        .iter()
+        .map(|(title, why)| format!("“{title}” was left out: {why}"))
+        .collect()
+}
+
+/// The files two tasks of the plan that may run side by side both name,
+/// as the card warns of them.
+fn shared_lines(proposal: &Proposal) -> Vec<String> {
+    proposal
+        .plan
+        .shared_files()
+        .into_iter()
+        .map(|(file, ids)| format!("{file} is changed by {} side by side", ids.join(" and ")))
+        .collect()
+}

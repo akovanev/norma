@@ -126,8 +126,8 @@ both (`default-members`).
     once (the same folders in another order are the same). Kept in
     `recent.json` beside the settings; `Store` writes it, newest turn
     wins. Blocking.
-  - `orchestration.rs` — how the orchestrator will hand out work (see
-    `docs/orchestrator-plan.md`; nothing runs it yet): for each kind of
+  - `orchestration.rs` — how the orchestrator hands out work (see
+    `docs/orchestrator-plan.md`; no conversation runs it yet): for each kind of
     work (`Work`: planner, simple, look, medium, hard, integrator) a
     default and a fallback model (`Slot`: as Norma starts it, none, or
     a `Pick` of either provider), and how many tasks of each provider
@@ -166,6 +166,20 @@ both (`default-members`).
     `clear_away` for what a run that never ended left (each run's folder
     names its repository), take the copies out of git and off the
     disk. Blocking.
+    `orchestration/integrate.rs` is a run's work put together and then
+    applied: `put_together` puts the patches of the tasks that were done,
+    in the order they ended, into one more copy (`whole`), each that does
+    not go in taken out again (`git::restore_tree`) and named
+    (`Changes::left_out`); the `Changes` are each file the whole differs
+    in from the folder as the run began (`git::changed_since`), with its
+    bytes before (`git::blob`) and after (`FileChange`). `apply` takes
+    each file as it is now (or as it is typed, for an open file with
+    unsaved changes) and gives back what came of it (`Applied`): one as
+    it was gets the run's text, one changed meanwhile is merged by three
+    ways (`git::merge_file`; changes on lines next to each other
+    collide) or left, and said why; a file the run deleted goes to the
+    Trash only if it is as it was; one already as the run had it is let
+    be. Blocking.
     `orchestration/route.rs` is the one place that says which models a
     piece of work is asked on (`route` → `Route`: `tries`, at most two,
     each once, and `passed`): the task's own choice or the default of
@@ -183,6 +197,30 @@ both (`default-members`).
     no model can be asked for fails when its turn comes. `stop` gives
     back the tasks running, to be stopped, and starts nothing more; a
     failure after it is not tried again.
+    `orchestration/run.rs` (and `run/tests.rs`) is a run:
+    `Provider::Orchestrator`'s side of a `Session` (`Backend::Run`),
+    started with `Options::run` (`Settings`: the setup, the models of
+    each provider as `Known`, owned, and where the copies go). What is
+    said to it is planned: a planner worker (the route of `Work::Planner`,
+    the conversation's model first) in the open folder, told
+    `plan::prompt`; its last words are read as a plan, the fallback
+    asked if they are none, and the plan said (`Said`, then
+    `Event::Planned(Proposal)`: the plan and each task's `Route`) before
+    the turn ends. `Session::run(chosen)` begins a turn of its own
+    (`Started`), takes the folder (`Room::open`; a plan not run for want
+    of a repository waits), and hands out tasks (`Schedule`), each to a
+    worker in a copy made with the patches of all it needs, told the
+    task and what the tasks it needs said; a task that only looks
+    keeps no patch, any other that changed nothing failed. When nothing
+    is left to start, what each task came to is said, the work is put
+    together (`put_together`) and said as `Event::Changed`, and the turn
+    ends; the copies are kept until another plan, `discard` or the
+    session's end. A worker's words are kept by block, in order,
+    and read together (`Role::words`). Each worker is an agent
+    (`planN-planner`,
+    `planN-taskM`), its words wrapped in `Event::Subagent`. On a thread
+    of its own, told through one channel (`Command`, and `Woke(n)` from
+    the workers).
   - `terminal.rs` and `terminal/` — a shell and the screen it draws on
     (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
     of its own per terminal; keys as the bytes a terminal sends; `folder()`
@@ -348,7 +386,14 @@ both (`default-members`).
     `assistant/orchestration.rs` is the sheet of the orchestrator's
     setup (a default and a fallback model for each kind of work, how
     many run at once, Reset to defaults) and the row ORCHESTRATION
-    that opens it.
+    that opens it, `assistant/plan.rs` is a conversation with the
+    orchestrator: choosing it (`choose_orchestrator`, the first row of
+    the menu of models) and `/orchestrate …`, what a run is given
+    (`run_settings`, `use_runs`), and the card of a plan that waits
+    over the message, with Run and Cancel, and the card of what a run
+    changed, with Discard and Apply. `run_changes.rs` is the workspace's
+    side of those changes: a file compared (`compare_run_change`) and
+    the changes applied (`apply_run`).
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -916,9 +961,10 @@ both (`default-members`).
   `tests/ui/assistant.rs` (`command_row`). Not in `menu_is_open`:
   the workspace's cover would swallow clicks in the message. Ollama
   takes no commands, so it has no menu.
-- **A tool runs only if Claude Code's own settings allow it or the user
-  clicked Allow or Allow all**: `--permission-prompt-tool stdio` is
-  always passed, never a flag or permission mode that skips
+- **A tool runs only if Claude Code's own settings allow it, the user
+  clicked Allow or Allow all, or a run answered it for a task's copy**
+  (`orchestration::run::answers_itself`, below): `--permission-prompt-tool
+  stdio` is always passed, never a flag or permission mode that skips
   permissions. A request nothing here answers is refused with an
   error, or Claude Code waits on it for ever. Allow hands back the
   input as it was asked (`updatedInput`).
@@ -989,6 +1035,28 @@ both (`default-members`).
   What git keeps of a copy under `.git/worktrees/norma-…` is no news to
   the sidebar (`is_status_file`, `git::RUN_COPY`), or each task's
   `git add` would have git asked again.
+- **A run's workers die with its session, at once** (`Run::drop` drops
+  them, held in `Workers` where it reaches them, before telling the
+  thread to end): closing a conversation or quitting must not leave a
+  Claude Code working in a copy; one started while the session was
+  being dropped is dropped as it is started (`hire`, under the
+  workers' lock). A worker is known by its own number,
+  never by its task (a task tried again keeps its id), and is let go
+  as its end is taken; news of one no longer known is passed over. A
+  copy is named by the task's place and try (`tN-M`), never its id.
+- **A run answers only what touches a task's copy** (`answers_itself`):
+  every tool of Ollama's (they reach nothing outside the folder they
+  are given), and of Claude Code's only `Read`, `Edit`, `Write` (and
+  `MultiEdit`) whose `file_path`, written in full with no `..`, is in
+  the copy once its links are followed (`inside`; a link that leads
+  nowhere is not taken); never what may hold secrets, which is passed
+  up as `Asks::Secret`, nor anything through `.git` (a copy's `.git`
+  names the repository Norma's own git runs in it with). Everything else (Bash above all) is
+  asked of the user under a key of the run's own (`orchestrator-ask-N`,
+  mapped back to the worker and its request), answered or allowed by
+  all as asked, and withdrawn if the worker ends first. A refusal ends
+  the task, not tried again. The planner's questions are all passed
+  up. A task's worker is given a `Leave` of its own, never the user's.
 - **What is allowed is what is shown.** While a card asks it shows the
   path in full and all the tool was given (`ToolCard::asked`), in a box
   that scrolls when it is long; only afterwards is it cut. In its head a
@@ -1158,6 +1226,57 @@ both (`default-members`).
   may hold a token) is never read**, and claude.ai's connectors never
   connected to (`neverConnected`) are left out, as its `/mcp` leaves
   them. A plugin's are under Plugins by `source`, not `scope`.
+- **A conversation with the orchestrator is one with
+  `Provider::Orchestrator`** (`assistant/plan.rs`), never a provider
+  switched under a conversation that said something: Orchestrator, the
+  first row of the menu of models (`MenuRow::Orchestrator`; the menu
+  opens upwards, so the rows the tests click from the bottom stay put),
+  makes the conversation shown one if nothing was said in it, else
+  opens a new one; `/orchestrate …` typed to Claude Code or Ollama
+  opens one and says the rest to it (taken in `send`, first). A model
+  of Claude Code's chosen in it is its planner (`set_model`), and its
+  label is `Orchestrator · <model>`. It is started as any provider (by
+  the first message, `start`), given `run_settings` (the setup, the
+  models each provider is known to offer, `Known`, and where runs keep
+  their copies) and told them again before each plan and at Run
+  (`set_run_settings`), so a run goes by the setup as it is then; the
+  models are asked as it starts. **The plan waits on a card over the
+  message** (`Chat::plan`, from `Event::Planned`; not a part of the
+  conversation, whose own words already say the plan, and never kept):
+  each task with its kind and the models it would be asked on, and the
+  files two tasks side by side both name; Run (`run_plan`) and Cancel
+  (`cancel_plan`, which stops the session's proposed plan and says so).
+  A message sent meanwhile is a new plan, and the card goes. Once Run
+  is clicked the card is not drawn; a run that could not begin (no
+  repository: its turn fails) leaves it waiting again, any other end
+  takes it away. The buttons note where they were painted
+  (`plan_buttons`), and `tests/ui/orchestrating.rs` clicks them there
+  (`plan_button`). Only `main.rs` says where runs keep their copies
+  (`use_runs`, which clears away what runs that never ended left,
+  listing them first); elsewhere they go into the temp folder.
+- **What a run changed reaches the folder only by Apply, and never over
+  what the user did** (`ui/run_changes.rs`, `integrate::apply`). The
+  card of the changes (`Chat::changes`, from `Event::Changed`, drawn
+  over the message as the plan's is; never kept) lists each file with
+  A, M or D, a click on which shows it compared (`compare_change` →
+  `AssistantEvent::Compare` → a comparison of the two texts given,
+  `DiffSource::given`, titled `<name> ↔ Run`, which git's refresh
+  leaves alone), and the tasks whose work was left out; Discard lets
+  the changes and the copies go. Apply (`AssistantEvent::Apply`, one
+  at a time, `applying`) is done by the workspace as a discard is:
+  `hold_writes` on the files, `writes_settled`, the unsaved text of
+  those open taken as they are now, `integrate::apply` on a background
+  thread (deleting through the sidebar's `trash`, which the UI test
+  makes a plain delete), then `drop_changes` only for the open files
+  that were written (what was typed is merged in what was written),
+  `read_again` for every file written, `release_writes`, the tree and
+  git refreshed, and what came of each file said in the conversation
+  (`applied`), the copies let go. A file left (changed meanwhile where
+  the run changed it, or made, or deleted meanwhile) is not touched,
+  and its unsaved text stays; so does that of a file typed in while
+  the changes were applied (its revision moved), which is not read
+  again. The buttons are clicked where they were
+  painted (`changes_button`).
 - **What can be done to a server is on its row** (`Server::changes`,
   each button `SERVER_BUTTON_WIDTH` wide, clicked by position in
   `tests/ui/servers.rs`, `click_row_button`): Connect for one turned
@@ -1805,11 +1924,40 @@ The first click of a double click follows the link. The model chosen, the panel'
   Deny too. The menu of providers opens where it was clicked, partly
   over the ×. In a list of sessions dragged narrow the row's name is
   cut.
-- Orchestration: only its setup, the reading of a plan, the routing,
-  the schedule and the tools that let a model of Ollama's change files
-  are built (steps 1 to 5 of `docs/orchestrator-plan.md`), as model
-  code with its tests; nothing in the window uses the last four yet,
-  no planner is asked, and no run can be started. The tools that
+- Orchestration: built to the run (steps 1 to 7 of
+  `docs/orchestrator-plan.md`); the run is model code with its tests,
+  against a script standing in for Claude Code and a server for
+  Ollama. A real planner (Haiku, through Claude Code 2.1) was asked
+  once from a probe and made a plan that was read; no real task was
+  ever run by it. It is started from a conversation and its plan shown
+  on a card (step 8), and its changes compared and applied or let go
+  (step 9), only in the headless window, in the dark colours, against
+  the stand-ins. What collides between tasks is left out, named on the
+  card, not settled: the integrator is the next step. Apply is all or
+  nothing that can be (no file by file); an open file typed in while
+  the changes were being applied keeps what was typed and is not read
+  again, so its next save finds the file changed on disk and asks
+  (`revision_of`). A file the run changed outside the open folder (in the
+  rest of its repository) is applied there too. A comparison shows no
+  binary file, and is not read again if the file changes. The rows of
+  the card are compared by a click (tested by calling `compare_change`). A task's model can't be changed on the card (only in the
+  setup, before Run); the card has no keys. A kept conversation with
+  the orchestrator keeps what was said, not a plan that waited. The
+  files the summary names are drawn as links into the open folder,
+  where they are not yet. `/orchestrate` is not in the menu of
+  commands. Two tasks side by side that both change one
+  file are put together only when a third needs both (three ways, in
+  its copy); where they collide, that task fails, until the
+  integrator. A planner may make a task need nothing that should
+  need another (Haiku made the tests of a new function apart from it). Its thread makes
+  the copies and reads the patches itself, so Stop and answers wait
+  while git does. The planner and the tasks that look are given
+  `Read` and `Bash` and no MCP server (`--tools`, `--strict-mcp-config`;
+  read back from the real 2.1's `init`), asking about commands as
+  Claude Code's settings say; a worker's own subagents are passed over. A worker's tokens
+  are of its last call. What the copies left after a quit or a crash
+  is cleared away as the app starts (`use_runs`), which was only
+  compile-checked from `main.rs`. The tools that
   change files were tried from a probe with the real qwen3.6 and
   qwen4 on one small task each (read, one edit, a new file: both did
   it right in about 20 s), never in the window. There is no tool that
@@ -1819,7 +1967,7 @@ The first click of a double click follows the link. The model chosen, the panel'
   copy is a whole checkout, and the untracked files are copied whole,
   however large. Copies are made one after another by whoever calls,
   and whether git takes several made at once in one repository was
-  not tried. `clear_away` is not called anywhere yet. The fallback is tried once, never a third model. A plan is
+  not tried. The fallback is tried once, never a third model. A plan is
   read from answers written for the tests, never yet from a real
   planner's; whether Claude Code keeps to the shape it is asked for
   is not known. The menu of a place lists every model Claude Code

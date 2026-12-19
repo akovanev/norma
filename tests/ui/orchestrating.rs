@@ -1,0 +1,417 @@
+//! A conversation with the orchestrator: chosen in the menu of models, or
+//! begun by `/orchestrate …`; a plan made and shown on a card over the
+//! message, let go with Cancel, and another run with Run, its tasks in
+//! the Agents list, one opened in a tab of its own, the folder untouched.
+
+#[cfg(unix)]
+use std::path::Path;
+
+#[cfg(unix)]
+use norma::{
+    app::actions::ToggleSessions,
+    ui::assistant::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, MENU_ROW_HEIGHT},
+};
+
+#[cfg(unix)]
+use crate::{
+    assistant::{MODEL, SEND, is_busy, ollama, place, titles, transcript},
+    harness::{ASSISTANT_WIDTH, TEXT_LEFT, Ui, line_y},
+};
+
+/// The window is 560 tall; the first tab of the assistant is under the
+/// menu bar.
+#[cfg(unix)]
+const WINDOW_HEIGHT: f32 = 560.;
+#[cfg(unix)]
+const FIRST_TAB: (f32, f32) = (30., 28. + 15.);
+
+/// `text` as a word of the shell, whatever is in it.
+#[cfg(unix)]
+fn quoted(text: &str) -> String {
+    format!("'{}'", text.replace('\'', "'\\''"))
+}
+
+/// Stands in for Claude Code: offers three models; asked to plan, it
+/// plans two tasks that both name `x.txt`; as the worker of the first
+/// it waits for `go` in `shared`, then makes `a.txt`; of the second it
+/// makes `b.txt` at once.
+#[cfg(unix)]
+fn claude(shared: &Path) -> String {
+    // As Claude Code writes the answer: the plan, in a fenced block, is
+    // the text of one block, written out as JSON.
+    let planned = r#"{"type":"assistant","message":{"id":"p1","content":[{"type":"text","text":"```json\n{\"summary\":\"Two files.\",\"tasks\":[{\"id\":\"a\",\"title\":\"Write a\",\"task\":\"Do TASK-A.\",\"kind\":\"medium\",\"files\":[\"x.txt\"]},{\"id\":\"b\",\"title\":\"Write b\",\"task\":\"Do TASK-B.\",\"kind\":\"medium\",\"files\":[\"x.txt\"]}]}\n```"}]}}"#;
+    let shared = shared.to_string_lossy();
+    format!(
+        r#"
+say() {{ printf '%s\n' "{{\"type\":\"assistant\",\"message\":{{\"id\":\"$1\",\"content\":[{{\"type\":\"text\",\"text\":\"$2\"}}]}}}}"; }}
+done_turn() {{ echo '{{"type":"result","subtype":"success","is_error":false}}'; }}
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"norma-initialize","response":{{"commands":[],"models":[{{"value":"opus","displayName":"Opus 5.5"}},{{"value":"sonnet","displayName":"Sonnet 5.5"}},{{"value":"haiku","displayName":"Haiku 5.5"}}]}}}}}}' ;;
+    *'"type":"user"'*)
+      case "$line" in
+        *'Split the request above into tasks'*) printf '%s\n' {planned}; done_turn ;;
+        *'Do TASK-A.'*)
+          i=0; while [ ! -f '{shared}/go' ] && [ $i -lt 400 ]; do sleep 0.05; i=$((i+1)); done
+          echo a > a.txt; say a "Made a."; done_turn ;;
+        *'Do TASK-B.'*) echo b > b.txt; say b "Made b."; done_turn ;;
+        *) say x "Hello."; done_turn ;;
+      esac ;;
+  esac
+done
+"#,
+        planned = quoted(planned),
+    )
+}
+
+#[cfg(unix)]
+fn plan_rows(ui: &mut Ui) -> Option<Vec<String>> {
+    ui.assistant(|assistant, _, _| assistant.plan_rows())
+}
+
+#[cfg(unix)]
+fn label(ui: &mut Ui) -> String {
+    ui.assistant(|assistant, _, _| assistant.model_label())
+}
+
+/// Clicks the card's button `name` where it was painted.
+#[cfg(unix)]
+fn click_plan(ui: &mut Ui, name: &str) {
+    let at = ui
+        .assistant(|assistant, _, _| assistant.plan_button(name))
+        .unwrap_or_else(|| panic!("the plan's {name}"));
+    ui.click(at.0, at.1);
+}
+
+/// Says `text` to the conversation shown, and waits for its plan.
+#[cfg(unix)]
+fn ask_for_plan(ui: &mut Ui, text: &str) -> Vec<String> {
+    ui.type_text(text);
+    ui.key("enter");
+    let start = std::time::Instant::now();
+    while plan_rows(ui).is_none() {
+        if start.elapsed() > std::time::Duration::from_secs(10) {
+            panic!("no plan: {:#?} label {}", transcript(ui), label(ui));
+        }
+        ui.wait_until("a moment", |_| true);
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    plan_rows(ui).unwrap()
+}
+
+#[cfg(unix)]
+pub fn planned_and_run() {
+    let mut ui = Ui::new("orchestrating");
+    let root = ui.project();
+    ui.git(&root, &["init", "--quiet"]);
+    ui.git(&root, &["add", "--all"]);
+    ui.git(&root, &["commit", "--quiet", "--message", "first"]);
+    let shared = std::env::temp_dir().join(format!(
+        "norma-ui-orchestrating-marks-{}",
+        std::process::id()
+    ));
+    std::fs::remove_dir_all(&shared).ok();
+    std::fs::create_dir_all(&shared).unwrap();
+    let script = claude(&shared);
+    let server = ollama();
+    ui.assistant(|assistant, _, _| {
+        assistant.set_claude_program("/bin/sh", &["-c", &script]);
+        assistant.set_ollama_host(&server);
+    });
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+
+    // The orchestrator is the first row of the menu of models, over the
+    // providers; chosen where nothing was said, it is this conversation.
+    let model = place(&mut ui, MODEL);
+    ui.click(model.0, model.1);
+    ui.wait_until("the models", |ui| {
+        ui.assistant(|assistant, _, _| assistant.models_are_settled())
+    });
+    let rows = ui
+        .assistant(|assistant, _, _| assistant.menu())
+        .unwrap()
+        .len();
+    ui.screenshot("menu");
+    ui.click(
+        model.0 + 40.,
+        model.1 - 1. - 4. - MENU_ROW_HEIGHT * (rows as f32 - 0.5),
+    );
+    assert_eq!(label(&mut ui), "Orchestrator");
+    assert_eq!(titles(&mut ui), ["New chat"]);
+    ui.screenshot("welcome");
+
+    // A plan, on its card: each task with the model that would do it,
+    // then the one after it, and the file both would change side by
+    // side. Cancel lets it go.
+    let plan = ask_for_plan(&mut ui, "Build it.");
+    assert_eq!(
+        plan,
+        [
+            "1. Write a · medium · Sonnet 5.5 → Opus 5.5",
+            "2. Write b · medium · Sonnet 5.5 → Opus 5.5",
+            "x.txt is changed by a and b side by side",
+        ]
+    );
+    assert!(!is_busy(&mut ui));
+    ui.screenshot("plan");
+    click_plan(&mut ui, "cancel");
+    assert_eq!(plan_rows(&mut ui), None);
+    assert_eq!(
+        transcript(&mut ui).last().map(String::as_str),
+        Some("note: The plan was let go.")
+    );
+
+    // Another, run: its tasks are agents of the conversation, at work.
+    ask_for_plan(&mut ui, "Build it again.");
+    click_plan(&mut ui, "run");
+    assert_eq!(plan_rows(&mut ui), None);
+    // Under the conversation's own row: the first at work, the second
+    // done.
+    ui.wait_until("the tasks at work", |ui| {
+        ui.assistant(|assistant, _, cx| assistant.agent_rows(cx))
+            == [
+                "● Build it. | Orchestrator · 0s",
+                "  ● Write a | Sonnet 5.5 · 0s",
+                "  ✓ Write b | Sonnet 5.5 · 0s",
+            ]
+    });
+    assert!(is_busy(&mut ui));
+    ui.screenshot("running");
+
+    // The task at work opens in a tab of its own from the Agents list,
+    // which shows what it was told.
+    ui.action(ToggleSessions);
+    ui.assistant(|assistant, _, cx| {
+        if !assistant.agents_are_open() {
+            assistant.toggle_agents(cx);
+        }
+    });
+    let rows = ui.assistant(|assistant, _, cx| assistant.agent_rows(cx));
+    let at = rows.iter().position(|row| row.contains("Write a")).unwrap();
+    ui.screenshot("agents");
+    let y =
+        WINDOW_HEIGHT - AGENTS_BOTTOM_PADDING - AGENT_ROW_HEIGHT * ((rows.len() - at) as f32 - 0.5);
+    // In a window this narrow the sessions are 140 wide.
+    // A click chooses the row; a double click opens its tab.
+    ui.click(60., y);
+    assert_eq!(
+        ui.assistant(|assistant, _, cx| assistant.chosen_agent(cx)),
+        Some(at)
+    );
+    ui.double_click(60., y);
+    ui.action(ToggleSessions);
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
+    assert!(
+        transcript(&mut ui)
+            .iter()
+            .any(|line| line.contains("Do TASK-A.")),
+        "{:#?}",
+        transcript(&mut ui)
+    );
+    ui.screenshot("task-tab");
+
+    // Let go on, the run says what each task came to; the folder is as
+    // it was.
+    std::fs::write(shared.join("go"), "").unwrap();
+    ui.click(FIRST_TAB.0, FIRST_TAB.1);
+    ui.wait_until("the run's end", |ui| !is_busy(ui));
+    let said = transcript(&mut ui);
+    let summary = said
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("answer: **"))
+        .unwrap();
+    assert!(
+        summary.starts_with("answer: **2 of 2 tasks done.**"),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("✓ Write a (Sonnet 5.5): `a.txt`"),
+        "{summary}"
+    );
+    assert!(!root.join("a.txt").exists());
+    assert!(!root.join("b.txt").exists());
+    ui.screenshot("done");
+
+    // `/orchestrate …` typed to Claude Code begins a conversation with
+    // the orchestrator, and says the rest to it.
+    ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    assert_eq!(label(&mut ui), "Claude Code");
+    let plan = ask_for_plan(&mut ui, "/orchestrate Build it once more.");
+    assert_eq!(plan.len(), 3);
+    assert_eq!(label(&mut ui), "Orchestrator");
+    assert_eq!(
+        titles(&mut ui),
+        ["Build it.", "Write a", "New chat", "Build it once more."]
+    );
+    ui.assistant(|assistant, _, cx| assistant.cancel_plan(cx));
+    std::fs::remove_dir_all(&shared).ok();
+}
+
+/// Stands in for Claude Code whose plan changes the project four ways:
+/// a line put at the end of `notes.txt`, the first line of `README.md`
+/// changed, `b.txt` made and `tabs.go` deleted, a task each.
+#[cfg(unix)]
+fn claude_changes() -> String {
+    let task = |id: &str, word: &str| {
+        format!(
+            r#"{{\"id\":\"{id}\",\"title\":\"Task {id}\",\"task\":\"Do {word}.\",\"kind\":\"medium\"}}"#
+        )
+    };
+    let tasks = [
+        task("notes", "TASK-NOTES"),
+        task("readme", "TASK-README"),
+        task("new", "TASK-NEW"),
+        task("gone", "TASK-GONE"),
+    ]
+    .join(",");
+    let planned = format!(
+        r#"{{"type":"assistant","message":{{"id":"p1","content":[{{"type":"text","text":"```json\n{{\"summary\":\"Four changes.\",\"tasks\":[{tasks}]}}\n```"}}]}}}}"#
+    );
+    format!(
+        r##"
+say() {{ printf '%s\n' "{{\"type\":\"assistant\",\"message\":{{\"id\":\"$1\",\"content\":[{{\"type\":\"text\",\"text\":\"$2\"}}]}}}}"; }}
+done_turn() {{ echo '{{"type":"result","subtype":"success","is_error":false}}'; }}
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"norma-initialize","response":{{"commands":[],"models":[{{"value":"opus","displayName":"Opus 5.5"}},{{"value":"sonnet","displayName":"Sonnet 5.5"}},{{"value":"haiku","displayName":"Haiku 5.5"}}]}}}}}}' ;;
+    *'"type":"user"'*)
+      case "$line" in
+        *'Split the request above into tasks'*) printf '%s\n' {planned}; done_turn ;;
+        *'Do TASK-NOTES.'*) echo "by the run" >> notes.txt; say n "Added a line."; done_turn ;;
+        *'Do TASK-README.'*) awk 'NR==1{{print "# Norma, by the run"; next}}{{print}}' README.md > r.tmp && mv r.tmp README.md
+          say r "Renamed it."; done_turn ;;
+        *'Do TASK-NEW.'*) echo b > b.txt; say b "Made b."; done_turn ;;
+        *'Do TASK-GONE.'*) rm -f tabs.go; say g "Deleted it."; done_turn ;;
+        *) say x "Hello."; done_turn ;;
+      esac ;;
+  esac
+done
+"##,
+        planned = quoted(&planned),
+    )
+}
+
+#[cfg(unix)]
+fn changes_rows(ui: &mut Ui) -> Option<Vec<String>> {
+    ui.assistant(|assistant, _, _| assistant.changes_rows())
+}
+
+/// Clicks the button `name` of the card of what a run changed, where it
+/// was painted.
+#[cfg(unix)]
+fn click_changes(ui: &mut Ui, name: &str) {
+    let at = ui
+        .assistant(|assistant, _, _| assistant.changes_button(name))
+        .unwrap_or_else(|| panic!("the changes' {name}"));
+    ui.click(at.0, at.1);
+}
+
+/// Runs a plan asked for with `text`, and waits for what it changed.
+#[cfg(unix)]
+fn run_for_changes(ui: &mut Ui, text: &str) -> Vec<String> {
+    ask_for_plan(ui, text);
+    click_plan(ui, "run");
+    ui.wait_until("what the run changed", |ui| {
+        changes_rows(ui).is_some() && !is_busy(ui)
+    });
+    changes_rows(ui).unwrap()
+}
+
+#[cfg(unix)]
+pub fn changes_applied_and_discarded() {
+    let mut ui = Ui::new("orchestrating-changes");
+    let root = ui.project();
+    ui.git(&root, &["init", "--quiet"]);
+    ui.git(&root, &["add", "--all"]);
+    ui.git(&root, &["commit", "--quiet", "--message", "first"]);
+    let script = claude_changes();
+    ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", &script]));
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+
+    // What the run changed waits on a card: each file, as git says it.
+    let rows = run_for_changes(&mut ui, "Change things.");
+    assert_eq!(rows, ["M README.md", "A b.txt", "M notes.txt", "D tabs.go"]);
+    ui.screenshot("changes");
+    // A file compared: as it was, and as the run made it.
+    ui.assistant(|assistant, _, cx| assistant.compare_change(2, cx));
+    assert_eq!(ui.tab_titles(), ["notes.txt ↔ Run"]);
+    ui.wait_until("the comparison", |ui| {
+        ui.diff_rows()
+            .is_some_and(|rows| rows.first().is_some_and(|row| !row.starts_with('!')))
+    });
+    let rows = ui.diff_rows().unwrap();
+    // The one line put in; nothing taken out.
+    let changed: Vec<&String> = rows
+        .iter()
+        .filter(|row| row.starts_with(['+', '-']))
+        .collect();
+    assert_eq!(changed, ["+by the run"]);
+    ui.screenshot("compared");
+
+    // Meanwhile: README.md is changed on disk where the run changed it,
+    // and notes.txt is open, with something typed at its top.
+    let readme = "# Mine\n\n\tindented with a tab\nlast line";
+    std::fs::write(root.join("README.md"), readme).unwrap();
+    ui.click_row("notes.txt");
+    // Into its first line, beside the assistant, and to the line's start.
+    ui.click(ASSISTANT_WIDTH + TEXT_LEFT + 60., line_y(0));
+    ui.key("home");
+    ui.type_text("TYPED ");
+    assert!(ui.is_dirty(&root.join("notes.txt")));
+
+    // Applied: what was typed and the run's line are both in notes.txt,
+    // shown and on disk; README.md is left as it is, and said so; b.txt
+    // is made and tabs.go put in the Trash.
+    click_changes(&mut ui, "apply");
+    ui.wait_until("the changes applied", |ui| {
+        transcript(ui)
+            .last()
+            .is_some_and(|line| line.contains("Applied:"))
+    });
+    assert_eq!(
+        transcript(&mut ui).last().unwrap(),
+        "error: Applied: 2 files written, 1 put in the Trash. Merged with what was there: \
+         notes.txt. Left as they are: README.md: It was changed meanwhile where the run \
+         changed it too."
+    );
+    assert_eq!(changes_rows(&mut ui), None);
+    let notes = std::fs::read_to_string(root.join("notes.txt")).unwrap();
+    assert!(notes.starts_with("TYPED note 1 "), "{notes}");
+    assert!(notes.ends_with("\nby the run\n"));
+    ui.wait_until("notes.txt read again", |ui| {
+        !ui.is_dirty(&root.join("notes.txt"))
+    });
+    let lines = ui.lines();
+    assert!(lines[0].starts_with("TYPED note 1 "));
+    assert!(lines.iter().any(|line| line == "by the run"));
+    assert_eq!(
+        std::fs::read_to_string(root.join("README.md")).unwrap(),
+        readme
+    );
+    assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "b\n");
+    assert!(!root.join("tabs.go").exists());
+    ui.screenshot("applied");
+
+    // Another run's changes let go: nothing in the folder changes. The
+    // keyboard goes back to the message, in its box over the buttons.
+    let notes = std::fs::read_to_string(root.join("notes.txt")).unwrap();
+    ui.click(100., SEND.1 - 40.);
+    let rows = run_for_changes(&mut ui, "Change things again.");
+    assert!(rows.contains(&"M notes.txt".to_string()), "{rows:#?}");
+    click_changes(&mut ui, "discard");
+    assert_eq!(changes_rows(&mut ui), None);
+    assert_eq!(
+        transcript(&mut ui).last().map(String::as_str),
+        Some("note: What the run changed was let go.")
+    );
+    assert_eq!(
+        std::fs::read_to_string(root.join("notes.txt")).unwrap(),
+        notes
+    );
+}

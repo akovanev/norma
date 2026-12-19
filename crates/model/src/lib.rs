@@ -20,6 +20,7 @@ pub mod history;
 pub mod markdown;
 pub mod mermaid;
 pub mod openapi;
+pub mod orchestration;
 pub mod paths;
 pub mod recent;
 pub mod session;

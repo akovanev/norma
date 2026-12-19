@@ -16,6 +16,7 @@ mod effort;
 pub mod export;
 mod history;
 mod markdown;
+mod orchestration;
 mod pictures;
 mod selection;
 mod servers;
@@ -40,6 +41,12 @@ use gpui::{
 pub use self::agents::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT};
 pub use self::commands::COMMAND_ROWS;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
+pub use self::orchestration::{
+    AT_ONCE_BUTTON_WIDTH, AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT,
+    ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT,
+    ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
+    WORK_ROW_HEIGHT,
+};
 pub use self::servers::{
     SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
 };
@@ -402,6 +409,12 @@ pub struct AssistantPanel {
     /// with the Claude Code it asks, and the keyboard focus of its filter.
     servers: Option<servers::ServersSheet>,
     servers_focus: FocusHandle,
+    /// The sheet of the orchestrator's setup, open over the assistant
+    /// (`orchestration.rs`), the keyboard focus it takes, and the setup
+    /// with where it is kept.
+    orchestration: Option<orchestration::OrchestrationSheet>,
+    orchestration_focus: FocusHandle,
+    orchestration_kept: orchestration::SetupKept,
     /// A selection is being dragged out in the message.
     selecting: bool,
     /// A selection is being dragged out in what was said.
@@ -481,6 +494,9 @@ impl AssistantPanel {
             focus: cx.focus_handle(),
             servers: None,
             servers_focus: cx.focus_handle(),
+            orchestration: None,
+            orchestration_focus: cx.focus_handle(),
+            orchestration_kept: orchestration::SetupKept::default(),
             selecting: false,
             selecting_text: false,
             spots: Spots::default(),
@@ -3286,6 +3302,7 @@ impl Render for AssistantPanel {
         self.spots.borrow_mut().clear();
         self.refresh_commands(cx);
         self.drop_stale_servers(window, cx);
+        self.drop_stale_orchestration(window, cx);
         let panel = div()
             .size_full()
             .flex()
@@ -3309,6 +3326,12 @@ impl Render for AssistantPanel {
         // what was said and of the message.
         if self.shown_servers().is_some() {
             return panel.child(self.render_servers(window, cx)).children(menu);
+        }
+        // So is the setup of the orchestrator.
+        if self.shown_orchestration().is_some() {
+            return panel
+                .child(self.render_orchestration(window, cx))
+                .children(menu);
         }
         let Some(chat) = self.shown() else {
             return panel;

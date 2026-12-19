@@ -538,6 +538,7 @@ impl AssistantPanel {
             .border_t_1()
             .border_color(theme.border)
             .child(self.render_servers_entry(cx))
+            .child(self.render_orchestration_entry(cx))
             .child(div().h(px(1.)).mx_2().my_1().bg(theme.border))
             .child(heading)
             .children(rows)

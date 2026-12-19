@@ -118,6 +118,18 @@ both (`default-members`).
     once (the same folders in another order are the same). Kept in
     `recent.json` beside the settings; `Store` writes it, newest turn
     wins. Blocking.
+  - `orchestration.rs` — how the orchestrator will hand out work (see
+    `docs/orchestrator-plan.md`; nothing runs it yet): for each kind of
+    work (`Work`: planner, simple, look, medium, hard, integrator) a
+    default and a fallback model (`Slot`: as Norma starts it, none, or
+    a `Pick` of either provider), and how many tasks of each provider
+    run at once (1 to 8; 3 for Claude Code and 1 for Ollama as it
+    starts). What is not set is worked out from the models offered when
+    asked (`Setup::resolve`): Claude Code's own names `opus`, `sonnet`,
+    `haiku`, which it takes whatever it offers, and Ollama's first newer
+    model (by name). Kept in `orchestration.json` beside the settings,
+    only what was set; `Store` writes it, newest turn wins. Whatever the
+    file, an answer, not a panic. Blocking.
   - `terminal.rs` and `terminal/` — a shell and the screen it draws on
     (the `alacritty_terminal` crate: pty, ConPTY, the grid), with a thread
     of its own per terminal; keys as the bytes a terminal sends; `folder()`
@@ -272,7 +284,11 @@ both (`default-members`).
     (`open_agent_tab`), `assistant/effort.rs` is the button beside the model's that
     says how hard it is to think, and its menu, `assistant/servers.rs`
     is the sheet of MCP servers over the assistant, the Claude Code it
-    asks, and the row of the list of sessions that opens it.
+    asks, and the row of the list of sessions that opens it,
+    `assistant/orchestration.rs` is the sheet of the orchestrator's
+    setup (a default and a fallback model for each kind of work, how
+    many run at once, Reset to defaults) and the row ORCHESTRATION
+    that opens it.
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -955,7 +971,7 @@ both (`default-members`).
 - **The agents at work are listed in two places**
   (`agent_lines`: for each active conversation, in the order of the
   tabs, its model, then its agents as a tree): Agents, the last thing
-  of the list of sessions, under a line and MCP SERVERS (`render_agents`; shut as the
+  of the list of sessions, under a line, MCP SERVERS and ORCHESTRATION (`render_agents`; shut as the
   app starts, its heading says how many are at work), lists every
   conversation; the menu of the button that counts them, the first of
   those at the right of the row under the message, lists only the
@@ -1000,7 +1016,7 @@ both (`default-members`).
   chosen last.
 - **The MCP servers are Claude Code's, asked and changed through it,
   never run or written here.** MCP SERVERS, a row at the bottom of the
-  list of sessions, under the line and over Agents (`render_servers_entry`,
+  list of sessions, under the line and over ORCHESTRATION, a line and Agents (`render_servers_entry`,
   drawn by `render_agents`; `SERVERS_ENTRY_HEIGHT`, through
   `sessions_height`, clicked from the bottom of the window in
   `tests/ui/servers.rs`), and `/mcp` typed to
@@ -1019,6 +1035,33 @@ both (`default-members`).
   menu is the sheet's own, `deferred`, put away by a press anywhere in
   the sheet, not in `menu_is_open`): Ollama runs none, and the sheet
   says so, starting nothing.
+- **The setup of the orchestrator is a sheet like the servers'**
+  (`assistant/orchestration.rs`): ORCHESTRATION, a row under MCP
+  SERVERS and over the line and Agents (`render_orchestration_entry`,
+  drawn by `render_agents`; `ORCHESTRATION_ENTRY_HEIGHT`, through
+  `sessions_height`, clicked from the bottom of the window in
+  `tests/ui/orchestration.rs`; MCP SERVERS is clicked over it), opens
+  it over the assistant in place of what was said and the message;
+  only one of the two sheets is open at a time. Opening it asks the
+  providers for their models (`ask_models`, as the menu of models
+  does: a Claude Code in the temp folder, ended at once) and starts
+  nothing else. Its key context `OrchestrationSheet` swallows what
+  edits the message or the file; Escape puts the menu of models away,
+  then the sheet; a press in the sheet puts the menu away; another
+  conversation shown and `leave` put the sheet away. The menu of a
+  place (`deferred`, at the click, the sheet's own, not in
+  `menu_is_open`) lists Norma's choice, None for a fallback, then each
+  provider's models (newer first) or why it has none; every row is
+  `MENU_ROW_HEIGHT` tall. A model not offered now is greyed on its
+  button, named as it was when chosen. **A choice is kept as it is
+  made, for the whole app; nothing is changed until what was kept has
+  been read** (`SetupKept::loaded`), or a setup of one choice would
+  replace it. Only `main.rs` says where it is kept
+  (`use_orchestration`), so the UI test never reads or writes the
+  user's (it uses a file of its own in the temp folder). The rows,
+  their two buttons, − and +, and Reset are clicked by position in
+  `tests/ui/orchestration.rs` (`WORK_ROW_HEIGHT`,
+  `WORK_BUTTON_WIDTH`, `AT_ONCE_ROW_HEIGHT`…).
 - **The sheet has a Claude Code of its own** (`ServersSheet::session`,
   `start_servers`): started in the open folder as the sheet opens,
   with nothing said to it (no turn, no tokens), ended as the sheet is
@@ -1683,6 +1726,13 @@ The first click of a double click follows the link. The model chosen, the panel'
   Deny too. The menu of providers opens where it was clicked, partly
   over the ×. In a list of sessions dragged narrow the row's name is
   cut.
+- Orchestration: only its setup is built (steps 1 and 2 of
+  `docs/orchestrator-plan.md`); nothing reads it yet, and no run can
+  be started. The menu of a place lists every model Claude Code
+  offers, older ones too, with no search; one opened near the bottom
+  of the window is moved up to fit. Only seen in the headless window,
+  in the dark colours; the real Claude Code's list of models was read
+  from a probe, not through the sheet by hand.
 - Export: only what was asked and answered, with no date and no name
   of the model. Pictures are not exported (a message of pictures alone
   is "(a picture)"; pictures said with words are left out without a

@@ -22,6 +22,7 @@ mod harness;
 mod highlighting;
 mod menus;
 mod navigating;
+mod orchestration;
 mod preview_scroll;
 mod previewing;
 mod recent;
@@ -352,6 +353,11 @@ fn main() {
         (
             "assistant: the MCP servers, connected, disconnected and signed in to",
             servers::listed,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: the orchestration's models, chosen and kept",
+            orchestration::set_up,
         ),
         (
             "assistant: links to files, lines and names in the code",

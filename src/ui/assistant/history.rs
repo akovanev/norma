@@ -132,6 +132,7 @@ impl AssistantPanel {
         self.history_error = None;
         // The sheet of MCP servers asks a Claude Code in this folder.
         self.servers = None;
+        self.orchestration = None;
         // What was allowed was allowed while this was open, and the
         // commands said were this folder's.
         self.leave.forget();

@@ -752,12 +752,19 @@ fn shown_path(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// What the card says of the tasks whose work was left out.
+/// What the card says of the tasks whose work collided: put in by the
+/// integrator, or left out.
 fn left_out_lines(changes: &Changes) -> Vec<String> {
     changes
-        .left_out
+        .settled
         .iter()
-        .map(|(title, why)| format!("“{title}” was left out: {why}"))
+        .map(|title| format!("“{title}” collided, and was put in by the integrator"))
+        .chain(
+            changes
+                .left_out
+                .iter()
+                .map(|(title, why)| format!("“{title}” was left out: {why}")),
+        )
         .collect()
 }
 

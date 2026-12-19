@@ -781,9 +781,11 @@ pub fn apply_patch(at: &Path, patch: &[u8]) -> io::Result<()> {
 }
 
 /// Puts the work tree at `at` back as the tree `tree` has it, its index
-/// too: what a patch that did not go in left is taken away (files it made
-/// as well). Blocking.
+/// too: what a patch that did not go in left is taken away, and so is
+/// every file made since that git does not ignore, staged or not (staged
+/// first, so that the reset takes it away). Blocking.
 pub fn restore_tree(at: &Path, tree: &str) -> io::Result<()> {
+    done(git(at).args(["add", "--all"]))?;
     done(git(at).args(["read-tree", "--reset", "-u", tree]))
 }
 

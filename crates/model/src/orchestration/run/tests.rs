@@ -103,6 +103,17 @@ while IFS= read -r line; do
         dies) exit 3 ;;
         slow) sleep 60 ;;
         fixer) echo fixed > fixed.txt; say f "Fixed it."; done_turn ;;
+        integrator)
+          case "$line" in
+            *'You are the integrator'*'+by '*) printf 'by one\nby two\n' > README.md
+              say i "Put them together. The checks passed."; done_turn ;;
+            *) say i "Nothing to put together."; done_turn ;;
+          esac ;;
+        spoiler) echo half > README.md; echo junk > junk.txt; exit 3 ;;
+        idler) say i "Looked, and left it."; done_turn ;;
+        askedit) edit edit-in "$PWD/edited.txt" ;;
+        askbash) printf '%s\n' {ask} ;;
+        askout) edit edit-out '{shared}/outside.txt' ;;
         worker)
           case "$line" in
             *"Do TASK-A."*) echo a > a.txt; touch '{shared}/a'; wait_for '{shared}/b'
@@ -110,6 +121,8 @@ while IFS= read -r line; do
             *"Do TASK-B."*) echo b > b.txt; touch '{shared}/b'; wait_for '{shared}/a'; say b "Made b."; done_turn ;;
             *"Do TASK-C."*) [ -f a.txt ] && cat a.txt > c.txt; say c "Made c."; done_turn ;;
             *"Do TASK-ONE."*) echo one > one.txt; say o "Made one."; done_turn ;;
+            *"Do TASK-RA."*) echo "by one" > README.md; say r "Said one."; done_turn ;;
+            *"Do TASK-RB."*) echo "by two" > README.md; say r "Said two."; done_turn ;;
             *"Do TASK-LOOK."*) say l "FOUND the answer is 42"; done_turn ;;
             *"Do TASK-USES."*) case "$line" in *"FOUND the answer is 42"*) echo 42 > uses.txt ;; esac
               say u "Used it."; done_turn ;;
@@ -195,6 +208,12 @@ fn settings(runs: PathBuf) -> Settings {
         "fixer",
         "dies",
         "slow",
+        "integrator",
+        "spoiler",
+        "idler",
+        "askedit",
+        "askbash",
+        "askout",
     ]
     .map(|id| model(Provider::Claude, id))
     .to_vec();
@@ -204,6 +223,34 @@ fn settings(runs: PathBuf) -> Settings {
         ollama: Known::Models(vec![model(Provider::Ollama, "qwen")]),
         runs,
     }
+}
+
+/// The settings of the tests, with `default` and `fallback` as the
+/// integrator.
+fn integrated_by(runs: PathBuf, default: &str, fallback: Option<&str>) -> Settings {
+    let mut settings = settings(runs);
+    settings.setup.set(
+        Work::Integrator,
+        Which::Default,
+        Slot::Model(pick(Provider::Claude, default)),
+    );
+    settings.setup.set(
+        Work::Integrator,
+        Which::Fallback,
+        fallback.map_or(Slot::Nothing, |id| Slot::Model(pick(Provider::Claude, id))),
+    );
+    settings
+}
+
+/// The changes a run said, when it said them.
+fn changes(events: &[Event]) -> crate::orchestration::integrate::Changes {
+    events
+        .iter()
+        .find_map(|event| match event {
+            Event::Changed(changes) => Some(changes.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no changes in {events:#?}"))
 }
 
 /// A run in `folder`, its planner the model `planner`.
@@ -864,4 +911,266 @@ fn the_run_answers_only_what_touches_its_copy() {
         Asks::Secret,
         &copy
     ));
+}
+
+/// Two tasks that change the one line of README.md, each its own way.
+fn colliding() -> String {
+    plan_answer(&[
+        ("ra", "medium", "TASK-RA", &[]),
+        ("rb", "medium", "TASK-RB", &[]),
+    ])
+}
+
+#[test]
+fn what_collides_is_put_together_by_the_integrator() {
+    let Some(repo) = repo("run-integrator", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator");
+    let settings = integrated_by(shared.join("runs"), "integrator", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert_eq!(failure(&events), None, "{events:#?}");
+    // It was told what collided: the task, and its patch.
+    let told = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Subagent { tool, event } if tool == "plan1-integrator" => match &**event {
+                Event::Told { text } => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("the integrator was told");
+    assert!(told.contains("could not be put in with the rest"), "{told}");
+    assert!(told.contains("```diff"), "{told}");
+    assert!(told.contains("+by "), "{told}");
+    assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Done)));
+    assert!(
+        said(&events, "plan1-integrated")
+            .starts_with("**What collided was put together by the integrator** (integrator).")
+    );
+    // The changes have both, and nothing is left out.
+    let changes = changes(&events);
+    assert!(changes.left_out.is_empty());
+    assert_eq!(changes.settled.len(), 1);
+    assert_eq!(changes.files.len(), 1);
+    assert_eq!(
+        changes.files[0].after.as_deref(),
+        Some(&b"by one\nby two\n"[..])
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn an_integrator_that_fails_is_undone_then_followed_or_what_collided_left_out() {
+    let Some(repo) = repo("run-integrator-fails", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator-fails");
+    // It spoils the copy and dies: what it did is undone before its
+    // fallback begins.
+    let settings = integrated_by(shared.join("runs"), "spoiler", Some("integrator"));
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    let changes_made = changes(&events);
+    assert!(changes_made.left_out.is_empty());
+    assert_eq!(
+        changes_made
+            .files
+            .iter()
+            .map(|change| change.path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        ["README.md"]
+    );
+    assert_eq!(
+        changes_made.files[0].after.as_deref(),
+        Some(&b"by one\nby two\n"[..])
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+
+    // With nobody after it, what collided is left out, and the rest is
+    // offered as it was put together.
+    let settings = integrated_by(shared.join("runs"), "spoiler", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Failed)));
+    assert!(
+        said(&events, "plan1-integrated")
+            .starts_with("The integrator could not put together what collided: ")
+    );
+    let left = changes(&events);
+    assert_eq!(left.left_out.len(), 1);
+    assert!(left.settled.is_empty());
+    assert_eq!(left.files.len(), 1, "the spoiler's junk is gone");
+    let after = left.files[0].after.as_deref().unwrap();
+    assert!(after == b"by one\n" || after == b"by two\n", "{after:?}");
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn stop_ends_the_integrator_and_offers_what_was_put_together() {
+    let Some(repo) = repo("run-integrator-stop", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator-stop");
+    let settings = integrated_by(shared.join("runs"), "slow", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let pid = shared.join("pid-slow");
+    let since = Instant::now();
+    while !pid.exists() {
+        assert!(since.elapsed() < Duration::from_secs(10));
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    session.stop();
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Stopped)));
+    assert_eq!(changes(&events).left_out.len(), 1);
+    let since = Instant::now();
+    while alive(&pid) {
+        assert!(
+            since.elapsed() < Duration::from_secs(5),
+            "the integrator is still there"
+        );
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+/// What was asked of the user in `events`: the key and the tool.
+fn asked_of_user(events: &[Event]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            Event::Asked { request, tool, .. } => Some((request.clone(), tool.name.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn the_integrator_is_answered_only_in_the_whole_copy_and_a_refusal_has_no_fallback() {
+    let Some(repo) = repo("run-integrator-asks", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator-asks");
+
+    // An edit inside the copy of the whole is answered by the run.
+    let settings = integrated_by(shared.join("runs"), "askedit", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(asked_of_user(&events).is_empty(), "{events:#?}");
+    let made = changes(&events);
+    assert!(made.left_out.is_empty());
+    assert_eq!(made.settled.len(), 1);
+    assert!(
+        made.files
+            .iter()
+            .any(|change| change.path == Path::new("edited.txt"))
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+
+    // Bash, and an edit outside the copy, are asked of the user; refused,
+    // the integrator is not followed by its fallback.
+    for (model, tool) in [("askbash", "Bash"), ("askout", "Edit")] {
+        std::fs::remove_file(shared.join("started.log")).ok();
+        let settings = integrated_by(shared.join("runs"), model, Some("integrator"));
+        let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+        planned(&session, &woken);
+        session.run(HashMap::new());
+        let events = wait_for(&session, &woken, |events| !asked_of_user(events).is_empty());
+        let asked = asked_of_user(&events);
+        assert_eq!(asked.len(), 1);
+        assert_eq!(asked[0].1, tool);
+        assert!(asked[0].0.starts_with("orchestrator-ask-"));
+        session.answer(&asked[0].0, false);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Failed)));
+        assert_eq!(changes(&events).left_out.len(), 1);
+        assert!(
+            !lines(&shared.join("started.log"))
+                .iter()
+                .any(|line| line.starts_with("integrator|")),
+            "the fallback was asked after a refusal"
+        );
+        assert!(!shared.join("outside.txt").exists());
+        drop(session);
+        cleared(&shared.join("runs"), &repo);
+    }
+}
+
+#[test]
+fn an_integrator_that_changes_nothing_or_none_at_all_leaves_what_collided_out() {
+    let Some(repo) = repo("run-integrator-idle", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator-idle");
+    let settings = integrated_by(shared.join("runs"), "idler", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Failed)));
+    let note = said(&events, "plan1-integrated");
+    assert!(note.contains("It changed nothing."), "{note}");
+    assert_eq!(changes(&events).left_out.len(), 1);
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+
+    // A model that is not offered: no integrator is started at all.
+    let settings = integrated_by(shared.join("runs"), "gone", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(
+        !ended(&events)
+            .iter()
+            .any(|(id, _)| id == "plan1-integrator")
+    );
+    assert_eq!(
+        said(&events, "plan1-integrated"),
+        "No integrator can be asked to put together what collided: it is left out."
+    );
+    let left = changes(&events);
+    assert_eq!(left.left_out.len(), 1);
+    assert_eq!(left.files.len(), 1);
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_long_patch_is_cut_for_the_integrator_between_letters() {
+    // Letters of two, three and four bytes, and bytes that are no letter,
+    // on either side of the cut, at every place near it.
+    for shift in 0..8 {
+        let mut bytes = b"x".repeat(shift);
+        for _ in 0..LONGEST_PATCH {
+            bytes.extend_from_slice("é€😀".as_bytes());
+            bytes.push(0xff);
+        }
+        let cut = cut_patch(&bytes);
+        assert!(cut.ends_with("\n… (cut)"));
+        assert_eq!(
+            cut.chars().count(),
+            LONGEST_PATCH + "\n… (cut)".chars().count()
+        );
+    }
+    assert_eq!(cut_patch("short é".as_bytes()), "short é");
+    assert_eq!(cut_patch(&[]), "");
 }

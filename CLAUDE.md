@@ -169,10 +169,13 @@ both (`default-members`).
     `orchestration/integrate.rs` is a run's work put together and then
     applied: `put_together` puts the patches of the tasks that were done,
     in the order they ended, into one more copy (`whole`), each that does
-    not go in taken out again (`git::restore_tree`) and named
-    (`Changes::left_out`); the `Changes` are each file the whole differs
+    not go in taken out again (`git::restore_tree`, which takes away the
+    files made since too) and named (`Changes::left_out`; `Together`
+    is the whole, its `Changes` and the places of those left out); the
+    `Changes` are each file the whole differs
     in from the folder as the run began (`git::changed_since`), with its
-    bytes before (`git::blob`) and after (`FileChange`). `apply` takes
+    bytes before (`git::blob`) and after (`FileChange`), and the titles
+    of the tasks the integrator put in after all (`settled`). `apply` takes
     each file as it is now (or as it is typed, for an open file with
     unsaved changes) and gives back what came of it (`Applied`): one as
     it was gets the run's text, one changed meanwhile is merged by three
@@ -212,9 +215,17 @@ both (`default-members`).
     worker in a copy made with the patches of all it needs, told the
     task and what the tasks it needs said; a task that only looks
     keeps no patch, any other that changed nothing failed. When nothing
-    is left to start, what each task came to is said, the work is put
-    together (`put_together`) and said as `Event::Changed`, and the turn
-    ends; the copies are kept until another plan, `discard` or the
+    is left to start, what each task came to is said and the work is put
+    together (`put_together`). What would not go in is given to the
+    integrator (the route of `Work::Integrator`, agent `planN-integrator`)
+    in the whole copy: told the plan, each task left out with what it
+    was to do, what it said and its patch (cut at 40,000 bytes), to bring
+    them in by hand and run the project's checks (`told_integrator`).
+    One that fails or changes nothing has what it did undone
+    (`restore_tree` to the tree noted before it) and its fallback asked,
+    else what collided stays left out; a refusal (a question denied) and
+    Stop undo it too, with no fallback.
+    Then the changes are said as `Event::Changed` and the turn ends; the copies are kept until another plan, `discard` or the
     session's end. A worker's words are kept by block, in order,
     and read together (`Role::words`). Each worker is an agent
     (`planN-planner`,
@@ -1932,8 +1943,19 @@ The first click of a double click follows the link. The model chosen, the panel'
   ever run by it. It is started from a conversation and its plan shown
   on a card (step 8), and its changes compared and applied or let go
   (step 9), only in the headless window, in the dark colours, against
-  the stand-ins. What collides between tasks is left out, named on the
-  card, not settled: the integrator is the next step. Apply is all or
+  the stand-ins. What collides between tasks is given to the
+  integrator (step 10), only against the stand-in: its checks are what
+  the model chooses to run, as it is told, not a command set anywhere;
+  what it ran is asked of the user as any worker's Bash is, and whether
+  they passed is only what it says. One integrator for all that
+  collided, tried once and once on its fallback. Its work is taken
+  whole, by its word: once it ended well having changed something,
+  every task left out is named on the card as put in, whether or not
+  it brought each in; one that ended badly brings in none. What its
+  checks write that git does not ignore (a log, a cache) is in the
+  changes as files added. The card's line of a task put in was seen
+  only fed to the card in the headless window (in the colour of those
+  left out), never after a real integrator. Apply is all or
   nothing that can be (no file by file); an open file typed in while
   the changes were being applied keeps what was typed and is not read
   again, so its next save finds the file changed on disk and asks
@@ -1947,8 +1969,8 @@ The first click of a double click follows the link. The model chosen, the panel'
   where they are not yet. `/orchestrate` is not in the menu of
   commands. Two tasks side by side that both change one
   file are put together only when a third needs both (three ways, in
-  its copy); where they collide, that task fails, until the
-  integrator. A planner may make a task need nothing that should
+  its copy); where they collide, that task fails (the integrator
+  comes only at the end, for what is left out). A planner may make a task need nothing that should
   need another (Haiku made the tests of a new function apart from it). Its thread makes
   the copies and reads the patches itself, so Stop and answers wait
   while git does. The planner and the tasks that look are given

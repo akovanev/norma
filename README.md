@@ -49,4 +49,33 @@ and takes the `PATH` of your login shell, so Claude Code and its tools find
 what they find in your terminal. The app is signed only for the Mac it was
 built on.
 
+## Build on Windows
+
+Not tried yet on Windows; expect rough edges.
+
+Install once:
+
+```powershell
+winget install Rustlang.Rustup
+winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
+```
+
+The C++ tools bring the Windows SDK, whose `fxc.exe` GPUI needs for its
+shaders. Then, in a new terminal:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
+```
+
+It checks the tools and builds `dist\Norma\norma.exe` (and
+`dist\Norma.zip`), a standalone exe. It is unsigned, so SmartScreen warns
+on first start (More info → Run anyway).
+
+To run it without making an exe:
+
+```powershell
+cargo run --release                  # empty window
+cargo run --release -- C:\code\app   # open a folder
+```
+
 See [CLAUDE.md](CLAUDE.md) for the project layout, rules and known gaps.

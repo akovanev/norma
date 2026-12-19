@@ -122,7 +122,7 @@ done
 
 /// Stands in for Ollama: lists two models and answers a chat a piece at a
 /// time. Gives the address it listens at.
-fn ollama() -> String {
+pub(crate) fn ollama() -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap().to_string();
     thread::spawn(move || {

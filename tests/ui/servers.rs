@@ -12,8 +12,8 @@ use norma::{
     app::actions::ToggleSessions,
     model::agent::{Provider, claude::SERVERS_AGAIN, servers::Change},
     ui::assistant::{
-        AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT,
-        SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL,
+        AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT,
+        SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL,
     },
 };
 
@@ -346,10 +346,15 @@ pub fn listed() {
     ui.wait_until("the answer", |ui| transcript(ui).len() == 2 && !is_busy(ui));
     ui.action(ToggleSessions);
     ui.screenshot("the-row");
-    // Over Agents, at the bottom of the window (560 tall).
+    // Over ORCHESTRATION, the line and Agents, at the bottom of the
+    // window (560 tall).
     ui.click(
         60.,
-        560. - AGENTS_BOTTOM_PADDING - AGENTS_HEADING_HEIGHT - SERVERS_ENTRY_HEIGHT / 2.,
+        560. - AGENTS_BOTTOM_PADDING
+            - AGENTS_HEADING_HEIGHT
+            - 9.
+            - ORCHESTRATION_ENTRY_HEIGHT
+            - SERVERS_ENTRY_HEIGHT / 2.,
     );
     ui.action(ToggleSessions);
     ui.wait_until("the servers from the row", |ui| {

@@ -1,0 +1,785 @@
+//! How the orchestrator hands out work: for each kind of work (planning,
+//! the tasks of a plan by how hard they are, putting the changes
+//! together) the model that does it by default, and the one that takes it
+//! when that one can't; and how many tasks of each provider may run at
+//! once. The user sets it in the sheet ORCHESTRATION opens. Knows nothing
+//! about the UI.
+//!
+//! What is not set is as Norma starts it ([`Slot::Start`]), worked out
+//! from the models offered when it is asked ([`Setup::resolve`]), so a
+//! setup that was never touched follows what the providers offer.
+//!
+//! Kept in the app's own folder beside the settings, as JSON:
+//!
+//! ```json
+//! {
+//!   "work": {
+//!     "simple": {
+//!       "default": { "provider": "ollama", "id": "qwen3.6:latest", "name": "qwen3.6" },
+//!       "fallback": null
+//!     }
+//!   },
+//!   "at_once": { "claude": 3, "ollama": 1 }
+//! }
+//! ```
+//!
+//! A place that is missing is as Norma starts it, and `null` is none. A
+//! file that is missing, or that can't be understood, is the setup as
+//! Norma starts it; a part of it that can't be understood is passed over,
+//! and the rest is kept.
+
+use std::{
+    fs, io,
+    path::PathBuf,
+    sync::{Mutex, PoisonError},
+};
+
+use serde_json::{Map, Value, json};
+
+use crate::{
+    agent::{Model, Provider},
+    file_ops, settings,
+};
+
+/// A kind of work the orchestrator hands out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Work {
+    /// Splits what the user asked for into tasks.
+    Planner,
+    /// A task the planner said is simple.
+    Simple,
+    /// A task that only reads, to find something out.
+    Look,
+    /// A task of medium difficulty.
+    Medium,
+    /// A hard task.
+    Hard,
+    /// Puts the tasks' changes together and settles what collided.
+    Integrator,
+}
+
+impl Work {
+    /// In the order they are listed.
+    pub const ALL: [Work; 6] = [
+        Work::Planner,
+        Work::Simple,
+        Work::Look,
+        Work::Medium,
+        Work::Hard,
+        Work::Integrator,
+    ];
+
+    /// What names it in the file.
+    pub fn key(self) -> &'static str {
+        match self {
+            Work::Planner => "planner",
+            Work::Simple => "simple",
+            Work::Look => "look",
+            Work::Medium => "medium",
+            Work::Hard => "hard",
+            Work::Integrator => "integrator",
+        }
+    }
+
+    /// What it is called in the sheet.
+    pub fn name(self) -> &'static str {
+        match self {
+            Work::Planner => "Planner",
+            Work::Simple => "Simple tasks",
+            Work::Look => "Looking only",
+            Work::Medium => "Medium tasks",
+            Work::Hard => "Hard tasks",
+            Work::Integrator => "Integrator",
+        }
+    }
+
+    /// A few words on what it is.
+    pub fn note(self) -> &'static str {
+        match self {
+            Work::Planner => "Splits the request into tasks",
+            Work::Simple => "Small, plain changes",
+            Work::Look => "Reads the code, changes nothing",
+            Work::Medium => "Changes that need some thought",
+            Work::Hard => "Design, and the tricky parts",
+            Work::Integrator => "Puts the changes together",
+        }
+    }
+}
+
+/// Which of a kind of work's two models.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Which {
+    /// The one that does the work.
+    Default,
+    /// The one that takes it when the default can't be asked or failed.
+    Fallback,
+}
+
+impl Which {
+    pub const BOTH: [Which; 2] = [Which::Default, Which::Fallback];
+
+    fn key(self) -> &'static str {
+        match self {
+            Which::Default => "default",
+            Which::Fallback => "fallback",
+        }
+    }
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Which::Default => "Default",
+            Which::Fallback => "Fallback",
+        }
+    }
+}
+
+/// A model chosen: whose it is, what its provider is asked for it by,
+/// and what it was called when it was chosen, to show while its provider
+/// is not there to say.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    pub provider: Provider,
+    pub id: String,
+    pub name: String,
+}
+
+impl Pick {
+    pub fn of(model: &Model) -> Self {
+        Self {
+            provider: model.provider,
+            id: model.id.clone(),
+            name: model.name.clone(),
+        }
+    }
+
+    /// Whether it is `model`.
+    pub fn is(&self, model: &Model) -> bool {
+        self.provider == model.provider && self.id == model.id
+    }
+
+    fn to_json(&self) -> Value {
+        json!({
+            "provider": match self.provider {
+                Provider::Claude => "claude",
+                Provider::Ollama => "ollama",
+            },
+            "id": self.id,
+            "name": self.name,
+        })
+    }
+
+    fn from_json(value: &Value) -> Option<Self> {
+        let provider = match value.get("provider")?.as_str()? {
+            "claude" => Provider::Claude,
+            "ollama" => Provider::Ollama,
+            _ => return None,
+        };
+        let id = value.get("id")?.as_str()?.trim();
+        if id.is_empty() {
+            return None;
+        }
+        let name = value
+            .get("name")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|name| !name.is_empty())
+            .unwrap_or(id);
+        Some(Self {
+            provider,
+            id: id.to_string(),
+            name: name.to_string(),
+        })
+    }
+}
+
+/// What a place holds.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Slot {
+    /// As Norma starts it: worked out from the models offered.
+    #[default]
+    Start,
+    /// No model: for a fallback, the work fails with its default.
+    Nothing,
+    /// The model the user chose.
+    Model(Pick),
+}
+
+/// The fewest and the most tasks of one provider that may run at once.
+pub const FEWEST_AT_ONCE: u32 = 1;
+pub const MOST_AT_ONCE: u32 = 8;
+
+/// How many tasks of `provider` may run at once, as Norma starts it: one
+/// for Ollama, whose model answers one at a time unless its server is set
+/// otherwise, and three for Claude Code.
+pub fn starting_at_once(provider: Provider) -> u32 {
+    match provider {
+        Provider::Claude => 3,
+        Provider::Ollama => 1,
+    }
+}
+
+/// What the models of a provider are known to be, for working out what a
+/// place holds.
+#[derive(Debug, Clone, Copy)]
+pub enum Offered<'a> {
+    /// Not known: not asked yet, or being asked.
+    Unknown,
+    /// The provider is not there (not installed, not running).
+    Absent,
+    Known(&'a [Model]),
+}
+
+/// Claude Code's own names for its models, which it takes whatever the
+/// model is now: what Norma starts with.
+const OPUS: &str = "opus";
+const SONNET: &str = "sonnet";
+const HAIKU: &str = "haiku";
+
+/// What Norma starts a place with: a model of Claude Code's by the name
+/// it takes for its current one, or Ollama's first, or none.
+fn starting(work: Work, which: Which) -> Start {
+    use Start::{Claude, FirstOfOllama, Nothing};
+    match (work, which) {
+        (Work::Planner, Which::Default) => Claude(OPUS),
+        (Work::Planner, Which::Fallback) => Claude(SONNET),
+        (Work::Simple, Which::Default) => FirstOfOllama,
+        (Work::Simple, Which::Fallback) => Claude(HAIKU),
+        (Work::Look, Which::Default) => Claude(HAIKU),
+        (Work::Look, Which::Fallback) => Claude(SONNET),
+        (Work::Medium, Which::Default) => Claude(SONNET),
+        (Work::Medium, Which::Fallback) => Claude(OPUS),
+        (Work::Hard, Which::Default) => Claude(OPUS),
+        (Work::Hard, Which::Fallback) => Nothing,
+        (Work::Integrator, Which::Default) => Claude(OPUS),
+        (Work::Integrator, Which::Fallback) => Claude(SONNET),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Start {
+    Claude(&'static str),
+    FirstOfOllama,
+    Nothing,
+}
+
+/// The setup: a default and a fallback for each kind of work, and how
+/// many tasks of each provider may run at once.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Setup {
+    /// By [`Work::ALL`], then [`Which::BOTH`].
+    slots: [[Slot; 2]; 6],
+    claude_at_once: u32,
+    ollama_at_once: u32,
+}
+
+impl Default for Setup {
+    fn default() -> Self {
+        Self {
+            slots: Default::default(),
+            claude_at_once: starting_at_once(Provider::Claude),
+            ollama_at_once: starting_at_once(Provider::Ollama),
+        }
+    }
+}
+
+fn index(work: Work) -> usize {
+    Work::ALL.iter().position(|it| *it == work).unwrap_or(0)
+}
+
+fn side(which: Which) -> usize {
+    match which {
+        Which::Default => 0,
+        Which::Fallback => 1,
+    }
+}
+
+impl Setup {
+    /// What the place holds, as it was set.
+    pub fn slot(&self, work: Work, which: Which) -> &Slot {
+        &self.slots[index(work)][side(which)]
+    }
+
+    pub fn set(&mut self, work: Work, which: Which, slot: Slot) {
+        self.slots[index(work)][side(which)] = slot;
+    }
+
+    /// How many tasks of `provider` may run at once.
+    pub fn at_once(&self, provider: Provider) -> u32 {
+        match provider {
+            Provider::Claude => self.claude_at_once,
+            Provider::Ollama => self.ollama_at_once,
+        }
+    }
+
+    /// Lets `count` tasks of `provider` run at once, kept between
+    /// [`FEWEST_AT_ONCE`] and [`MOST_AT_ONCE`].
+    pub fn set_at_once(&mut self, provider: Provider, count: u32) {
+        let count = count.clamp(FEWEST_AT_ONCE, MOST_AT_ONCE);
+        match provider {
+            Provider::Claude => self.claude_at_once = count,
+            Provider::Ollama => self.ollama_at_once = count,
+        }
+    }
+
+    /// Whether everything is as Norma starts it.
+    pub fn is_as_started(&self) -> bool {
+        *self == Setup::default()
+    }
+
+    /// The model the place comes to with the models offered: the one
+    /// chosen, or the one Norma starts it with, or none. A model of
+    /// Claude Code's is named as Claude Code says while it is known.
+    pub fn resolve(
+        &self,
+        work: Work,
+        which: Which,
+        claude: Offered,
+        ollama: Offered,
+    ) -> Option<Pick> {
+        match self.slot(work, which) {
+            Slot::Nothing => None,
+            Slot::Model(pick) => Some(pick.clone()),
+            Slot::Start => match starting(work, which) {
+                Start::Nothing => None,
+                Start::FirstOfOllama => match ollama {
+                    Offered::Known(models) => models.iter().find(|model| !model.more).map(Pick::of),
+                    Offered::Unknown | Offered::Absent => None,
+                },
+                Start::Claude(id) => Some(match claude {
+                    Offered::Known(models) => models
+                        .iter()
+                        .find(|model| model.id == id)
+                        .map_or_else(|| claude_alias(id), Pick::of),
+                    Offered::Unknown | Offered::Absent => claude_alias(id),
+                }),
+            },
+        }
+    }
+
+    /// The setup as JSON, as it is kept.
+    pub fn to_json(&self) -> Value {
+        let mut work = Map::new();
+        for kind in Work::ALL {
+            let mut place = Map::new();
+            for which in Which::BOTH {
+                match self.slot(kind, which) {
+                    Slot::Start => {}
+                    Slot::Nothing => {
+                        place.insert(which.key().to_string(), Value::Null);
+                    }
+                    Slot::Model(pick) => {
+                        place.insert(which.key().to_string(), pick.to_json());
+                    }
+                }
+            }
+            if !place.is_empty() {
+                work.insert(kind.key().to_string(), Value::Object(place));
+            }
+        }
+        json!({
+            "work": work,
+            "at_once": {
+                "claude": self.claude_at_once,
+                "ollama": self.ollama_at_once,
+            },
+        })
+    }
+
+    /// The setup in `value`, as it is kept: what can't be understood is
+    /// as Norma starts it.
+    pub fn from_json(value: &Value) -> Self {
+        let mut setup = Setup::default();
+        if let Some(work) = value.get("work").and_then(Value::as_object) {
+            for kind in Work::ALL {
+                let Some(place) = work.get(kind.key()).and_then(Value::as_object) else {
+                    continue;
+                };
+                for which in Which::BOTH {
+                    let slot = match place.get(which.key()) {
+                        None => Slot::Start,
+                        Some(Value::Null) => Slot::Nothing,
+                        Some(pick) => Pick::from_json(pick).map_or(Slot::Start, Slot::Model),
+                    };
+                    setup.set(kind, which, slot);
+                }
+            }
+        }
+        if let Some(at_once) = value.get("at_once") {
+            for provider in Provider::ALL {
+                let key = match provider {
+                    Provider::Claude => "claude",
+                    Provider::Ollama => "ollama",
+                };
+                if let Some(count) = at_once.get(key).and_then(Value::as_u64) {
+                    setup.set_at_once(provider, count.min(u64::from(u32::MAX)) as u32);
+                }
+            }
+        }
+        setup
+    }
+}
+
+/// One of Claude Code's own names for a model, as a pick, named as its
+/// family is.
+fn claude_alias(id: &str) -> Pick {
+    let mut name = id.to_string();
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
+    Pick {
+        provider: Provider::Claude,
+        id: id.to_string(),
+        name,
+    }
+}
+
+/// Whether `pick` is among what its provider offers now: `None` while
+/// that is not known.
+pub fn is_offered(pick: &Pick, claude: Offered, ollama: Offered) -> Option<bool> {
+    let offered = match pick.provider {
+        Provider::Claude => claude,
+        Provider::Ollama => ollama,
+    };
+    match offered {
+        Offered::Unknown => None,
+        Offered::Absent => Some(false),
+        Offered::Known(models) => Some(models.iter().any(|model| pick.is(model))),
+    }
+}
+
+/// Where the setup is kept on this system, if it says where such things
+/// go: `orchestration.json` beside the settings file.
+pub fn default_file() -> Option<PathBuf> {
+    Some(
+        settings::default_file()?
+            .parent()?
+            .join("orchestration.json"),
+    )
+}
+
+/// The file the setup is kept in, and how new what was written there last
+/// is.
+///
+/// Reading and writing block, so they are for a background thread; any
+/// number may run at once, in any order.
+#[derive(Debug)]
+pub struct Store {
+    file: PathBuf,
+    /// The turn of the newest setup written, so that an older one that
+    /// arrives late does not replace it.
+    written: Mutex<u64>,
+}
+
+impl Store {
+    pub fn new(file: PathBuf) -> Self {
+        Self {
+            file,
+            written: Mutex::new(0),
+        }
+    }
+
+    /// The setup that is kept; as Norma starts it if there is none to be
+    /// had.
+    pub fn load(&self) -> Setup {
+        let json = {
+            // Not while the file is being written.
+            let _written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+            fs::read_to_string(&self.file)
+        };
+        json.ok()
+            .and_then(|json| serde_json::from_str::<Value>(&json).ok())
+            .map(|value| Setup::from_json(&value))
+            .unwrap_or_default()
+    }
+
+    /// Keeps `setup`. `turn` says how new it is: one with a lower turn
+    /// than the last one written is dropped.
+    pub fn save(&self, turn: u64, setup: &Setup) -> io::Result<()> {
+        // Held while writing, so that two writes are one after the other.
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if *written > turn {
+            return Ok(());
+        }
+        if let Some(folder) = self.file.parent() {
+            fs::create_dir_all(folder)?;
+        }
+        let mut json = serde_json::to_string_pretty(&setup.to_json())?;
+        json.push('\n');
+        file_ops::write_file(&self.file, json.as_bytes())?;
+        *written = turn;
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn model(provider: Provider, id: &str, name: &str, more: bool) -> Model {
+        Model {
+            provider,
+            id: id.to_string(),
+            name: name.to_string(),
+            note: String::new(),
+            resolved: String::new(),
+            more,
+            efforts: Vec::new(),
+        }
+    }
+
+    /// What the installed Claude Code 2.1 offered, cut down.
+    fn claude_models() -> Vec<Model> {
+        vec![
+            model(Provider::Claude, "default", "Default (recommended)", false),
+            model(Provider::Claude, "opus", "Opus 5.5", false),
+            model(Provider::Claude, "fable", "Fable 5.2", false),
+            model(Provider::Claude, "sonnet", "Sonnet 5.5", false),
+            model(Provider::Claude, "haiku", "Haiku 5.5", false),
+            model(Provider::Claude, "claude-opus-4-8", "Opus 4.8", true),
+        ]
+    }
+
+    fn ollama_models() -> Vec<Model> {
+        vec![
+            model(Provider::Ollama, "qwen3.6:latest", "qwen3.6", false),
+            model(Provider::Ollama, "llama3.2:3b", "llama3.2:3b", false),
+        ]
+    }
+
+    fn names(setup: &Setup, claude: Offered, ollama: Offered) -> Vec<String> {
+        Work::ALL
+            .iter()
+            .map(|work| {
+                let shown = |which| {
+                    setup
+                        .resolve(*work, which, claude, ollama)
+                        .map_or("none".to_string(), |pick| pick.name)
+                };
+                format!(
+                    "{}: {} / {}",
+                    work.key(),
+                    shown(Which::Default),
+                    shown(Which::Fallback)
+                )
+            })
+            .collect()
+    }
+
+    fn temp_file(name: &str) -> PathBuf {
+        let folder =
+            std::env::temp_dir().join(format!("norma-orchestration-{name}-{}", std::process::id()));
+        fs::remove_dir_all(&folder).ok();
+        folder.join("nested/orchestration.json")
+    }
+
+    #[test]
+    fn a_setup_never_touched_follows_what_is_offered() {
+        let setup = Setup::default();
+        assert!(setup.is_as_started());
+        let claude = claude_models();
+        let ollama = ollama_models();
+        assert_eq!(
+            names(&setup, Offered::Known(&claude), Offered::Known(&ollama)),
+            [
+                "planner: Opus 5.5 / Sonnet 5.5",
+                "simple: qwen3.6 / Haiku 5.5",
+                "look: Haiku 5.5 / Sonnet 5.5",
+                "medium: Sonnet 5.5 / Opus 5.5",
+                "hard: Opus 5.5 / none",
+                "integrator: Opus 5.5 / Sonnet 5.5",
+            ]
+        );
+        // Claude Code takes its own names whatever it offers, so they
+        // stand while its models are not known; Ollama's first model is
+        // nothing until Ollama says what it has.
+        assert_eq!(
+            names(&setup, Offered::Unknown, Offered::Absent),
+            [
+                "planner: Opus / Sonnet",
+                "simple: none / Haiku",
+                "look: Haiku / Sonnet",
+                "medium: Sonnet / Opus",
+                "hard: Opus / none",
+                "integrator: Opus / Sonnet",
+            ]
+        );
+        let planner = setup
+            .resolve(
+                Work::Planner,
+                Which::Default,
+                Offered::Unknown,
+                Offered::Unknown,
+            )
+            .unwrap();
+        assert_eq!(
+            (planner.provider, planner.id.as_str()),
+            (Provider::Claude, "opus")
+        );
+        assert_eq!(setup.at_once(Provider::Claude), 3);
+        assert_eq!(setup.at_once(Provider::Ollama), 1);
+    }
+
+    #[test]
+    fn ollamas_first_model_is_one_of_the_newer() {
+        let ollama = vec![
+            model(Provider::Ollama, "old:1b", "old", true),
+            model(Provider::Ollama, "new:4b", "new", false),
+        ];
+        let simple = Setup::default().resolve(
+            Work::Simple,
+            Which::Default,
+            Offered::Unknown,
+            Offered::Known(&ollama),
+        );
+        assert_eq!(simple.map(|pick| pick.id), Some("new:4b".to_string()));
+        let none = Setup::default().resolve(
+            Work::Simple,
+            Which::Default,
+            Offered::Unknown,
+            Offered::Known(&[]),
+        );
+        assert_eq!(none, None);
+    }
+
+    #[test]
+    fn what_is_chosen_stands_whatever_is_offered() {
+        let claude = claude_models();
+        let ollama = ollama_models();
+        let mut setup = Setup::default();
+        setup.set(
+            Work::Hard,
+            Which::Fallback,
+            Slot::Model(Pick::of(&claude[2])),
+        );
+        setup.set(Work::Planner, Which::Fallback, Slot::Nothing);
+        setup.set(
+            Work::Medium,
+            Which::Default,
+            Slot::Model(Pick::of(&ollama[1])),
+        );
+        assert!(!setup.is_as_started());
+        let shown = names(&setup, Offered::Absent, Offered::Absent);
+        assert_eq!(shown[0], "planner: Opus / none");
+        assert_eq!(shown[3], "medium: llama3.2:3b / Opus");
+        assert_eq!(shown[4], "hard: Opus / Fable 5.2");
+        setup.set(Work::Planner, Which::Fallback, Slot::Start);
+        assert_eq!(
+            names(&setup, Offered::Absent, Offered::Absent)[0],
+            "planner: Opus / Sonnet"
+        );
+    }
+
+    #[test]
+    fn whether_a_model_is_there_is_told_by_its_provider() {
+        let claude = claude_models();
+        let ollama = ollama_models();
+        let fable = Pick::of(&claude[2]);
+        let gone = Pick {
+            provider: Provider::Ollama,
+            id: "gone:1b".to_string(),
+            name: "gone".to_string(),
+        };
+        assert_eq!(
+            is_offered(&fable, Offered::Known(&claude), Offered::Unknown),
+            Some(true)
+        );
+        assert_eq!(is_offered(&fable, Offered::Unknown, Offered::Absent), None);
+        assert_eq!(
+            is_offered(&gone, Offered::Known(&claude), Offered::Known(&ollama)),
+            Some(false)
+        );
+        assert_eq!(
+            is_offered(&gone, Offered::Known(&claude), Offered::Absent),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn how_many_at_once_is_kept_within_bounds() {
+        let mut setup = Setup::default();
+        setup.set_at_once(Provider::Claude, 0);
+        assert_eq!(setup.at_once(Provider::Claude), FEWEST_AT_ONCE);
+        setup.set_at_once(Provider::Ollama, 99);
+        assert_eq!(setup.at_once(Provider::Ollama), MOST_AT_ONCE);
+        setup.set_at_once(Provider::Ollama, 2);
+        assert_eq!(setup.at_once(Provider::Ollama), 2);
+    }
+
+    #[test]
+    fn it_is_written_and_read_back() {
+        let claude = claude_models();
+        let ollama = ollama_models();
+        let mut setup = Setup::default();
+        setup.set(
+            Work::Simple,
+            Which::Default,
+            Slot::Model(Pick::of(&ollama[0])),
+        );
+        setup.set(Work::Simple, Which::Fallback, Slot::Nothing);
+        setup.set(
+            Work::Integrator,
+            Which::Default,
+            Slot::Model(Pick::of(&claude[2])),
+        );
+        setup.set_at_once(Provider::Claude, 5);
+        assert_eq!(Setup::from_json(&setup.to_json()), setup);
+        // What was never set is not written.
+        let json = setup.to_json();
+        assert!(json["work"].get("planner").is_none());
+        assert!(json["work"]["simple"]["fallback"].is_null());
+        assert_eq!(json["at_once"]["ollama"], 1);
+        assert_eq!(Setup::default().to_json()["work"], json!({}));
+    }
+
+    #[test]
+    fn what_cant_be_understood_is_as_norma_starts_it() {
+        let value: Value = serde_json::from_str(
+            r#"{
+                "work": {
+                    "planner": { "default": { "provider": "openai", "id": "gpt" }, "fallback": 7 },
+                    "simple": { "default": { "provider": "ollama", "id": "  " } },
+                    "look": "haiku",
+                    "medium": { "default": { "provider": "claude", "id": "fable" } },
+                    "nonsense": { "default": null }
+                },
+                "at_once": { "claude": "many", "ollama": 1000000 }
+            }"#,
+        )
+        .unwrap();
+        let setup = Setup::from_json(&value);
+        assert_eq!(*setup.slot(Work::Planner, Which::Default), Slot::Start);
+        assert_eq!(*setup.slot(Work::Planner, Which::Fallback), Slot::Start);
+        assert_eq!(*setup.slot(Work::Simple, Which::Default), Slot::Start);
+        assert_eq!(*setup.slot(Work::Look, Which::Default), Slot::Start);
+        // A name left out is the id.
+        assert_eq!(
+            *setup.slot(Work::Medium, Which::Default),
+            Slot::Model(Pick {
+                provider: Provider::Claude,
+                id: "fable".to_string(),
+                name: "fable".to_string(),
+            })
+        );
+        assert_eq!(setup.at_once(Provider::Claude), 3);
+        assert_eq!(setup.at_once(Provider::Ollama), MOST_AT_ONCE);
+        assert_eq!(Setup::from_json(&json!("no")), Setup::default());
+    }
+
+    #[test]
+    fn the_newest_setup_written_stays() {
+        let file = temp_file("newest");
+        let store = Store::new(file.clone());
+        // Nothing kept yet: as Norma starts it.
+        assert_eq!(store.load(), Setup::default());
+        let mut older = Setup::default();
+        older.set_at_once(Provider::Claude, 2);
+        let mut newer = Setup::default();
+        newer.set_at_once(Provider::Claude, 6);
+        store.save(2, &newer).unwrap();
+        store.save(1, &older).unwrap();
+        assert_eq!(store.load(), newer);
+        fs::write(&file, "not json").unwrap();
+        assert_eq!(store.load(), Setup::default());
+        fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();
+    }
+}

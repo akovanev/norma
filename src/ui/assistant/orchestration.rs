@@ -1,0 +1,899 @@
+//! The setup of the orchestrator (`model::orchestration`): ORCHESTRATION,
+//! a row of the list of sessions under MCP SERVERS, opens a sheet over
+//! the assistant, in place of the conversation, that lists each kind of
+//! work with the model that does it (Default) and the one that takes it
+//! when that one can't (Fallback), each chosen from a menu of the models
+//! Claude Code and Ollama offer; how many tasks of each provider may run
+//! at once; and Reset to defaults.
+//!
+//! Nothing runs from here: it only says what a run will use. Opening it
+//! asks the providers which models they have, and starts nothing else.
+//! A choice is kept as it is made, for the whole app, in a file beside
+//! the settings once `main.rs` says where (`use_orchestration`); nothing
+//! is changed until what was kept has been read.
+
+use std::{path::PathBuf, sync::Arc};
+
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
+    Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
+};
+
+use super::{AssistantPanel, ChatId, MENU_ROW_HEIGHT, Offers};
+use crate::{
+    app::actions::{
+        CloseFile, Copy, Cut, Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations,
+        GoToReferences, Paste, Redo, Replace, SelectAll, SendMessage, StopAgent, Undo,
+    },
+    model::{
+        agent::{Model, Provider},
+        orchestration::{
+            FEWEST_AT_ONCE, MOST_AT_ONCE, Offered, Pick, Setup, Slot, Store, Which, Work,
+            is_offered,
+        },
+    },
+    ui::{
+        icons::{self, icon},
+        settings::{sessions_height, sessions_text},
+        theme::theme,
+    },
+};
+
+/// How tall the row of the list of sessions that opens the sheet is, at
+/// the default size of the sessions' text: under MCP SERVERS, over the
+/// line and Agents.
+pub const ORCHESTRATION_ENTRY_HEIGHT: f32 = 28.;
+/// How tall the sheet's head is, the line under it that says what the
+/// sheet is for, and the row that names the two columns of buttons.
+pub const ORCHESTRATION_HEAD_HEIGHT: f32 = 40.;
+pub const ORCHESTRATION_INTRO_HEIGHT: f32 = 28.;
+pub const ORCHESTRATION_COLUMNS_HEIGHT: f32 = 20.;
+/// How tall the row of a kind of work is, and how wide each of its two
+/// buttons, which are at its right end with `WORK_BUTTON_GAP` between.
+pub const WORK_ROW_HEIGHT: f32 = 44.;
+pub const WORK_BUTTON_WIDTH: f32 = 132.;
+pub const WORK_BUTTON_GAP: f32 = 8.;
+/// The heading over how many run at once (with the room over it), and
+/// each of its two rows: − the count + at the right end.
+pub const AT_ONCE_HEADING_HEIGHT: f32 = 36.;
+pub const AT_ONCE_ROW_HEIGHT: f32 = 32.;
+pub const AT_ONCE_BUTTON_WIDTH: f32 = 24.;
+pub const AT_ONCE_COUNT_WIDTH: f32 = 28.;
+/// Reset to defaults, under them, with the room over it.
+pub const RESET_ROW_HEIGHT: f32 = 44.;
+/// The room at either side of the sheet.
+const SIDE: f32 = 12.;
+/// The most a menu of models is tall before it scrolls.
+const MENU_MOST: f32 = 320.;
+/// What the sheet says it is for.
+const INTRO: &str = "A model for each kind of work, and one to take over when it can't.";
+
+/// The setup, and where it is kept.
+pub(super) struct SetupKept {
+    pub(super) setup: Setup,
+    store: Option<Arc<Store>>,
+    /// Whether what was kept has been read. Until it has, nothing is
+    /// changed, or a setup of one choice would replace the one kept.
+    loaded: bool,
+    /// Counts what was handed over to be written, so that what was
+    /// handed over last is what stays.
+    turn: u64,
+    /// Why the last change could not be kept.
+    failure: Option<String>,
+}
+
+impl Default for SetupKept {
+    fn default() -> Self {
+        Self {
+            setup: Setup::default(),
+            store: None,
+            // With nowhere to read from, there is nothing to wait for.
+            loaded: true,
+            turn: 0,
+            failure: None,
+        }
+    }
+}
+
+/// The sheet, open over the assistant.
+pub(super) struct OrchestrationSheet {
+    /// The conversation it was opened over: once another is shown, it is
+    /// put away.
+    pub(super) chat: ChatId,
+    /// The menu of models open, for which place, and where.
+    choosing: Option<Choosing>,
+    /// The keyboard is to go to the sheet when it is next drawn.
+    focus_pending: bool,
+}
+
+#[derive(Debug, Clone, Copy)]
+struct Choosing {
+    work: Work,
+    which: Which,
+    position: Point<Pixels>,
+}
+
+/// A row of the menu of models.
+#[derive(Debug, Clone, PartialEq)]
+enum MenuRow {
+    /// As Norma starts the place, and the model that comes to now.
+    Start(Option<Pick>),
+    /// No model: for a fallback only.
+    Nothing,
+    Heading(Provider),
+    Model(Model),
+    /// Why a provider lists none.
+    Note(String),
+}
+
+impl MenuRow {
+    fn label(&self) -> String {
+        match self {
+            MenuRow::Start(pick) => format!(
+                "Norma's choice · {}",
+                pick.as_ref()
+                    .map_or("none found", |pick| pick.name.as_str())
+            ),
+            MenuRow::Nothing => "None".to_string(),
+            MenuRow::Heading(provider) => provider.name().to_string(),
+            MenuRow::Model(model) => model.name.clone(),
+            MenuRow::Note(note) => note.clone(),
+        }
+    }
+
+    /// What choosing it puts in the place; nothing for a heading or a
+    /// note.
+    fn slot(&self) -> Option<Slot> {
+        match self {
+            MenuRow::Start(_) => Some(Slot::Start),
+            MenuRow::Nothing => Some(Slot::Nothing),
+            MenuRow::Model(model) => Some(Slot::Model(Pick::of(model))),
+            MenuRow::Heading(_) | MenuRow::Note(_) => None,
+        }
+    }
+}
+
+/// What a provider's models are known to be, as the setup takes it.
+fn offered(offers: &Offers) -> Offered<'_> {
+    match offers {
+        Offers::Unknown | Offers::Asking => Offered::Unknown,
+        Offers::Failed(_) => Offered::Absent,
+        Offers::Known(models) => Offered::Known(models),
+    }
+}
+
+impl AssistantPanel {
+    // ---- What tests ask ----
+
+    /// The rows of the sheet, if it is open: `Planner · Opus 5.5 ·
+    /// Sonnet 5.5`, a model not offered now marked `(not there)`, and no
+    /// model `none`.
+    pub fn orchestration_rows(&self) -> Option<Vec<String>> {
+        self.shown_orchestration()?;
+        Some(
+            Work::ALL
+                .iter()
+                .map(|work| {
+                    let shown = |which| {
+                        let (text, there) = self.place_shown(*work, which);
+                        if there {
+                            text
+                        } else {
+                            format!("{text} (not there)")
+                        }
+                    };
+                    format!(
+                        "{} · {} · {}",
+                        work.name(),
+                        shown(Which::Default),
+                        shown(Which::Fallback)
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// How many tasks of Claude Code and of Ollama may run at once, if
+    /// the sheet is open.
+    pub fn orchestration_at_once(&self) -> Option<(u32, u32)> {
+        self.shown_orchestration()?;
+        let setup = &self.orchestration_kept.setup;
+        Some((
+            setup.at_once(Provider::Claude),
+            setup.at_once(Provider::Ollama),
+        ))
+    }
+
+    /// The rows of the menu of models, if one is open.
+    pub fn orchestration_menu(&self) -> Option<Vec<String>> {
+        let choosing = self.shown_orchestration()?.choosing?;
+        Some(
+            self.menu_rows_for(choosing.work, choosing.which)
+                .iter()
+                .map(MenuRow::label)
+                .collect(),
+        )
+    }
+
+    /// The setup as it is now.
+    pub fn orchestration_setup(&self) -> Setup {
+        self.orchestration_kept.setup.clone()
+    }
+
+    /// Why the last change could not be kept, if it could not.
+    pub fn orchestration_failure(&self) -> Option<String> {
+        self.orchestration_kept.failure.clone()
+    }
+
+    /// Whether the sheet has the keyboard.
+    pub fn orchestration_focused(&self, window: &Window) -> bool {
+        self.orchestration_focus.is_focused(window)
+    }
+
+    /// Whether what was kept has been read. For tests, which wait for it.
+    pub fn orchestration_loaded(&self) -> bool {
+        self.orchestration_kept.loaded
+    }
+
+    // ---- Keeping ----
+
+    /// Keeps the setup in `file`, and reads what is kept there now. Only
+    /// `main.rs` says where, so the UI test never reads or writes the
+    /// user's.
+    pub fn use_orchestration(&mut self, file: Option<PathBuf>, cx: &mut Context<Self>) {
+        let Some(file) = file else {
+            self.orchestration_kept = SetupKept::default();
+            return;
+        };
+        let store = Arc::new(Store::new(file));
+        self.orchestration_kept = SetupKept {
+            store: Some(store.clone()),
+            loaded: false,
+            ..SetupKept::default()
+        };
+        cx.spawn(async move |this, cx| {
+            let setup = cx.background_spawn(async move { store.load() }).await;
+            this.update(cx, |this, cx| {
+                this.orchestration_kept.setup = setup;
+                this.orchestration_kept.loaded = true;
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Changes the setup by `change`, and keeps it: not before what was
+    /// kept has been read.
+    fn change_setup(&mut self, change: impl FnOnce(&mut Setup), cx: &mut Context<Self>) {
+        let kept = &mut self.orchestration_kept;
+        if !kept.loaded {
+            return;
+        }
+        let before = kept.setup.clone();
+        change(&mut kept.setup);
+        if kept.setup == before {
+            return;
+        }
+        kept.turn += 1;
+        cx.notify();
+        let Some(store) = kept.store.clone() else {
+            return;
+        };
+        let turn = kept.turn;
+        let setup = kept.setup.clone();
+        cx.spawn(async move |this, cx| {
+            let saved = cx
+                .background_spawn(async move { store.save(turn, &setup) })
+                .await;
+            this.update(cx, |this, cx| {
+                // Only the newest says whether it was kept.
+                if this.orchestration_kept.turn == turn {
+                    this.orchestration_kept.failure = saved
+                        .err()
+                        .map(|error| format!("The setup could not be kept: {error}"));
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Puts `slot` in the place of `which` model of `work`.
+    pub fn choose_for(&mut self, work: Work, which: Which, slot: Slot, cx: &mut Context<Self>) {
+        if let Some(sheet) = &mut self.orchestration {
+            sheet.choosing = None;
+        }
+        self.change_setup(|setup| setup.set(work, which, slot), cx);
+        cx.notify();
+    }
+
+    /// Lets `count` tasks of `provider` run at once.
+    pub fn set_at_once(&mut self, provider: Provider, count: u32, cx: &mut Context<Self>) {
+        self.change_setup(|setup| setup.set_at_once(provider, count), cx);
+    }
+
+    /// Puts everything back as Norma starts it.
+    pub fn reset_orchestration(&mut self, cx: &mut Context<Self>) {
+        self.change_setup(|setup| *setup = Setup::default(), cx);
+    }
+
+    // ---- Opening, closing ----
+
+    pub(super) fn shown_orchestration(&self) -> Option<&OrchestrationSheet> {
+        let shown = self.shown()?.id;
+        self.orchestration
+            .as_ref()
+            .filter(|sheet| sheet.chat == shown)
+    }
+
+    /// Opens the sheet over the assistant, in place of the sheet of MCP
+    /// servers if that was open, and asks the providers for their models.
+    pub fn open_orchestration(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.shown().map(|chat| chat.id) else {
+            return;
+        };
+        self.menu = None;
+        self.servers = None;
+        self.orchestration = Some(OrchestrationSheet {
+            chat,
+            choosing: None,
+            focus_pending: true,
+        });
+        self.ask_models(cx);
+        cx.notify();
+    }
+
+    /// Puts the sheet away once the conversation it was opened over is
+    /// no longer shown (another tab, a new chat, a session opened).
+    pub(super) fn drop_stale_orchestration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shown().map(|chat| chat.id);
+        if self
+            .orchestration
+            .as_ref()
+            .is_some_and(|sheet| Some(sheet.chat) != shown)
+        {
+            self.orchestration = None;
+            if self.orchestration_focus.is_focused(window) {
+                window.focus(&self.focus, cx);
+            }
+        }
+    }
+
+    /// Puts the sheet away and gives the keyboard back to the message.
+    pub fn close_orchestration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.orchestration.take().is_some() {
+            window.focus(&self.focus, cx);
+            cx.notify();
+        }
+    }
+
+    fn orchestration_key_down(
+        &mut self,
+        event: &KeyDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(sheet) = &mut self.orchestration else {
+            return;
+        };
+        if event.keystroke.key != "escape" {
+            return;
+        }
+        // The menu of models first, then the sheet.
+        if sheet.choosing.take().is_none() {
+            self.close_orchestration(window, cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    // ---- What is shown ----
+
+    /// What the place shows, and whether its model is there to be asked
+    /// (or not known not to be).
+    fn place_shown(&self, work: Work, which: Which) -> (String, bool) {
+        let claude = offered(&self.claude);
+        let ollama = offered(&self.ollama);
+        let setup = &self.orchestration_kept.setup;
+        match setup.resolve(work, which, claude, ollama) {
+            Some(pick) => {
+                let there = is_offered(&pick, claude, ollama).unwrap_or(true);
+                (pick.name, there)
+            }
+            None => ("none".to_string(), true),
+        }
+    }
+
+    /// The rows of the menu of models for a place: as Norma starts it,
+    /// None for a fallback, then each provider's models or why it has
+    /// none.
+    fn menu_rows_for(&self, work: Work, which: Which) -> Vec<MenuRow> {
+        let start = {
+            let mut setup = self.orchestration_kept.setup.clone();
+            setup.set(work, which, Slot::Start);
+            setup.resolve(work, which, offered(&self.claude), offered(&self.ollama))
+        };
+        let mut rows = vec![MenuRow::Start(start)];
+        if which == Which::Fallback {
+            rows.push(MenuRow::Nothing);
+        }
+        for provider in Provider::ALL {
+            rows.push(MenuRow::Heading(provider));
+            let offers = match provider {
+                Provider::Claude => &self.claude,
+                Provider::Ollama => &self.ollama,
+            };
+            match offers {
+                Offers::Unknown | Offers::Asking => {
+                    rows.push(MenuRow::Note(format!("Asking {}…", provider.name())));
+                }
+                Offers::Failed(why) => rows.push(MenuRow::Note(why.clone())),
+                Offers::Known(models) if models.is_empty() => {
+                    rows.push(MenuRow::Note("No models.".to_string()));
+                }
+                Offers::Known(models) => {
+                    // The newer first, then the older, as the menu of
+                    // models has them.
+                    let newer = models.iter().filter(|model| !model.more);
+                    let older = models.iter().filter(|model| model.more);
+                    rows.extend(newer.chain(older).cloned().map(MenuRow::Model));
+                }
+            }
+        }
+        rows
+    }
+
+    // ---- Drawing ----
+
+    /// The row of the list of sessions that opens the sheet, and puts it
+    /// away again: under MCP SERVERS.
+    pub(super) fn render_orchestration_entry(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let open = self.shown_orchestration().is_some();
+        div()
+            .id("orchestration-entry")
+            .h(px(sessions_height(ORCHESTRATION_ENTRY_HEIGHT)))
+            .mx_2()
+            .px_2()
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded_md()
+            .cursor_pointer()
+            .text_size(sessions_text(11.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.text_muted)
+            .when(open, |row| row.bg(theme.selected))
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                if this.shown_orchestration().is_some() {
+                    this.close_orchestration(window, cx);
+                } else {
+                    this.open_orchestration(cx);
+                }
+            }))
+            .child("ORCHESTRATION")
+    }
+
+    /// The sheet, in place of the conversation and the message.
+    pub(super) fn render_orchestration(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let theme = theme();
+        let focus: FocusHandle = self.orchestration_focus.clone();
+        let Some(sheet) = self.orchestration.as_mut() else {
+            return div();
+        };
+        if std::mem::take(&mut sheet.focus_pending) {
+            window.focus(&focus, cx);
+        }
+        let choosing = sheet.choosing;
+        let header = div()
+            .h(px(ORCHESTRATION_HEAD_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .font_weight(FontWeight::BOLD)
+                    .child("Orchestration"),
+            )
+            .child(
+                div()
+                    .id("orchestration-close")
+                    .size(px(24.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        this.close_orchestration(window, cx);
+                    }))
+                    .child(icon(icons::CROSS, theme.text_muted).size(px(14.))),
+            );
+        let intro = div()
+            .h(px(ORCHESTRATION_INTRO_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .text_size(px(12.))
+            .text_color(theme.text_muted)
+            .child(div().min_w_0().truncate().child(INTRO));
+        let column = |name: &'static str| {
+            div()
+                .w(px(WORK_BUTTON_WIDTH))
+                .flex_none()
+                .pl_1()
+                .child(name)
+        };
+        let columns = div()
+            .h(px(ORCHESTRATION_COLUMNS_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(WORK_BUTTON_GAP))
+            .text_size(px(11.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.text_muted)
+            .child(div().flex_1())
+            .child(column("DEFAULT"))
+            .child(column("FALLBACK"));
+        let rows: Vec<_> = Work::ALL
+            .iter()
+            .map(|work| self.render_work_row(*work, cx))
+            .collect();
+        let at_once_heading = div()
+            .h(px(AT_ONCE_HEADING_HEIGHT))
+            .px(px(SIDE))
+            .pt_3()
+            .flex()
+            .flex_none()
+            .items_center()
+            .text_size(px(11.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.text_muted)
+            .child("RUNNING AT ONCE");
+        let at_once: Vec<_> = Provider::ALL
+            .iter()
+            .map(|provider| self.render_at_once_row(*provider, cx))
+            .collect();
+        let as_started = self.orchestration_kept.setup.is_as_started();
+        let reset = div()
+            .h(px(RESET_ROW_HEIGHT))
+            .px(px(SIDE))
+            .pt_3()
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(
+                div()
+                    .id("orchestration-reset")
+                    .h(px(26.))
+                    .px_3()
+                    .flex()
+                    .items_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(theme.border)
+                    .text_size(px(12.))
+                    .text_color(if as_started {
+                        theme.text_muted
+                    } else {
+                        theme.text
+                    })
+                    .when(!as_started, |button| {
+                        button
+                            .cursor_pointer()
+                            .hover(|style| style.bg(theme.hover))
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.reset_orchestration(cx);
+                            }))
+                    })
+                    .child("Reset to defaults"),
+            );
+        let failure = self.orchestration_kept.failure.clone().map(|failure| {
+            div()
+                .px(px(SIDE))
+                .pt_2()
+                .text_size(px(12.))
+                .text_color(theme.error)
+                .child(SharedString::from(failure))
+        });
+        let body = div()
+            .id("orchestration-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(columns)
+            .children(rows)
+            .child(at_once_heading)
+            .children(at_once)
+            .child(reset)
+            .children(failure);
+        let menu = choosing.map(|choosing| self.render_models_menu(choosing, cx));
+        div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .pb_2()
+            .text_size(px(13.))
+            .text_color(theme.text)
+            .track_focus(&focus)
+            .key_context("OrchestrationSheet")
+            .on_key_down(cx.listener(|this, event, window, cx| {
+                this.orchestration_key_down(event, window, cx);
+            }))
+            // What would act on the message or the file beside it does
+            // nothing here.
+            .on_action(|_: &Undo, _, _| {})
+            .on_action(|_: &Redo, _, _| {})
+            .on_action(|_: &Cut, _, _| {})
+            .on_action(|_: &Copy, _, _| {})
+            .on_action(|_: &Paste, _, _| {})
+            .on_action(|_: &SelectAll, _, _| {})
+            .on_action(|_: &SendMessage, _, _| {})
+            .on_action(|_: &StopAgent, _, _| {})
+            .on_action(|_: &Find, _, _| {})
+            .on_action(|_: &Replace, _, _| {})
+            .on_action(|_: &FindNext, _, _| {})
+            .on_action(|_: &FindPrevious, _, _| {})
+            .on_action(|_: &GoToDefinition, _, _| {})
+            .on_action(|_: &GoToImplementations, _, _| {})
+            .on_action(|_: &GoToReferences, _, _| {})
+            .on_action(|_: &CloseFile, _, _| {})
+            // A press anywhere in it keeps the keyboard in the sheet, and
+            // puts the menu of models away (a press in the menu does not
+            // come this far).
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    window.focus(&this.orchestration_focus, cx);
+                    if let Some(sheet) = &mut this.orchestration
+                        && sheet.choosing.take().is_some()
+                    {
+                        cx.notify();
+                    }
+                }),
+            )
+            .child(header)
+            .child(intro)
+            .child(body)
+            .children(menu)
+    }
+
+    /// The row of a kind of work: its name and what it is, and the two
+    /// buttons that open the menu of models for its places.
+    fn render_work_row(&self, work: Work, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let choosing = self.orchestration.as_ref().and_then(|sheet| sheet.choosing);
+        let buttons = Which::BOTH.map(|which| {
+            let (text, there) = self.place_shown(work, which);
+            let none = text == "none";
+            let open = choosing.is_some_and(|it| it.work == work && it.which == which);
+            div()
+                .id(SharedString::from(format!(
+                    "orchestration-{}-{}",
+                    work.key(),
+                    which.name()
+                )))
+                .w(px(WORK_BUTTON_WIDTH))
+                .h(px(26.))
+                .px_2()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_1()
+                .rounded_md()
+                .border_1()
+                .border_color(if open { theme.accent } else { theme.border })
+                .cursor_pointer()
+                .hover(|style| style.bg(theme.hover))
+                .text_size(px(12.))
+                .text_color(if there && !none {
+                    theme.text
+                } else {
+                    theme.text_muted
+                })
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    if let Some(sheet) = &mut this.orchestration {
+                        let same = sheet
+                            .choosing
+                            .is_some_and(|it| it.work == work && it.which == which);
+                        sheet.choosing = (!same).then(|| Choosing {
+                            work,
+                            which,
+                            position: event.position(),
+                        });
+                        cx.notify();
+                    }
+                }))
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .child(SharedString::from(if none {
+                            "None".to_string()
+                        } else {
+                            text
+                        })),
+                )
+                .child(icon(icons::CHEVRON_DOWN, theme.text_muted).size(px(12.)))
+        });
+        let [default, fallback] = buttons;
+        div()
+            .h(px(WORK_ROW_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap(px(WORK_BUTTON_GAP))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().child(work.name()))
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(theme.text_muted)
+                            .child(work.note()),
+                    ),
+            )
+            .child(default)
+            .child(fallback)
+    }
+
+    /// How many tasks of `provider` may run at once: − the count +.
+    fn render_at_once_row(&self, provider: Provider, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let count = self.orchestration_kept.setup.at_once(provider);
+        let step = |label: &'static str, to: u32, live: bool| {
+            div()
+                .id(SharedString::from(format!(
+                    "orchestration-at-once-{}-{label}",
+                    provider.name()
+                )))
+                .w(px(AT_ONCE_BUTTON_WIDTH))
+                .h(px(24.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .text_color(if live { theme.text } else { theme.text_muted })
+                .when(live, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set_at_once(provider, to, cx);
+                        }))
+                })
+                .child(label)
+        };
+        div()
+            .h(px(AT_ONCE_ROW_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .child(SharedString::from(format!("{} tasks", provider.name()))),
+            )
+            .child(step("−", count.saturating_sub(1), count > FEWEST_AT_ONCE))
+            .child(
+                div()
+                    .w(px(AT_ONCE_COUNT_WIDTH))
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .child(SharedString::from(count.to_string())),
+            )
+            .child(step("+", count + 1, count < MOST_AT_ONCE))
+    }
+
+    /// The menu of models for a place, under where it was asked for.
+    fn render_models_menu(&self, choosing: Choosing, cx: &mut Context<Self>) -> AnyElement {
+        let theme = theme();
+        let Choosing { work, which, .. } = choosing;
+        let current = self.orchestration_kept.setup.slot(work, which).clone();
+        let rows = self
+            .menu_rows_for(work, which)
+            .into_iter()
+            .enumerate()
+            .map(|(index, row)| {
+                let base = div()
+                    .id(("orchestration-model", index))
+                    .h(px(MENU_ROW_HEIGHT))
+                    .px_3()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2();
+                let label = SharedString::from(row.label());
+                match row.slot() {
+                    None => {
+                        let heading = matches!(row, MenuRow::Heading(_));
+                        base.text_size(px(if heading { 11. } else { 12. }))
+                            .text_color(theme.text_muted)
+                            .when(heading, |row| row.font_weight(FontWeight::BOLD))
+                            // Not chosen, and not a press on the sheet
+                            // behind either.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .child(div().min_w_0().truncate().child(label))
+                    }
+                    Some(slot) => {
+                        let ticked = slot == current;
+                        base.cursor_pointer()
+                            .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
+                            // The sheet behind is not told of the press,
+                            // which would put the menu away before the
+                            // click.
+                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                this.choose_for(work, which, slot.clone(), cx);
+                            }))
+                            .child(div().w(px(10.)).flex_none().child(if ticked {
+                                "✓"
+                            } else {
+                                ""
+                            }))
+                            .child(div().min_w_0().truncate().child(label))
+                    }
+                }
+            });
+        let list = div()
+            .id("orchestration-models")
+            .w(px(240.))
+            .max_h(px(MENU_MOST))
+            .overflow_y_scroll()
+            .py_1()
+            .flex()
+            .flex_col()
+            .bg(theme.sidebar)
+            .text_color(theme.text)
+            .text_size(px(13.))
+            .border_1()
+            .border_color(theme.border)
+            .rounded_md()
+            .shadow_md()
+            .occlude()
+            .children(rows);
+        deferred(
+            anchored()
+                .position(choosing.position)
+                .snap_to_window_with_margin(px(4.))
+                .child(list),
+        )
+        .with_priority(1)
+        .into_any_element()
+    }
+}

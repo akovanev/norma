@@ -313,7 +313,7 @@ needs in `investigations/` and asks for nothing.
 
 ````text
 You are step 3 of a test that compares two runs of the same investigation
-(the rules of CLAUDE.md that the code may break; see docs/model-test.md).
+(the rules of CLAUDE.md that the code may break; see docs/orchestration/model-test.md).
 Change no file except those named below. Do not change any code.
 
 Find these four files in `investigations/` at the repository root, each the

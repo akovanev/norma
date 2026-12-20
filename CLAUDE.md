@@ -130,7 +130,7 @@ both (`default-members`).
     `recent.json` beside the settings; `Store` writes it, newest turn
     wins. Blocking.
   - `orchestration.rs` — how the orchestrator hands out work (see
-    `docs/orchestrator-plan.md`; no conversation runs it yet): for each kind of
+    `docs/orchestration/orchestrator-plan.md`; no conversation runs it yet): for each kind of
     work (`Work`: planner, simple, look, medium, hard, integrator) a
     default and a fallback model (`Slot`: as Norma starts it, none, or
     a `Pick` of either provider), and how many tasks of each provider
@@ -573,7 +573,8 @@ both (`default-members`).
   `norma.ico`, which `build.rs` puts into the Windows executable as icon 1,
   the one GPUI's windows load).
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
-- `docs/` — `orchestrator-plan.md` and its diagrams, and
+- `docs/orchestration/` — `orchestrator-plan.md` and its diagrams,
+  `model-test-experiment-result.md` (the short result of the test), and
   `model-test.md`: the prompts to compare one strong model with
   subagents against the orchestrator on one investigation, by hand in
   Norma. Their reports go to `investigations/`, which git ignores, with
@@ -2084,7 +2085,7 @@ The first click of a double click follows the link. The model chosen, the panel'
   over the ×. In a list of sessions dragged narrow the row's name is
   cut.
 - Orchestration: built to the run (steps 1 to 7 of
-  `docs/orchestrator-plan.md`); the run is model code with its tests,
+  `docs/orchestration/orchestrator-plan.md`); the run is model code with its tests,
   against a script standing in for Claude Code and a server for
   Ollama. A real planner (Haiku, through Claude Code 2.1) was asked
   once from a probe and made a plan that was read; no real task was

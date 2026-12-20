@@ -141,7 +141,9 @@ both (`default-members`).
     many tokens it is given at once (`ollama_context`, in thousands,
     one of `CONTEXTS`, 8 to 1024, the last shown as 1M; unset is as
     Ollama has it, which is
-    how it starts; `ollama_tokens` is what Ollama is told, `num_ctx`).
+    how it starts; `ollama_tokens` is what Ollama is told, `num_ctx`),
+    and whether a conversation of Claude Code's is given Norma's
+    subagents (`claude_agents`, off as it starts, kept only when on).
     What is
     not set is worked out from the models offered when
     asked (`Setup::resolve`): Claude Code's own names `opus`, `sonnet`,
@@ -354,6 +356,19 @@ both (`default-members`).
     and what can be done to each (`Change`: Enable and Disable, which
     the buttons call Connect and Disconnect, Reconnect, SignIn; and
     `SignIn`, the page a provider names to sign in on).
+  - `claude_agents.rs` — Claude Code's own subagents: those defined in
+    files (`list`: `.claude/agents/*.md` of a folder, then the user's
+    folder of them, each by name, read from the head between two lines
+    of `---` by `read`, whose every start is read, never a panic; a file
+    with no head, not `.md` or over 256 KB is left out), a new one made
+    from a template (`new_file`: `new-agent.md`, `new-agent-2.md`…,
+    `create_new`, never over a file); and Norma's (`norma_agents`: one
+    for each kind of task of a plan, `norma-simple`, `-look`, `-medium`,
+    `-hard`, on the first of the kind's default and fallback that is a
+    model of Claude Code's, none where neither is; `norma-look` only
+    reads), as Claude Code is given them (`agents_json`, for
+    `--agents`). Claude Code adds those to the files' (read from the
+    real 2.1.348's answer to `initialize`). Blocking.
   - `chats.rs` — the conversations with the assistant, kept for each
     workspace (or set of folders) as `session.rs` keeps the terminals:
     `chats/<hash of the key>/<id>.json` beside the settings, a file each,
@@ -484,7 +499,8 @@ both (`default-members`).
     asks, and the row of the list of sessions that opens it,
     `assistant/orchestration.rs` is the sheet of the orchestrator's
     setup (a default and a fallback model for each kind of work, how
-    many run at once, Ollama's time limit, Reset to defaults) and the
+    many run at once, Ollama's time limit, Reset to defaults), its
+    Claude Code side (Norma's subagents and those of the files) and the
     row ORCHESTRATION
     that opens it, `assistant/plan.rs` is a conversation with the
     orchestrator: choosing it (`choose_orchestrator`, the first row of
@@ -1344,6 +1360,30 @@ both (`default-members`).
   they are clicked from its bottom (`SHEET_BOTTOM`, `context_step`
   over `minutes_step`); the rows over CONTEXT are clicked from the
   sheet's top, so it moved neither.
+- **The sheet has two sides, Norma and Claude Code**, a switch in its
+  head left of the × (`SheetSide`, `SIDE_SWITCH_WIDTH` each, clicked by
+  position in `tests/ui/orchestration.rs`, `side_button`); it opens on
+  Norma, which is all that was there before, where it was. The Claude
+  Code side is Claude Code's own way of handing out work, not Norma's
+  runs: NORMA'S SUBAGENTS, On or Off (`set_claude_agents`, kept with
+  the setup, so Reset turns it off), and a row for each of
+  `claude_agents::norma_agents` with its model (`(fallback)` when taken
+  from the fallback, `none` when the kind has no model of Claude
+  Code's); then THIS FOLDER and YOURS, the subagents of
+  `.claude/agents/` and of the user's folder, read on a background
+  thread each time the side is shown (the newest reading wins), a
+  click opening the file in the editor (`AssistantEvent::Follow` with
+  its path in full); New agent, at the right of THIS FOLDER, greyed
+  with no folder open, makes one (`claude_agents::new_file`) and opens
+  it. **Only `main.rs` says where the user's are** (`use_claude_agents`,
+  `~/.claude/agents`), so the UI test never reads them. **Norma's
+  subagents are given only to a conversation of Claude Code's, as it is
+  started** (`AssistantPanel::start`, `Options::agents`, `--agents`,
+  after every other flag), while the setup says On: never to a run's
+  workers, the probe that asks the models, or the servers sheet's. A
+  change reaches a conversation only when its Claude Code is next
+  started. The rows (`CLAUDE_AGENT_ROW_HEIGHT`) and On/Off
+  (`AGENTS_TOGGLE_WIDTH`) are clicked from the sheet's top.
 - **The sheet has a Claude Code of its own** (`ServersSheet::session`,
   `start_servers`): started in the open folder as the sheet opens,
   with nothing said to it (no turn, no tokens), ended as the sheet is
@@ -1363,8 +1403,8 @@ both (`default-members`).
   them. A plugin's are under Plugins by `source`, not `scope`.
 - **A conversation with the orchestrator is one with
   `Provider::Orchestrator`** (`assistant/plan.rs`), never a provider
-  switched under a conversation that said something: Orchestrator, the
-  first row of the menu of models (`MenuRow::Orchestrator`; the menu
+  switched under a conversation that said something: Orchestrator
+  (Norma), the first row of the menu of models (`MenuRow::Orchestrator`; the menu
   opens upwards, so the rows the tests click from the bottom stay put),
   makes the conversation shown one if nothing was said in it, else
   opens a new one; **chosen again in a conversation with the
@@ -1374,7 +1414,9 @@ both (`default-members`).
   the run's conversation stays as it was; `/orchestrate …` typed to Claude Code or Ollama
   opens one and says the rest to it (taken in `send`, first). A model
   of Claude Code's chosen in it is its planner (`set_model`), and its
-  label is `Orchestrator · <model>`. It is started as any provider (by
+  label is `Orchestrator (Norma) · <model>` (`ORCHESTRATOR`, which the
+  agents' lists show too: Norma's, not Claude Code's subagents). It is
+  started as any provider (by
   the first message, `start`), given `run_settings` (the setup, the
   models each provider is known to offer, `Known`, and where runs keep
   their copies) and told them again before each plan and at Run
@@ -2084,6 +2126,26 @@ The first click of a double click follows the link. The model chosen, the panel'
   Deny too. The menu of providers opens where it was clicked, partly
   over the ×. In a list of sessions dragged narrow the row's name is
   cut.
+- Claude Code's subagents (the sheet's Claude Code side): listed from
+  their files only, at the top of `.claude/agents/` (no subfolders, no
+  plugins' agents, not Claude Code's built-in ones, which a line names),
+  read again only when the side is shown or New agent is clicked, not
+  as the files change. Nothing is edited on the sheet: a file is opened
+  in the editor, and New agent takes no name (`new-agent.md`, to be
+  renamed by hand; the file's name and its `name:` then differ until
+  both are changed). Norma's subagents are what the Norma side's models
+  are, with a description and a prompt written in `claude_agents.rs`
+  that can't be changed; Planner and Integrator have none (the
+  conversation's own model plans and puts together), a kind whose
+  models are both Ollama's has none (Claude Code can't run one), and a
+  fallback is only a model to start the subagent on, never a second
+  try. `--fallback-model` is not passed. That Claude Code took them was
+  read from its answer to `initialize` (listed beside a file's agent,
+  a full model id kept as given); whether it keeps to `tools` and
+  hands them work as their descriptions say was not tried. On applies
+  only to conversations started after it (a resumed one included).
+  Only seen in the headless window, in the dark colours, against a
+  stand-in.
 - Orchestration: built to the run (steps 1 to 7 of
   `docs/orchestration/orchestrator-plan.md`); the run is model code with its tests,
   against a script standing in for Claude Code and a server for

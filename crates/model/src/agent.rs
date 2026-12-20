@@ -450,6 +450,10 @@ pub struct Options {
     /// offered, and where its copies go. Only for
     /// [`Provider::Orchestrator`].
     pub run: Option<crate::orchestration::run::Settings>,
+    /// Subagents Claude Code is given besides those of its files
+    /// (`--agents`), as JSON: Norma's, in a conversation, when the setup
+    /// says so (`claude_agents::agents_json`); never a run's workers'.
+    pub agents: Option<String>,
 }
 
 impl Options {
@@ -469,6 +473,7 @@ impl Options {
             whole: false,
             context: None,
             run: None,
+            agents: None,
         }
     }
 }

@@ -4,7 +4,7 @@
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use norma::{
-    model::{chats, orchestration, recent, session, settings},
+    model::{chats, claude_agents, orchestration, recent, session, settings},
     ui::{icons::Assets, workspace::Workspace},
 };
 
@@ -57,6 +57,7 @@ fn main() {
                 workspace.use_chats(chats::default_folder(), cx);
                 workspace.use_orchestration(orchestration::default_file(), cx);
                 workspace.use_runs(orchestration::room::default_folder(), cx);
+                workspace.use_claude_agents(claude_agents::user_folder(), cx);
                 workspace.use_recent(recent::default_file(), cx);
                 workspace.watch_disk(cx);
                 workspace.open_paths(paths, window, cx);

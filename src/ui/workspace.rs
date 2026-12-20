@@ -547,6 +547,14 @@ impl Workspace {
             .update(cx, |assistant, cx| assistant.use_orchestration(file, cx));
     }
 
+    /// Lists the user's own subagents of Claude Code from `folder` on the
+    /// sheet of the orchestration. Only `main.rs` calls this, so the UI
+    /// test never reads the user's.
+    pub fn use_claude_agents(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, _| assistant.use_claude_agents(folder));
+    }
+
     /// Keeps the copies the orchestrator's runs make in `folder`, and
     /// clears away what runs that never ended left there. Only `main.rs`
     /// calls this, so the UI test never touches what is kept for whoever

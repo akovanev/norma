@@ -138,7 +138,7 @@ pub fn planned_and_run() {
         model.0 + 40.,
         model.1 - 1. - 4. - MENU_ROW_HEIGHT * (rows as f32 - 0.5),
     );
-    assert_eq!(label(&mut ui), "Orchestrator");
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
     assert_eq!(titles(&mut ui), ["New chat"]);
     ui.screenshot("welcome");
 
@@ -172,7 +172,7 @@ pub fn planned_and_run() {
     ui.wait_until("the tasks at work", |ui| {
         ui.assistant(|assistant, _, cx| assistant.agent_rows(cx))
             == [
-                "● Build it. | Orchestrator · 0s",
+                "● Build it. | Orchestrator (Norma) · 0s",
                 "  ● Write a | Sonnet 5.5 · 0s",
                 "  ✓ Write b | Sonnet 5.5 · 0s",
             ]
@@ -241,7 +241,7 @@ pub fn planned_and_run() {
     assert_eq!(label(&mut ui), "Claude Code");
     let plan = ask_for_plan(&mut ui, "/orchestrate Build it once more.");
     assert_eq!(plan.len(), 3);
-    assert_eq!(label(&mut ui), "Orchestrator");
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
     assert_eq!(
         titles(&mut ui),
         ["Build it.", "Write a", "New chat", "Build it once more."]
@@ -314,7 +314,7 @@ pub fn one_task_given_on_and_stopped() {
     ui.wait_until("the tasks at work", |ui| {
         agent_rows(ui)
             == [
-                "● Build it. | Orchestrator · 0s",
+                "● Build it. | Orchestrator (Norma) · 0s",
                 "  ● Write a | Sonnet 5.5 · 0s",
                 "  ✓ Write b | Sonnet 5.5 · 0s",
             ]
@@ -408,19 +408,19 @@ pub fn one_task_given_on_and_stopped() {
             model.1 - 1. - 4. - MENU_ROW_HEIGHT * (rows as f32 - 0.5),
         );
     };
-    assert_eq!(label(&mut ui), "Orchestrator");
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
     choose_orchestrator(&mut ui);
     assert_eq!(titles(&mut ui), ["Build it.", "Write a", "New chat"]);
     assert_eq!(label(&mut ui), "Claude Code");
     // Where nothing was said it is turned on and off in place.
     choose_orchestrator(&mut ui);
-    assert_eq!(label(&mut ui), "Orchestrator");
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
     choose_orchestrator(&mut ui);
     assert_eq!(label(&mut ui), "Claude Code");
     assert_eq!(titles(&mut ui), ["Build it.", "Write a", "New chat"]);
     // The conversation of the run is as it was left.
     ui.click(FIRST_TAB.0, FIRST_TAB.1);
-    assert_eq!(label(&mut ui), "Orchestrator");
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
     std::fs::remove_dir_all(&shared).ok();
 }
 

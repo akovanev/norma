@@ -44,10 +44,11 @@ pub use self::agents::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_H
 pub use self::commands::COMMAND_ROWS;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 pub use self::orchestration::{
-    AT_ONCE_BUTTON_WIDTH, AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT,
-    MINUTES_WIDTH, ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT,
-    ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, WORK_BUTTON_GAP,
-    WORK_BUTTON_WIDTH, WORK_ROW_HEIGHT,
+    AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH, AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT,
+    AT_ONCE_ROW_HEIGHT, CLAUDE_AGENT_ROW_HEIGHT, MINUTES_WIDTH, ORCHESTRATION_COLUMNS_HEIGHT,
+    ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT,
+    RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH, SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
+    WORK_ROW_HEIGHT,
 };
 pub use self::servers::{
     SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
@@ -139,6 +140,10 @@ pub enum AssistantEvent {
     /// made it.
     Compare(PathBuf, FileChange),
 }
+
+/// What the orchestrator is called where a model is named: Norma's own,
+/// not Claude Code's subagents, which the sheet's other side sets.
+pub const ORCHESTRATOR: &str = "Orchestrator (Norma)";
 
 /// Names a conversation for as long as it is there: its place among the
 /// tabs shifts when one before it is closed, while its model answers
@@ -452,6 +457,11 @@ pub struct AssistantPanel {
     orchestration: Option<orchestration::OrchestrationSheet>,
     orchestration_focus: FocusHandle,
     orchestration_kept: orchestration::SetupKept,
+    /// Where the user's own subagents of Claude Code are
+    /// (`~/.claude/agents`), listed on the sheet's Claude Code side. Only
+    /// `main.rs` says (`use_claude_agents`), so the UI test never reads
+    /// the user's.
+    user_agents: Option<PathBuf>,
     /// A selection is being dragged out in the message.
     selecting: bool,
     /// A selection is being dragged out in what was said.
@@ -541,6 +551,7 @@ impl AssistantPanel {
             orchestration: None,
             orchestration_focus: cx.focus_handle(),
             orchestration_kept: orchestration::SetupKept::default(),
+            user_agents: None,
             selecting: false,
             selecting_text: false,
             spots: Spots::default(),
@@ -1263,6 +1274,10 @@ impl AssistantPanel {
         if chat.provider == Provider::Orchestrator {
             options.run = Some(self.run_settings());
         }
+        // Norma's subagents, on the setup's models, where it says so.
+        if chat.provider == Provider::Claude {
+            options.agents = self.norma_agents_json();
+        }
         let id = chat.id;
         if !stands_in && !self.installed {
             // Nothing of the user's own is started here: as if it were
@@ -1773,8 +1788,8 @@ impl AssistantPanel {
         // it where one was chosen.
         if chat.provider == Provider::Orchestrator {
             return match &chat.model {
-                Some(model) => format!("Orchestrator · {}", model.name),
-                None => "Orchestrator".to_string(),
+                Some(model) => format!("{ORCHESTRATOR} · {}", model.name),
+                None => ORCHESTRATOR.to_string(),
             };
         }
         if let Some(model) = &chat.model {
@@ -3388,7 +3403,7 @@ impl AssistantPanel {
                             } else {
                                 ""
                             }))
-                            .child(div().flex_none().child("Orchestrator"))
+                            .child(div().flex_none().child(ORCHESTRATOR))
                             .child(
                                 div()
                                     .flex_1()

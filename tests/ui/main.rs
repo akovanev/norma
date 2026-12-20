@@ -370,6 +370,11 @@ fn main() {
         ),
         #[cfg(unix)]
         (
+            "assistant: Claude Code's subagents, listed, made, and Norma's given",
+            orchestration::claude_side,
+        ),
+        #[cfg(unix)]
+        (
             "assistant: the orchestrator's plan, cancelled, then run",
             orchestrating::planned_and_run,
         ),

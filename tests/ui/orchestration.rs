@@ -7,6 +7,10 @@
 //! Reset to defaults. What is chosen is kept in a file
 //! and read back; a model no longer there is said so; Escape puts the
 //! menu away, then the sheet; another conversation shown puts it away.
+//!
+//! Its Claude Code side lists the subagents defined in files and opens
+//! one in the editor, makes a new one, and gives Claude Code Norma's
+//! subagents (`--agents`) once turned on.
 
 #[cfg(unix)]
 use norma::{
@@ -16,11 +20,11 @@ use norma::{
         orchestration::{Store, Which, Work},
     },
     ui::assistant::{
-        AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, AT_ONCE_BUTTON_WIDTH, AT_ONCE_COUNT_WIDTH,
-        AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT, MENU_ROW_HEIGHT, MINUTES_WIDTH,
-        ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT,
-        ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
-        WORK_ROW_HEIGHT,
+        AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH,
+        AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT, CLAUDE_AGENT_ROW_HEIGHT,
+        MENU_ROW_HEIGHT, MINUTES_WIDTH, ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT,
+        ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH,
+        SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH, WORK_ROW_HEIGHT,
     },
 };
 
@@ -389,6 +393,198 @@ pub fn set_up() {
     assert!(
         ui.assistant(|assistant, _, _| assistant.orchestration_setup())
             .is_as_started()
+    );
+    std::fs::remove_dir_all(&folder).ok();
+}
+
+/// The middle of the button of `side` in the switch of the sheet's head,
+/// left of its ×.
+#[cfg(unix)]
+fn side_button(side: SheetSide) -> (f32, f32) {
+    let claude = PANEL_RIGHT - 12. - 24. - 8. - SIDE_SWITCH_WIDTH / 2.;
+    let x = match side {
+        SheetSide::Norma => claude - SIDE_SWITCH_WIDTH,
+        SheetSide::Claude => claude,
+    };
+    (x, SHEET_TOP + ORCHESTRATION_HEAD_HEIGHT / 2.)
+}
+
+/// Where the Claude Code side's rows start: under the heading NORMA'S
+/// SUBAGENTS and the row of its On and Off.
+#[cfg(unix)]
+const CLAUDE_ROWS_TOP: f32 = SHEET_TOP
+    + ORCHESTRATION_HEAD_HEIGHT
+    + ORCHESTRATION_INTRO_HEIGHT
+    + AT_ONCE_HEADING_HEIGHT
+    + AT_ONCE_ROW_HEIGHT;
+
+/// The Claude Code side of the sheet: Norma's subagents on the models of
+/// the Norma side, turned on and given to Claude Code as it is started;
+/// the subagents of the folder and the user's, one opened by a click; a
+/// new one made from a template.
+#[cfg(unix)]
+pub fn claude_side() {
+    let mut ui = Ui::new("orchestration-claude");
+    let root = ui.project();
+    // A subagent of the folder's and one of the user's.
+    let agents = root.join(".claude/agents");
+    std::fs::create_dir_all(&agents).unwrap();
+    std::fs::write(
+        agents.join("reviewer.md"),
+        "---\nname: reviewer\ndescription: Reviews a diff.\nmodel: sonnet\ntools: Read, Grep\n---\nReview.\n",
+    )
+    .unwrap();
+    let folder =
+        std::env::temp_dir().join(format!("norma-ui-claude-agents-{}", std::process::id()));
+    std::fs::remove_dir_all(&folder).ok();
+    let user = folder.join("user-agents");
+    std::fs::create_dir_all(&user).unwrap();
+    std::fs::write(user.join("mine.md"), "---\ndescription: Mine.\n---\n").unwrap();
+    // Claude Code stands in, writing down what it was started with.
+    let arguments = folder.join("arguments");
+    let script = format!(
+        "printf '%s\\n' \"$@\" '--' >> '{}'\n{CLAUDE}",
+        arguments.display()
+    );
+    let server = ollama();
+    ui.assistant(|assistant, _, _| {
+        assistant.set_claude_program("/bin/sh", &["-c", &script, "claude"]);
+        assistant.set_ollama_host(&server);
+        assistant.use_claude_agents(Some(user.clone()));
+    });
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+
+    ui.assistant(|assistant, _, cx| assistant.open_orchestration(cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.orchestration_side()),
+        Some(SheetSide::Norma)
+    );
+    ui.wait_until("the models", |ui| {
+        ui.assistant(|assistant, _, _| assistant.models_are_settled())
+    });
+    let (x, y) = side_button(SheetSide::Claude);
+    ui.click(x, y);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.orchestration_side()),
+        Some(SheetSide::Claude)
+    );
+    assert_eq!(rows(&mut ui), None, "the Norma side is not shown");
+    let listed = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.claude_agent_rows());
+    ui.wait_until("the subagents read", |ui| listed(ui).is_some());
+    assert_eq!(
+        listed(&mut ui).unwrap(),
+        [
+            "reviewer · sonnet · Read, Grep · folder",
+            "mine · inherit · all tools · user"
+        ]
+    );
+    // Norma's are off, on the models of the Norma side: the simple tasks
+    // on the fallback, the default being Ollama's.
+    let norma = |ui: &mut Ui| {
+        ui.assistant(|assistant, _, _| assistant.norma_agent_rows())
+            .unwrap()
+    };
+    assert_eq!(
+        norma(&mut ui),
+        [
+            "norma-simple · Haiku 5.5 (fallback)",
+            "norma-look · Haiku 5.5",
+            "norma-medium · Sonnet 5.5",
+            "norma-hard · Opus 5.5",
+        ]
+    );
+    let on = |ui: &mut Ui| {
+        ui.assistant(|assistant, _, _| assistant.orchestration_setup())
+            .claude_agents()
+    };
+    assert!(!on(&mut ui));
+    ui.screenshot("claude-side");
+
+    // A click on the folder's subagent opens its file.
+    ui.click(
+        PANEL_RIGHT - 200.,
+        CLAUDE_ROWS_TOP
+            + CLAUDE_AGENT_ROW_HEIGHT * 4.
+            + AT_ONCE_HEADING_HEIGHT
+            + CLAUDE_AGENT_ROW_HEIGHT / 2.,
+    );
+    let shown = |ui: &mut Ui| ui.editor(|editor, _, _| editor.file().map(|file| file.path.clone()));
+    ui.wait_until("the subagent's file shown", |ui| {
+        shown(ui) == Some(agents.join("reviewer.md"))
+    });
+
+    // New agent, at the right of the heading THIS FOLDER, makes one from
+    // a template, opens it and lists it.
+    ui.click(
+        PANEL_RIGHT - 12. - 20.,
+        CLAUDE_ROWS_TOP + CLAUDE_AGENT_ROW_HEIGHT * 4. + AT_ONCE_HEADING_HEIGHT - 12.,
+    );
+    ui.wait_until("the new subagent shown", |ui| {
+        shown(ui) == Some(agents.join("new-agent.md"))
+    });
+    ui.wait_until("the new subagent listed", |ui| {
+        listed(ui).is_some_and(|rows| rows.len() == 3)
+    });
+    assert_eq!(
+        listed(&mut ui).unwrap()[0],
+        "new-agent · sonnet · Read, Grep, Glob · folder"
+    );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.claude_agents_failure()),
+        None
+    );
+
+    // On, kept with the setup.
+    ui.click(
+        PANEL_RIGHT - 12. - AGENTS_TOGGLE_WIDTH / 2.,
+        CLAUDE_ROWS_TOP - AT_ONCE_ROW_HEIGHT / 2.,
+    );
+    assert!(on(&mut ui));
+    ui.screenshot("claude-side-on");
+
+    // Back to the Norma side, as it was.
+    let (x, y) = side_button(SheetSide::Norma);
+    ui.click(x, y);
+    assert_eq!(rows(&mut ui).unwrap()[0], "Planner · Opus 5.5 · Sonnet 5.5");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.norma_agent_rows()),
+        None
+    );
+
+    // A conversation of Claude Code's started now is given them.
+    ui.key("escape");
+    assert_eq!(rows(&mut ui), None);
+    ui.assistant(|assistant, window, cx| assistant.focus_message(window, cx));
+    ui.type_text("Hello");
+    ui.key("enter");
+    let given = |ui: &mut Ui| {
+        let _ = ui;
+        let written = std::fs::read_to_string(&arguments).unwrap_or_default();
+        let lines: Vec<_> = written.lines().map(str::to_string).collect();
+        lines
+            .iter()
+            .position(|line| line == "--agents")
+            .map(|at| lines[at + 1].clone())
+    };
+    ui.wait_until("Claude Code started with Norma's subagents", |ui| {
+        given(ui).is_some()
+    });
+    // Each agent's own object, as written.
+    let json = given(&mut ui).unwrap();
+    let agent = |name: &str| {
+        let start = json.find(&format!("\"{name}\":{{")).unwrap();
+        let end = start + json[start..].find('}').unwrap();
+        json[start..end].to_string()
+    };
+    assert!(
+        agent("norma-simple").contains(r#""model":"haiku""#),
+        "{json}"
+    );
+    assert!(agent("norma-hard").contains(r#""model":"opus""#), "{json}");
+    assert!(
+        agent("norma-look").contains(r#""tools":["Read","Grep","Glob"]"#),
+        "{json}"
     );
     std::fs::remove_dir_all(&folder).ok();
 }

@@ -22,7 +22,8 @@
 //!   },
 //!   "at_once": { "claude": 3, "ollama": 1 },
 //!   "ollama_minutes": 20,
-//!   "ollama_context": 64
+//!   "ollama_context": 64,
+//!   "claude_agents": true
 //! }
 //! ```
 //!
@@ -321,6 +322,9 @@ pub struct Setup {
     ollama_seconds: u64,
     /// One of [`CONTEXTS`]; as Ollama has it without.
     ollama_context: Option<u32>,
+    /// Whether a conversation of Claude Code's is given Norma's
+    /// subagents (`claude_agents`): off as Norma starts.
+    claude_agents: bool,
 }
 
 impl Default for Setup {
@@ -331,6 +335,7 @@ impl Default for Setup {
             ollama_at_once: starting_at_once(Provider::Ollama),
             ollama_seconds: u64::from(STARTING_MINUTES) * 60,
             ollama_context: None,
+            claude_agents: false,
         }
     }
 }
@@ -416,6 +421,17 @@ impl Setup {
         self.ollama_context.map(|thousands| thousands * 1024)
     }
 
+    /// Whether a conversation of Claude Code's is given a subagent for
+    /// each kind of task, on the model this setup has for it
+    /// (`claude_agents::norma_agents`), as it is started.
+    pub fn claude_agents(&self) -> bool {
+        self.claude_agents
+    }
+
+    pub fn set_claude_agents(&mut self, on: bool) {
+        self.claude_agents = on;
+    }
+
     /// For the tests of a run, which can't wait minutes.
     #[cfg(test)]
     pub(crate) fn set_ollama_seconds(&mut self, seconds: u64) {
@@ -488,6 +504,9 @@ impl Setup {
         if let Some(context) = self.ollama_context {
             kept["ollama_context"] = json!(context);
         }
+        if self.claude_agents {
+            kept["claude_agents"] = json!(true);
+        }
         kept
     }
 
@@ -527,6 +546,9 @@ impl Setup {
         }
         if let Some(context) = value.get("ollama_context").and_then(Value::as_u64) {
             setup.set_ollama_context(Some(context.min(u64::from(u32::MAX)) as u32));
+        }
+        if let Some(on) = value.get("claude_agents").and_then(Value::as_bool) {
+            setup.set_claude_agents(on);
         }
         setup
     }
@@ -877,6 +899,20 @@ mod tests {
         // A file from before them, or one that says nonsense, reads 20.
         let old = json!({ "at_once": { "claude": 2 }, "ollama_minutes": "long" });
         assert_eq!(Setup::from_json(&old).ollama_minutes(), STARTING_MINUTES);
+    }
+
+    #[test]
+    fn claude_codes_subagents_are_off_until_turned_on() {
+        let mut setup = Setup::default();
+        assert!(!setup.claude_agents());
+        assert!(setup.to_json().get("claude_agents").is_none());
+        setup.set_claude_agents(true);
+        assert!(!setup.is_as_started());
+        assert_eq!(setup.to_json()["claude_agents"], true);
+        assert_eq!(Setup::from_json(&setup.to_json()), setup);
+        // A file from before it, or one that says nonsense, reads off.
+        let odd = json!({ "claude_agents": "yes" });
+        assert!(!Setup::from_json(&odd).claude_agents());
     }
 
     #[test]

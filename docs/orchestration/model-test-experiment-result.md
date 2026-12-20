@@ -3,7 +3,7 @@
 2026-12-20. Source: `investigations/2026-12-20-comparison.md`.
 
 **Machine:** Apple M3 Max, 48 GB.
-**Local model:** qwen4:35b-a3b-nvfp4 (MLX), 36 GB, 1M context.
+**Local model:** qwen4:35b-a3b-nvfp4 (MLX), 36 GB, 256K context.
 
 The same task twice: find the places where the code breaks three rules of
 CLAUDE.md, in four areas of the code.

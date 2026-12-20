@@ -437,6 +437,15 @@ pub struct Options {
     /// orchestrator's planner and the tasks that only look are given
     /// those that look.
     pub tools: Option<String>,
+    /// A model of Ollama's is to be refused what no longer fits in what
+    /// it is given at once, and not given it with its start left out
+    /// (`truncate` and `shift` off): Ollama leaves out the oldest of
+    /// what was said, which is the task itself, without a word. Only a
+    /// worker of a run says so; a conversation goes on as Ollama has it.
+    pub whole: bool,
+    /// How many tokens a model of Ollama's is given at once (`num_ctx`);
+    /// as Ollama has it set without.
+    pub context: Option<u32>,
     /// What the orchestrator hands work out by: the setup, the models
     /// offered, and where its copies go. Only for
     /// [`Provider::Orchestrator`].
@@ -457,6 +466,8 @@ impl Options {
             leave: Leave::default(),
             writes: false,
             tools: None,
+            whole: false,
+            context: None,
             run: None,
         }
     }

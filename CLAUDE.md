@@ -137,7 +137,12 @@ both (`default-members`).
     run at once (1 to 8; 3 for Claude Code and 1 for Ollama as it
     starts), and how many minutes a model of Ollama's is given for one
     piece of work (`ollama_minutes`, 5 to 240, 20 as it starts or when
-    unset; kept in seconds so a test need not wait a minute). What is
+    unset; kept in seconds so a test need not wait a minute), and how
+    many tokens it is given at once (`ollama_context`, in thousands,
+    one of `CONTEXTS`, 8 to 1024, the last shown as 1M; unset is as
+    Ollama has it, which is
+    how it starts; `ollama_tokens` is what Ollama is told, `num_ctx`).
+    What is
     not set is worked out from the models offered when
     asked (`Setup::resolve`): Claude Code's own names `opus`, `sonnet`,
     `haiku`, which it takes whatever it offers, and Ollama's first newer
@@ -227,8 +232,22 @@ both (`default-members`).
     (`Started`), takes the folder (`Room::open`; a plan not run for want
     of a repository waits), and hands out tasks (`Schedule`), each to a
     worker in a copy made with the patches of all it needs, told the
-    task and what the tasks it needs said; a task that only looks
-    keeps no patch, any other that changed nothing failed. When nothing
+    task, which model planned and which it is given to (`By`), and
+    what the tasks it needs said, each with the model that did it
+    (`Report`), every model with its provider (`named`); a task that only looks
+    keeps no patch, any other that changed nothing failed. **A look
+    is what it wrote under a line that says only `REPORT`** (the last
+    such line, whatever its capitals or the Markdown around it,
+    `report_of`): it is told to write one, only what is under it is
+    told to the tasks that need it, and one with no such line, or
+    nothing under it, has failed ("It did not say what it found…")
+    and goes to its next model as after any failure; a model that
+    lost its task ends well, asking what it can do. **A worker on a
+    model of Ollama's is refused what no longer fits in what the
+    model takes at once** (`worker_options`: `Options::whole`, and
+    `Options::context` from the setup), which fails its work, so it
+    goes to the next model; a conversation is sent as it always was.
+    When nothing
     is left to start, what each task came to is said and the work is put
     together (`put_together`). A task's patch carries the files its plan
     names (`Task::files`) even where git ignores them; the patches put
@@ -310,10 +329,18 @@ both (`default-members`).
     `agent/http.rs` (one request a connection, no TLS); what it spent is
     `prompt_eval_count` and `eval_count` of each answer's last chunk
     added up, and `total_duration`, said when a turn fails or is
-    stopped too.
+    stopped too. With `Options::whole` it is sent `truncate` and
+    `shift` off, and with `Options::context` `options.num_ctx`: Ollama
+    then refuses with a 400 what is more than the model takes at once
+    ("What it was given no longer fits…", `does_not_fit`), where left
+    to itself it leaves out the oldest of what was said, the task
+    first, and answers what is left. Only a run's workers say so.
     `agent/files.rs` is the tools such a model is given to look at the
     open folder with (list a folder, read a file, look for text), which
-    change nothing and reach nothing outside it; and, only with
+    change nothing and reach nothing outside it; a file is read from
+    a line on (`from_line`, from 1; the start without), at most
+    100,000 bytes and whole lines of it, and what is cut ends by
+    saying which lines those were and which to read on from; and, only with
     `Options::writes` (a task of a run, in a copy of the folder; never
     a conversation), three that change files: `edit_file` (one text
     that is there exactly once put in place of another, the rest byte
@@ -430,7 +457,13 @@ both (`default-members`).
     (`Chat::working`).
     `assistant/markdown.rs` draws an answer, `assistant/composer.rs` is
     the field a message is typed in (an element of its own, and the
-    panel's `EntityInputHandler`), `assistant/history.rs` keeps the
+    panel's `EntityInputHandler`), `assistant/tab_menu.rs` is the menu
+    of a tab, opened by a right click on it (Close, Close Others, Close
+    All, each through `close` as the × is; the panel's `Menu` of the
+    kind `Tab`, so the workspace's cover closes it; its rows clicked by
+    position in `tests/ui/assistant.rs`, `tab_menu_item`; Close Others
+    on the tab of an agent keeps its conversation's tab),
+    `assistant/history.rs` keeps the
     conversations, lists them as the sessions the workspace draws at
     the left of the window (`render_sessions`), opens them again and
     deletes them, `assistant/selection.rs` is what is selected of
@@ -543,7 +576,11 @@ both (`default-members`).
 - `docs/` — `orchestrator-plan.md` and its diagrams, and
   `model-test.md`: the prompts to compare one strong model with
   subagents against the orchestrator on one investigation, by hand in
-  Norma. Their reports go to `investigations/`, which git ignores.
+  Norma. Their reports go to `investigations/`, which git ignores, with
+  each run's conversation and figures, written there from disk by
+  `.claude/skills/model-test-export/` (Norma's kept chat; run 1's tokens
+  from Claude Code's own record of its session, each message once), so
+  nothing is said to the run.
 
 ## Rules that are easy to break
 
@@ -1297,9 +1334,15 @@ both (`default-members`).
   `WORK_BUTTON_WIDTH`, `AT_ONCE_ROW_HEIGHT`…). Under RUNNING AT ONCE
   is TIME LIMIT, one row: the minutes a model of Ollama's is given
   for a task, − and + five at a time (`MINUTES_STEP`,
-  `MINUTES_WIDTH`). In the test's window, 560 tall, that row and
+  `MINUTES_WIDTH`). Between the two is CONTEXT, a heading and one
+  row as tall as theirs: what a model of Ollama's is given at once,
+  − and + a size at a time (`context_below`, `context_above`), "auto"
+  (as Ollama has it) under the smallest. In the test's window, 560
+  tall, the rows of CONTEXT and TIME LIMIT and
   Reset are out of view until the sheet is scrolled to its end, so
-  they are clicked from its bottom (`SHEET_BOTTOM`).
+  they are clicked from its bottom (`SHEET_BOTTOM`, `context_step`
+  over `minutes_step`); the rows over CONTEXT are clicked from the
+  sheet's top, so it moved neither.
 - **The sheet has a Claude Code of its own** (`ServersSheet::session`,
   `start_servers`): started in the open folder as the sheet opens,
   with nothing said to it (no turn, no tokens), ended as the sheet is
@@ -1880,14 +1923,17 @@ platform behaviour.
   anything else is read like any other, and a source file with
   "secret" in its name is asked about each time and passed over by a
   search of its folder. A search is of the text as it is (no regular expression), a
-  file is read to its first 100,000 bytes, and one over 2 MB or not
+  file is read 100,000 bytes at a time (the model has to ask for the
+  next part by its line; a line longer than that is cut and its rest
+  can't be read), and one over 2 MB or not
   UTF-8 not at all. A chat opened again from the list is sent what was
   said, not what the tools answered, so the model has forgotten what it
   read. After 99 rounds of tools in one turn the model is asked once
   more with no tools and told to answer from what it found (it is not
-  asked whether to go on). How much of what it read still fits in what
+  asked whether to go on). In a conversation, how much of what it read still fits in what
   the model is given at once is Ollama's own setting, not looked at
-  here. Ollama is not started by the app: its server has
+  here: past it Ollama leaves out the start of what was said without
+  a word (only a run's workers are refused instead). Ollama is not started by the app: its server has
   to be running. No other provider yet (see the next steps). Nothing of
   a conversation's provider outlives it: closing its tab, opening
   another folder or quitting ends it, without asking, even while it
@@ -2085,7 +2131,22 @@ The first click of a double click follows the link. The model chosen, the panel'
   change files were tried from a probe with the real qwen3.6 and
   qwen4 on one small task each (read, one edit, a new file: both did
   it right in about 20 s), never in the window. There is no tool that
-  deletes or renames a file. The copies are made and cleared away only
+  deletes or renames a file. A look is judged only by whether it wrote
+  the line REPORT with something under it, never by what is there: one
+  that reports nothing true is done; that a real model writes the line as it is read was
+  tried once, with Haiku, from a probe. As Norma starts, a model of
+  Ollama's is given what Ollama gives it (32,768 tokens on the owner's
+  machine, by `ollama ps`), which one reading of a file of 100,000 bytes nearly fills:
+  a look that reads CLAUDE.md and a large file is refused and goes to
+  its fallback until CONTEXT is set larger, and what a larger one
+  costs in memory is not looked at (Ollama is told the number and may
+  refuse or swap). That Ollama refuses what does not fit (`truncate`
+  and `shift` off, a 400) was tried once against the real 0.40 with a
+  small model, from a probe; the run only against the stand-in, and
+  no real look on qwen3.6 since, at any size of context. A context of the setup is for every
+  model of Ollama's alike. What a run spent is still only said in the
+  conversation: no task can write it, and nothing keeps it apart from
+  the chat. The copies are made and cleared away only
   in the model's tests, against repositories made there: never yet of
   a real project, nor with submodules, LFS or a large repository; each
   copy is a whole checkout, and the untracked files are copied whole,

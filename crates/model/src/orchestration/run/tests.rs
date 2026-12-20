@@ -124,7 +124,8 @@ while IFS= read -r line; do
             *"Do TASK-ONE."*) echo one > one.txt; say o "Made one."; done_turn ;;
             *"Do TASK-RA."*) echo "by one" > README.md; say r "Said one."; done_turn ;;
             *"Do TASK-RB."*) echo "by two" > README.md; say r "Said two."; done_turn ;;
-            *"Do TASK-LOOK."*) say l "FOUND the answer is 42"; done_turn ;;
+            *"Do TASK-LOOK."*) say l "I read it.\n\nREPORT\nFOUND the answer is 42"; done_turn ;;
+            *"Do TASK-LOST."*) say l "I have read the file. How can I help you?"; done_turn ;;
             *"Do TASK-USES."*) case "$line" in *"FOUND the answer is 42"*) echo 42 > uses.txt ;; esac
               say u "Used it."; done_turn ;;
             *"Do TASK-ASK."*) printf '%s\n' {ask} ;;
@@ -146,6 +147,13 @@ fn ollama() -> String {
         let said: Value = serde_json::from_str(&asked.body).unwrap();
         let last = said["messages"].as_array().unwrap().last().unwrap().clone();
         chunked_head(stream);
+        // A run's worker is to be refused what does not fit, not given
+        // it cut: one that does not say so gets no answer here.
+        if said["truncate"] != false || said["shift"] != false {
+            chunk(stream, "{\"error\":\"it may be cut\"}\n");
+            chunk(stream, "");
+            return;
+        }
         let line = if last["role"] == "user" {
             json!({"message": {"content": "", "tool_calls": [
                 {"function": {"name": "create_file", "arguments": {"path": "local.txt", "content": "local\n"}}}
@@ -669,6 +677,118 @@ fn a_task_that_fails_goes_to_its_fallback_and_what_needs_one_that_fails_is_skipp
     );
     drop(session);
     cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_look_that_says_no_report_has_failed_and_the_next_model_is_asked() {
+    let Some(repo) = repo("run-lost", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("lost");
+    let plan = plan_answer(&[
+        ("lk", "look", "TASK-LOOK", &[]),
+        ("uses", "medium", "TASK-USES", &["lk"]),
+        ("lost", "look", "TASK-LOST", &[]),
+        ("after", "medium", "TASK-AFTER", &["lost"]),
+    ]);
+    // A look goes to a model that ends well having said nothing it
+    // found, then to the worker.
+    let mut settings = settings(shared.join("runs"));
+    let claude = |id| Slot::Model(pick(Provider::Claude, id));
+    let setup = &mut settings.setup;
+    setup.set(Work::Look, Which::Default, claude("idler"));
+    setup.set(Work::Look, Which::Fallback, claude("worker"));
+    let (session, woken) = start_with(&repo, &shared, &plan, "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    let summary = said(&events, "plan1-done");
+    assert!(summary.starts_with("**2 of 4 tasks done.**"), "{summary}");
+    // Words with no report are no look: the next model was asked, and
+    // told why.
+    let why = "It did not say what it found: there was no line REPORT in its answer, or \
+               nothing under it.";
+    assert!(told_it_failed(&events, "plan1-task1", why), "{events:#?}");
+    assert!(summary.contains("- ✓ Task lk (worker)\n"), "{summary}");
+    // The task that needs it is told what is under the line, not what
+    // was said while looking, and which models planned, looked and are
+    // to do it.
+    let told = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Subagent { tool, event } if tool == "plan1-task2" => match &**event {
+                Event::Told { text } => Some(text.clone()),
+                _ => None,
+            },
+            _ => None,
+        })
+        .expect("what the second task was told");
+    assert!(
+        told.contains(
+            "\n(Of the models at work: the plan was made by the model planner (Claude \
+             Code); this task is given to the model worker (Claude Code).)\n"
+        ),
+        "{told}"
+    );
+    assert!(
+        told.contains(
+            "\n### Task lk (done by the model worker (Claude Code))\nFOUND the answer is \
+             42\n"
+        ),
+        "{told}"
+    );
+    assert!(!told.contains("I read it."), "{told}");
+    assert!(
+        summary.contains("- ✓ Task uses (worker): `uses.txt`"),
+        "{summary}"
+    );
+    // One that no model reports on has failed, and what needs it is not
+    // started.
+    assert!(told_it_failed(&events, "plan1-task3", why), "{events:#?}");
+    assert!(
+        summary.contains(&format!("- ✗ Task lost (worker): {why}")),
+        "{summary}"
+    );
+    assert!(
+        summary.contains("- – Task after: not started, as “lost” did not get done."),
+        "{summary}"
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn what_is_under_the_last_line_that_says_report_is_the_report() {
+    for (words, report) in [
+        ("REPORT\nIt is 42.", Some("It is 42.")),
+        (
+            "Let me read on.\n\nREPORT\n\nIt is 42.\n",
+            Some("It is 42."),
+        ),
+        ("## Report\r\n- one\r\n- two", Some("- one\r\n- two")),
+        ("**REPORT:**\nйé", Some("йé")),
+        // The last such line: a model may say what it is about to do.
+        (
+            "I will write REPORT.\nREPORT\nfirst\nreport\nsecond",
+            Some("second"),
+        ),
+        // Nothing under it, no such line, or the word in a sentence.
+        ("I looked.\nREPORT\n  \n", None),
+        ("REPORT", None),
+        ("How can I help you?", None),
+        ("Here is my report: nothing.", None),
+        ("REPORT: it is 42", None),
+        ("", None),
+    ] {
+        assert_eq!(report_of(words).as_deref(), report, "{words:?}");
+    }
+    // Every start of an answer is read.
+    let answer = "Читаю…\n\n### REPORT\n\n- `a.rs:1` — é\n";
+    for end in 0..=answer.len() {
+        if answer.is_char_boundary(end) {
+            report_of(&answer[..end]);
+        }
+    }
 }
 
 #[test]
@@ -1478,6 +1598,7 @@ fn what_was_spent_is_said_in_a_table_of_its_own() {
             job: Job::Integrator,
             label: "plan2-integrator".to_string(),
             pick: "sonnet".to_string(),
+            provider: Provider::Claude,
             spent: None,
             took: Duration::from_secs(65),
         },
@@ -1485,6 +1606,7 @@ fn what_was_spent_is_said_in_a_table_of_its_own() {
             job: Job::Task(0),
             label: "plan2-task1 · A | B\nC".to_string(),
             pick: "chosen".to_string(),
+            provider: Provider::Claude,
             spent: Some(Spent {
                 uses: vec![
                     Use {

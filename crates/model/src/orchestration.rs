@@ -2,8 +2,8 @@
 //! the tasks of a plan by how hard they are, putting the changes
 //! together) the model that does it by default, and the one that takes it
 //! when that one can't; how many tasks of each provider may run at
-//! once; and how many minutes a model of Ollama's is given for one piece
-//! of work. The user sets it in the sheet ORCHESTRATION opens. Knows nothing
+//! once; how many minutes a model of Ollama's is given for one piece
+//! of work, and how many tokens at once. The user sets it in the sheet ORCHESTRATION opens. Knows nothing
 //! about the UI.
 //!
 //! What is not set is as Norma starts it ([`Slot::Start`]), worked out
@@ -21,7 +21,8 @@
 //!     }
 //!   },
 //!   "at_once": { "claude": 3, "ollama": 1 },
-//!   "ollama_minutes": 20
+//!   "ollama_minutes": 20,
+//!   "ollama_context": 64
 //! }
 //! ```
 //!
@@ -237,6 +238,31 @@ pub const MOST_MINUTES: u32 = 240;
 pub const STARTING_MINUTES: u32 = 20;
 pub const MINUTES_STEP: u32 = 5;
 
+/// What a model of Ollama's may be given at once, in thousands of tokens
+/// (of 1,024): the sizes a − or a + goes through. Under the first is
+/// "as Ollama has it", which is how Norma starts.
+pub const CONTEXTS: [u32; 8] = [8, 16, 32, 64, 128, 256, 512, 1024];
+
+/// The size a + goes to from `context` (none: as Ollama has it), or the
+/// same when there is none larger.
+pub fn context_above(context: Option<u32>) -> Option<u32> {
+    match context {
+        None => CONTEXTS.first().copied(),
+        Some(now) => CONTEXTS
+            .iter()
+            .copied()
+            .find(|size| *size > now)
+            .or(context),
+    }
+}
+
+/// The size a − goes to from `context`: under the smallest, as Ollama
+/// has it.
+pub fn context_below(context: Option<u32>) -> Option<u32> {
+    let now = context?;
+    CONTEXTS.iter().copied().rfind(|size| *size < now)
+}
+
 /// What the models of a provider are known to be, for working out what a
 /// place holds.
 #[derive(Debug, Clone, Copy)]
@@ -293,6 +319,8 @@ pub struct Setup {
     /// In seconds, so that a test need not wait a minute; set and kept
     /// in minutes.
     ollama_seconds: u64,
+    /// One of [`CONTEXTS`]; as Ollama has it without.
+    ollama_context: Option<u32>,
 }
 
 impl Default for Setup {
@@ -302,6 +330,7 @@ impl Default for Setup {
             claude_at_once: starting_at_once(Provider::Claude),
             ollama_at_once: starting_at_once(Provider::Ollama),
             ollama_seconds: u64::from(STARTING_MINUTES) * 60,
+            ollama_context: None,
         }
     }
 }
@@ -366,6 +395,27 @@ impl Setup {
         Duration::from_secs(self.ollama_seconds)
     }
 
+    /// How much a model of Ollama's is given at once for a piece of
+    /// work, in thousands of tokens, one of [`CONTEXTS`]; none is as
+    /// Ollama has it set. More takes more memory: Ollama's own choice
+    /// goes by what the machine has.
+    pub fn ollama_context(&self) -> Option<u32> {
+        self.ollama_context
+    }
+
+    /// Gives a model of Ollama's `context` thousand tokens at once: the
+    /// largest of [`CONTEXTS`] that is no more, and as Ollama has it for
+    /// none or for less than the smallest.
+    pub fn set_ollama_context(&mut self, context: Option<u32>) {
+        self.ollama_context =
+            context.and_then(|asked| CONTEXTS.iter().copied().rfind(|size| *size <= asked));
+    }
+
+    /// The same in tokens, as Ollama is told it (`num_ctx`).
+    pub fn ollama_tokens(&self) -> Option<u32> {
+        self.ollama_context.map(|thousands| thousands * 1024)
+    }
+
     /// For the tests of a run, which can't wait minutes.
     #[cfg(test)]
     pub(crate) fn set_ollama_seconds(&mut self, seconds: u64) {
@@ -427,14 +477,18 @@ impl Setup {
                 work.insert(kind.key().to_string(), Value::Object(place));
             }
         }
-        json!({
+        let mut kept = json!({
             "work": work,
             "at_once": {
                 "claude": self.claude_at_once,
                 "ollama": self.ollama_at_once,
             },
             "ollama_minutes": self.ollama_minutes(),
-        })
+        });
+        if let Some(context) = self.ollama_context {
+            kept["ollama_context"] = json!(context);
+        }
+        kept
     }
 
     /// The setup in `value`, as it is kept: what can't be understood is
@@ -470,6 +524,9 @@ impl Setup {
         }
         if let Some(minutes) = value.get("ollama_minutes").and_then(Value::as_u64) {
             setup.set_ollama_minutes(minutes.min(u64::from(u32::MAX)) as u32);
+        }
+        if let Some(context) = value.get("ollama_context").and_then(Value::as_u64) {
+            setup.set_ollama_context(Some(context.min(u64::from(u32::MAX)) as u32));
         }
         setup
     }
@@ -761,6 +818,47 @@ mod tests {
         assert_eq!(setup.at_once(Provider::Ollama), MOST_AT_ONCE);
         setup.set_at_once(Provider::Ollama, 2);
         assert_eq!(setup.at_once(Provider::Ollama), 2);
+    }
+
+    #[test]
+    fn the_context_of_ollama_is_one_of_its_sizes_or_ollamas_own() {
+        let mut setup = Setup::default();
+        assert_eq!(setup.ollama_context(), None);
+        assert_eq!(setup.ollama_tokens(), None);
+        assert!(setup.to_json().get("ollama_context").is_none());
+        // − and + go through the sizes, and stop at the ends.
+        let mut sizes = Vec::new();
+        let mut context = None;
+        while context_above(context) != context {
+            context = context_above(context);
+            sizes.push(context.unwrap());
+        }
+        assert_eq!(sizes, CONTEXTS);
+        while context.is_some() {
+            assert_eq!(context_above(context_below(context)), context);
+            context = context_below(context);
+        }
+        assert_eq!(context_below(None), None);
+        // Whatever is asked for, a size there is.
+        for (asked, kept) in [
+            (0, None),
+            (7, None),
+            (8, Some(8)),
+            (100, Some(64)),
+            (1000, Some(512)),
+        ] {
+            setup.set_ollama_context(Some(asked));
+            assert_eq!(setup.ollama_context(), kept);
+        }
+        setup.set_ollama_context(Some(u32::MAX));
+        assert_eq!(setup.ollama_tokens(), Some(1024 * 1024));
+        assert!(!setup.is_as_started());
+        assert_eq!(setup.to_json()["ollama_context"], 1024);
+        assert_eq!(Setup::from_json(&setup.to_json()), setup);
+        setup.set_ollama_context(None);
+        assert!(setup.is_as_started());
+        let odd = json!({ "ollama_context": "large" });
+        assert_eq!(Setup::from_json(&odd).ollama_context(), None);
     }
 
     #[test]

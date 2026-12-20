@@ -6,7 +6,9 @@ investigation is run twice, once by a single strong model with subagents
 
 How to use it: read section 1, then paste the block of section 4 into a
 Claude Code conversation in Norma, the block of section 5 into another, and
-the block of section 6 into a third, one after the other.
+the block of section 6 into a third, one after the other. After each run,
+export its conversation (`/model-test-export`, section 4 and 5) from
+anywhere but that run's own conversation.
 
 ## 1. Purpose
 
@@ -135,8 +137,9 @@ gathered and checked.>
 checked, what was odd.>
 ```
 
-Models, Tokens and Time are filled in step 3 (section 6) from the numbers
-Norma shows, unless the run can see them itself. Claude Code's Agent tool
+Models, Tokens and Time are filled in step 3 (section 6) from the run's
+exported conversation (`<YYYY-MM-DD>-runN-chat.md`), unless the run can see
+them itself. Claude Code's Agent tool
 results tell the main model each subagent's `total_tokens` and `duration_ms`;
 run 1 copies those in. Whatever a run cannot see is left as `(step 3)`.
 
@@ -209,6 +212,20 @@ HOW TO DO IT
    rule.
 ````
 
+When it is done, say nothing more in that conversation. Export it from a new
+Claude Code conversation (`/model-test-export 1`) or from Norma's terminal
+panel:
+
+```sh
+python3 -I .claude/skills/model-test-export/export.py 1
+```
+
+This writes `investigations/<YYYY-MM-DD>-run1-chat.md`: the conversation and
+its figures, read from Claude Code's own record of the session (each
+message's tokens once, the subagents included, and the time from the prompt
+to the last line written). Nothing is said to the run, so its numbers stay as
+they were.
+
 ## 5. Run 2: the orchestrator
 
 Before the run, open ORCHESTRATION in the list of sessions and set the
@@ -220,6 +237,25 @@ a fallback model. So set `look` and `simple` to an Ollama model, and
 and the kinds in the plan decide between the two: the four tasks that look
 go to Ollama, the one that writes the report to Claude Code. Ollama has to be
 running for that.
+
+Two more things in that sheet decide whether the tasks on Ollama can do their
+work:
+
+- CONTEXT: what a model of Ollama's is given at once. A task here reads
+  CLAUDE.md (about 40,000 tokens) and then the files of its area, so "auto"
+  (Ollama's own: 32,768 tokens on the owner's machine) is not enough:
+  the task is refused once what it read no longer fits, and goes to its
+  fallback. A larger size takes more memory, and no size was tried on this
+  test yet: an area with large files (`src/ui/assistant.rs` alone is about
+  45,000 tokens) may go to the fallback at 64k too.
+- The fallback of `look`: a task that is refused, takes too long, or ends
+  without the line `REPORT` over what it found goes to it. Set it to a model
+  of Claude Code's (Haiku), or such a task simply fails and the report task
+  is not started.
+
+Norma itself tells each task that looks to write `REPORT` over what it found,
+and tells each task which model planned, which it is given to, and which did
+the tasks it needs: the prompt below need not say so.
 
 Then open a conversation with the orchestrator (the first row of the menu of
 models, or paste the block below into any conversation; it starts with
@@ -258,41 +294,51 @@ Task 5: of kind `medium`, and it needs all of tasks 1 to 4. It gathers what the 
 
 The report has these headings in this order: a title and the date; Run (run 2, the orchestrator, a plan of five tasks); Summary (a table of the counts of high, medium and low findings for each rule, and a few sentences); Findings (a table for each rule: where, code, why, confidence); Checked and fine; Method (which task looked at which area, and what task 5 checked itself); Models used (a table: agent or task, provider, model); Tokens (a table: model, input, output, cache read, cache written, total); Time (a table: the whole run and each task); Notes.
 
-Task 5 fills Method and Models used from what the four tasks said and from the plan. In Tokens and Time it writes `(step 3)` in every place a number would go: it cannot see them.
+Task 5 fills Method from what the four tasks said and from the plan, and Models used from what it is told of the models: which one planned, which did each of the four tasks, and which it is given to itself. In Tokens and Time it writes `(step 3)` in every place a number would go: it cannot see them.
 ````
 
 When the run is done, the changes card lists the report as a file added. Click
 Apply, or the report never reaches the folder (see section 7).
 
+Say nothing more in that conversation: a message there is a new plan. Export
+it as run 1's was (`/model-test-export 2`, or the script with `2`), which
+writes `investigations/<YYYY-MM-DD>-run2-chat.md` with the run's last
+**Spent** message as its figures.
+
 ## 6. Step 3: numbers and comparison
 
-Done by hand after both runs. Open a new Claude Code conversation in Norma,
-set the model to Opus, copy the figures Norma showed, and paste this with the
-figures in place of the two lines in angle brackets:
+Done after both runs and both exports. Open a new Claude Code conversation
+in Norma, set the model to Opus, and paste this as it is: it finds what it
+needs in `investigations/` and asks for nothing.
 
 ````text
 You are step 3 of a test that compares two runs of the same investigation
 (the rules of CLAUDE.md that the code may break; see docs/model-test.md).
-Both runs wrote a report in `investigations/` at the repository root:
-`<YYYY-MM-DD>-run1-opus.md` and `<YYYY-MM-DD>-run2-orchestrator.md`. Read
-both. Change no file except those named below. Do not change any code.
+Change no file except those named below. Do not change any code.
 
-These are the figures Norma showed.
+Find these four files in `investigations/` at the repository root, each the
+newest of its kind by the date its name starts with (`ls investigations`):
+- run 1's report, `<YYYY-MM-DD>-run1-opus.md`,
+- run 2's report, `<YYYY-MM-DD>-run2-orchestrator.md`,
+- run 1's exported conversation, `<YYYY-MM-DD>-run1-chat.md`,
+- run 2's exported conversation, `<YYYY-MM-DD>-run2-chat.md`.
+If a conversation is missing, or older than its run's report, run
+`python3 -I .claude/skills/model-test-export/export.py` once and look again.
+If any of the four is still missing, stop: change no file, and say which.
+Say which four files you took.
 
-Run 1 (the line under the turn beside Copy: time and tokens per model, what
-the conversation's Claude Code spent so far, its subagents included):
-<paste the line here>
-
-Run 2 (the run's "Spent" message: each planner, task and integrator with its
-model, tokens and time, and the totals per model):
-<paste the message here>
+Read both reports, and the Figures section of each conversation (what is
+under it, the conversation itself, is there only to look things up in).
+Run 1's figures are exact counts read from Claude Code's own record of the
+session, the main conversation and each subagent apart; run 2's are the
+run's last "Spent" message as Norma said it, rounded (`140.8k`).
 
 Do this:
 
 1. In each report, fill every place that says `(step 3)` (Tokens, Time, and
-   Models used where it says so) from the figures above. Where a figure is
-   not there, write "not shown" and not a guess. Change nothing else in the
-   two reports.
+   Models used where it says so) from its conversation's figures. Where a
+   figure is not there, write "not shown" and not a guess. Change nothing
+   else in the two reports.
 
 2. Write `investigations/<YYYY-MM-DD>-comparison.md`, with today's date,
    with these parts:
@@ -303,8 +349,9 @@ Do this:
      and why.
    - Models, tokens and time side by side: a table with a column for each
      run, per model and in total, and a line saying what the two ways of
-     counting do not share (run 1's figures are the conversation's, run 2's
-     are of the run).
+     counting do not share (run 1's are every call of the run's
+     conversation and its subagents, exact; run 2's are each worker's as
+     its Claude Code or Ollama said them, rounded, the planner's included).
    - A short verdict: which run found more real places, which found false
      ones, which was cheaper and faster, and what is worth trying next. Keep
      it to a paragraph.
@@ -315,8 +362,10 @@ Do this:
 ## 7. What to check by hand
 
 - Both reports exist in `investigations/`: `<YYYY-MM-DD>-run1-opus.md` and
-  `<YYYY-MM-DD>-run2-orchestrator.md`, and after step 3 the comparison,
-  `<YYYY-MM-DD>-comparison.md`.
+  `<YYYY-MM-DD>-run2-orchestrator.md`, with the two exported conversations,
+  `<YYYY-MM-DD>-run1-chat.md` and `<YYYY-MM-DD>-run2-chat.md`, and after
+  step 3 the comparison, `<YYYY-MM-DD>-comparison.md`.
+- Each exported conversation has figures under Figures, not "Not shown".
 - Run 2's report reached the folder through Apply on the changes card. The
   report is in a folder git ignores, so look for the file itself, not in
   `git status`. If it is not there, the last task did not name the path in
@@ -324,4 +373,9 @@ Do this:
 - Nothing else in the repository changed: `git status` is clean apart from
   ignored files. Neither run was to change code, so any other file listed is
   a fault of the run.
-- Step 3 left no `(step 3)` in the two reports.
+- Step 3 named the four files it took, the newest of each kind, and left no
+  `(step 3)` in the two reports, writing "not shown" only where the figures
+  had nothing.
+- In run 2's Method, every task that looked reported findings or a list of
+  what it found fine. A task on Ollama that could not is said so in the run's
+  last messages, with the model that took it over.

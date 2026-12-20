@@ -30,7 +30,7 @@ use crate::{
         agent::{Model, Provider},
         orchestration::{
             FEWEST_AT_ONCE, FEWEST_MINUTES, MINUTES_STEP, MOST_AT_ONCE, MOST_MINUTES, Offered,
-            Pick, Setup, Slot, Store, Which, Work, is_offered,
+            Pick, Setup, Slot, Store, Which, Work, context_above, context_below, is_offered,
         },
     },
     ui::{
@@ -65,6 +65,11 @@ pub const AT_ONCE_COUNT_WIDTH: f32 = 28.;
 /// under the heading TIME LIMIT, which are as tall as those of RUNNING AT
 /// ONCE.
 pub const MINUTES_WIDTH: f32 = 60.;
+/// CONTEXT, a heading and a row between RUNNING AT ONCE and TIME LIMIT,
+/// is as tall as theirs, and what a model of Ollama's is given at once
+/// is written as wide as the minutes are: the rows over it are clicked
+/// from the top of the sheet and those under it from its end, so it
+/// moved neither.
 /// Reset to defaults, under them, with the room over it.
 pub const RESET_ROW_HEIGHT: f32 = 44.;
 /// The room at either side of the sheet.
@@ -217,6 +222,13 @@ impl AssistantPanel {
         Some(self.orchestration_kept.setup.ollama_minutes())
     }
 
+    /// How many thousand tokens a model of Ollama's is given at once
+    /// (none: as Ollama has it), if the sheet is open.
+    pub fn orchestration_context(&self) -> Option<Option<u32>> {
+        self.shown_orchestration()?;
+        Some(self.orchestration_kept.setup.ollama_context())
+    }
+
     /// The rows of the menu of models, if one is open.
     pub fn orchestration_menu(&self) -> Option<Vec<String>> {
         let choosing = self.shown_orchestration()?.choosing?;
@@ -330,6 +342,12 @@ impl AssistantPanel {
     /// Gives a model of Ollama's `minutes` for one piece of work.
     pub fn set_ollama_minutes(&mut self, minutes: u32, cx: &mut Context<Self>) {
         self.change_setup(|setup| setup.set_ollama_minutes(minutes), cx);
+    }
+
+    /// Gives a model of Ollama's `context` thousand tokens at once; as
+    /// Ollama has it for none.
+    pub fn set_ollama_context(&mut self, context: Option<u32>, cx: &mut Context<Self>) {
+        self.change_setup(|setup| setup.set_ollama_context(context), cx);
     }
 
     /// Puts everything back as Norma starts it.
@@ -592,6 +610,18 @@ impl AssistantPanel {
             .iter()
             .map(|provider| self.render_at_once_row(*provider, cx))
             .collect();
+        let context_heading = div()
+            .h(px(AT_ONCE_HEADING_HEIGHT))
+            .px(px(SIDE))
+            .pt_3()
+            .flex()
+            .flex_none()
+            .items_center()
+            .text_size(px(11.))
+            .font_weight(FontWeight::BOLD)
+            .text_color(theme.text_muted)
+            .child("CONTEXT");
+        let context = self.render_context_row(cx);
         let limit_heading = div()
             .h(px(AT_ONCE_HEADING_HEIGHT))
             .px(px(SIDE))
@@ -657,6 +687,8 @@ impl AssistantPanel {
             .children(rows)
             .child(at_once_heading)
             .children(at_once)
+            .child(context_heading)
+            .child(context)
             .child(limit_heading)
             .child(limit)
             .child(reset)
@@ -913,6 +945,70 @@ impl AssistantPanel {
                     .child(SharedString::from(format!("{minutes} min"))),
             )
             .child(step("+", minutes + MINUTES_STEP, minutes < MOST_MINUTES))
+    }
+
+    /// How much a model of Ollama's is given at once for a piece of
+    /// work: − the size +, through the sizes there are, with "auto"
+    /// (as Ollama has it) under the smallest. What no longer fits is
+    /// refused, and the work goes to the fallback.
+    fn render_context_row(&self, cx: &mut Context<Self>) -> Div {
+        let theme = theme();
+        let context = self.orchestration_kept.setup.ollama_context();
+        let step = |label: &'static str, to: Option<u32>| {
+            let live = to != context;
+            div()
+                .id(SharedString::from(format!("orchestration-context-{label}")))
+                .w(px(AT_ONCE_BUTTON_WIDTH))
+                .h(px(24.))
+                .flex()
+                .flex_none()
+                .items_center()
+                .justify_center()
+                .rounded_md()
+                .border_1()
+                .border_color(theme.border)
+                .text_color(if live { theme.text } else { theme.text_muted })
+                .when(live, |button| {
+                    button
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.hover))
+                        .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                            this.set_ollama_context(to, cx);
+                        }))
+                })
+                .child(label)
+        };
+        let size = match context {
+            Some(thousands) if thousands % 1024 == 0 => format!("{}M", thousands / 1024),
+            Some(thousands) => format!("{thousands}k"),
+            None => "auto".to_string(),
+        };
+        div()
+            .h(px(AT_ONCE_ROW_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .child(div().flex_none().mr_2().child("Ollama, tokens at once"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child("more takes more memory"),
+            )
+            .child(step("−", context_below(context)))
+            .child(
+                div()
+                    .w(px(MINUTES_WIDTH))
+                    .flex()
+                    .flex_none()
+                    .justify_center()
+                    .child(SharedString::from(size)),
+            )
+            .child(step("+", context_above(context)))
     }
 
     /// The menu of models for a place, under where it was asked for.

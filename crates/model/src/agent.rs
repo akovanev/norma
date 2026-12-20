@@ -2,7 +2,8 @@
 //! what it says and does as it answers.
 //!
 //! Each provider has its own way of talking ([`claude`] is the user's own
-//! Claude Code, a program that is written to and read from; [`ollama`] is
+//! Claude Code, a program that is written to and read from; [`codex`] is
+//! the user's own Codex, a program talked to in JSON-RPC; [`ollama`] is
 //! a server on this machine that is asked over HTTP), and all of them are
 //! heard here as the same [`Event`]s, so that whoever shows a conversation
 //! need not know which it is. What an agent the model started says and
@@ -15,9 +16,11 @@
 
 pub mod agents;
 pub mod claude;
+pub mod codex;
 pub(crate) mod files;
 pub(crate) mod http;
 pub mod ollama;
+pub mod presence;
 pub mod servers;
 
 use std::{
@@ -43,27 +46,40 @@ pub enum Provider {
     /// only what is said to it.
     Ollama,
     /// Norma's own orchestrator (`orchestration::run`): what is asked of
-    /// it is planned by one model and done in tasks by the two above,
-    /// each in a copy of the folder. It has no models of its own.
+    /// it is planned by one model and done in tasks by Claude Code and
+    /// Ollama, each in a copy of the folder. It has no models of its own.
     Orchestrator,
+    /// Codex, as the user has it installed and signed in: an agent, which
+    /// reads and changes files and runs commands in the open folder. Not
+    /// one the orchestrator hands work to.
+    Codex,
 }
 
 impl Provider {
-    /// The providers of models, in the order they are listed: not the
-    /// orchestrator, which hands work to these.
+    /// The providers the orchestrator hands work to, in the order they
+    /// are listed in its setup and in the sheet of MCP servers (where
+    /// Codex follows them, where it may be asked).
     pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Ollama];
+
+    /// The providers a conversation can be had with, in the order the
+    /// menu of models lists them.
+    pub const CHAT: [Provider; 3] = [Provider::Claude, Provider::Ollama, Provider::Codex];
 
     pub fn name(self) -> &'static str {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Ollama => "Ollama",
             Provider::Orchestrator => "Orchestrator",
+            Provider::Codex => "Codex",
         }
     }
 
     /// Whether it works in a folder, and so needs one to be open.
     pub fn needs_folder(self) -> bool {
-        matches!(self, Provider::Claude | Provider::Orchestrator)
+        matches!(
+            self,
+            Provider::Claude | Provider::Orchestrator | Provider::Codex
+        )
     }
 }
 
@@ -419,6 +435,9 @@ pub struct Options {
     /// The program to run and what to pass it first, instead of the one
     /// that is installed. For tests.
     pub program: Option<(String, Vec<String>)>,
+    /// The same for the Codex a run's workers start, which is not the
+    /// program of the run's own (Claude Code, as its planner). For tests.
+    pub codex_program: Option<(String, Vec<String>)>,
     /// Where the provider's server is, instead of where it usually is.
     pub host: Option<String>,
     /// What was said before, in order, for a provider that keeps nothing
@@ -454,6 +473,11 @@ pub struct Options {
     /// (`--agents`), as JSON: Norma's, in a conversation, when the setup
     /// says so (`claude_agents::agents_json`); never a run's workers'.
     pub agents: Option<String>,
+    /// The session only looks after the provider's MCP servers, for the
+    /// sheet of them: nothing is said to it. Codex then starts a thread
+    /// it keeps nowhere (`ephemeral`) in the folder, for the servers to
+    /// be started in, asks for no models and takes no turn.
+    pub servers: bool,
 }
 
 impl Options {
@@ -465,6 +489,7 @@ impl Options {
             folder: None,
             resume: None,
             program: None,
+            codex_program: None,
             host: None,
             history: Vec::new(),
             leave: Leave::default(),
@@ -474,6 +499,7 @@ impl Options {
             context: None,
             run: None,
             agents: None,
+            servers: false,
         }
     }
 }
@@ -511,6 +537,7 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 enum Backend {
     Claude(claude::Process),
+    Codex(codex::Process),
     Ollama(ollama::Chat),
     Run(crate::orchestration::run::Run),
 }
@@ -534,6 +561,7 @@ impl Session {
         });
         let backend = match options.provider {
             Provider::Claude => Backend::Claude(claude::Process::start(options, inbox.clone())),
+            Provider::Codex => Backend::Codex(codex::Process::start(options, inbox.clone())),
             Provider::Ollama => Backend::Ollama(ollama::Chat::start(options, inbox.clone())),
             Provider::Orchestrator => Backend::Run(crate::orchestration::run::Run::start(
                 options,
@@ -554,6 +582,7 @@ impl Session {
     pub fn send(&self, text: &str, images: &[Image]) {
         match &self.backend {
             Backend::Claude(process) => process.send(text, images),
+            Backend::Codex(process) => process.send(text, images),
             Backend::Ollama(chat) => chat.send(text, images),
             // What is asked is planned: pictures are not handed on.
             Backend::Run(run) => run.send(text),
@@ -612,6 +641,7 @@ impl Session {
     pub fn stop(&self) {
         match &self.backend {
             Backend::Claude(process) => process.interrupt(),
+            Backend::Codex(process) => process.interrupt(),
             Backend::Ollama(chat) => chat.stop(),
             Backend::Run(run) => run.stop(),
         }
@@ -621,6 +651,7 @@ impl Session {
     pub fn set_model(&self, id: &str) {
         match &self.backend {
             Backend::Claude(process) => process.set_model(id),
+            Backend::Codex(process) => process.set_model(id),
             Backend::Ollama(chat) => chat.set_model(id),
             Backend::Run(run) => run.set_model(id),
         }
@@ -631,16 +662,19 @@ impl Session {
     pub fn set_effort(&self, effort: Option<&str>) {
         match &self.backend {
             Backend::Claude(process) => process.set_effort(effort),
+            Backend::Codex(process) => process.set_effort(effort),
             Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
 
     /// Asks which MCP servers the provider runs for the model, which it
     /// says as an [`Event::Servers`]. Nothing of a provider that runs
-    /// none (Ollama).
+    /// none (Ollama). Codex says how they are doing in its thread, so it
+    /// is asked of a session started with [`Options::servers`].
     pub fn ask_servers(&self) {
         match &self.backend {
             Backend::Claude(process) => process.ask_servers(),
+            Backend::Codex(process) => process.ask_servers(),
             Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
@@ -648,22 +682,28 @@ impl Session {
     /// Has the provider turn its server `name` on or off, or reach it
     /// again, which it says as an [`Event::ServerChanged`] with the key
     /// given back here (answers come later, and not in order). Claude Code
-    /// keeps a server turned off for the folder it runs in. Nothing of a
+    /// keeps a server turned off for the folder it runs in. Codex reaches
+    /// all of its servers again, whichever is named, turns none off or
+    /// on (it refuses), and signs in at once: where the user signs in is
+    /// said as an [`Event::ServerSignIn`], and that they have, or why
+    /// not, as the [`Event::ServerChanged`] of this key. Nothing of a
     /// provider that runs none (Ollama).
     pub fn change_server(&self, name: &str, change: servers::Change) -> String {
         match &self.backend {
             Backend::Claude(process) => process.change_server(name, change),
+            Backend::Codex(process) => process.change_server(name, change),
             Backend::Ollama(_) | Backend::Run(_) => String::new(),
         }
     }
 
     /// Asks the provider how the user signs in to its server `name`,
     /// which it says as an [`Event::ServerSignIn`], and waits for them to
-    /// have. Nothing of a provider that runs none (Ollama).
+    /// have. Nothing of a provider that runs none (Ollama), nor of Codex,
+    /// which is asked by [`Session::change_server`] alone.
     pub fn sign_in_to_server(&self, name: &str) {
         match &self.backend {
             Backend::Claude(process) => process.sign_in_to_server(name),
-            Backend::Ollama(_) | Backend::Run(_) => {}
+            Backend::Codex(_) | Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
 
@@ -671,7 +711,7 @@ impl Session {
     /// started again when it changes) that the user works in `folder` now.
     pub fn set_folder(&self, folder: Option<&Path>) {
         match &self.backend {
-            Backend::Claude(_) | Backend::Run(_) => {}
+            Backend::Claude(_) | Backend::Codex(_) | Backend::Run(_) => {}
             Backend::Ollama(chat) => chat.set_folder(folder),
         }
     }
@@ -680,6 +720,7 @@ impl Session {
     pub fn answer(&self, request: &str, allow: bool) {
         match &self.backend {
             Backend::Claude(process) => process.answer(request, allow),
+            Backend::Codex(process) => process.answer(request, allow),
             Backend::Ollama(chat) => chat.answer(request, allow, true),
             Backend::Run(run) => run.answer(request, allow, false),
         }
@@ -691,6 +732,7 @@ impl Session {
     pub fn allow_by_all(&self, request: &str) {
         match &self.backend {
             Backend::Claude(process) => process.answer(request, true),
+            Backend::Codex(process) => process.answer(request, true),
             Backend::Ollama(chat) => chat.answer(request, true, false),
             Backend::Run(run) => run.answer(request, true, true),
         }

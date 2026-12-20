@@ -643,6 +643,7 @@ fn servers(answer: Option<&Value>) -> Vec<Server> {
                     .get("tools")
                     .and_then(Value::as_array)
                     .map_or(0, Vec::len),
+                toggles: true,
             })
         })
         .collect()
@@ -929,7 +930,7 @@ fn command(options: &Options) -> io::Result<Command> {
 }
 
 /// Ends the program `pid` and everything it started.
-fn end(pid: u32) {
+pub(crate) fn end(pid: u32) {
     // The program leads a process group of its own, named after it.
     // SAFETY: sending a signal touches no memory of this process.
     #[cfg(unix)]
@@ -2248,6 +2249,7 @@ echo 'bye' >&2
             source: source.to_string(),
             status: status.to_string(),
             tools,
+            toggles: true,
         };
         assert_eq!(
             heard,

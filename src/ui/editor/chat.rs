@@ -53,6 +53,11 @@ impl Editor {
         cx: &mut Context<Self>,
     ) {
         self.focus_pane(pane, window, cx);
+        // Its one item gives lines to the assistant, which has no
+        // provider to give them to.
+        if !self.chat_available {
+            return;
+        }
         let active = self.active_pane;
         let Some((tab, file)) = shown_in(&mut self.panes, active, &mut self.files) else {
             return;
@@ -69,6 +74,14 @@ impl Editor {
             at,
         });
         cx.notify();
+    }
+
+    /// Whether the assistant has a provider to give lines to.
+    pub fn set_chat_available(&mut self, available: bool) {
+        self.chat_available = available;
+        if !available {
+            self.text_menu = None;
+        }
     }
 
     pub(super) fn text_menu_exists(&self) -> bool {

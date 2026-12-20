@@ -5,12 +5,15 @@
 //! a server disconnected, connected, reached again and signed in to (one
 //! the user had signed in to already, and one in the browser), a change
 //! Claude Code refuses, what is done told to a conversation's own Claude
-//! Code too, and the provider chosen at its head.
+//! Code too, and the provider chosen at its head. And Codex's, chosen
+//! last in that menu: listed from a Codex of the sheet's own, one reached
+//! again, one signed in to in the browser, nothing of how they are
+//! reached shown, and a conversation's own Codex told.
 
 #[cfg(unix)]
 use norma::{
     app::actions::ToggleSessions,
-    model::agent::{Provider, claude::SERVERS_AGAIN, servers::Change},
+    model::agent::{Model, Provider, claude::SERVERS_AGAIN, servers::Change},
     ui::assistant::{
         AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT,
         SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL,
@@ -386,4 +389,183 @@ pub fn listed() {
     assert_eq!(rows(&mut ui), None);
     assert!(!ui.assistant(|assistant, _, _| assistant.servers_are_asked_of_their_own()));
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
+}
+
+/// Stands in for Codex with MCP servers, as the schema of codex-cli 0.179
+/// says `codex app-server` answers `mcpServerStatus/list`,
+/// `config/mcpServer/reload` and `mcpServer/oauth/login` (with made-up
+/// servers): `tracker`, connected, reached at an address with a token in
+/// it; `broken`, failed until reloaded; `mail`, which needs a sign-in
+/// until the file `signed-in` is there, when Codex hears the page come
+/// back (`mcpServer/oauthLogin/completed`); and a plugin's, `apps`,
+/// turned off. It answers a turn of a conversation with a word. Every
+/// reload and sign-in it is asked for, and each thread it starts, is
+/// written to `heard.log`.
+#[cfg(unix)]
+const CODEX_SERVERS: &str = r#"
+broken=failed
+note() { echo '{"method":"'$1'","params":{"threadId":"t-1"'$2'}}'; }
+while IFS= read -r line; do
+  id=${line#*\"id\":\"}; id=${id%%\"*}
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":"norma-initialize","result":{"userAgent":"stand-in"}}' ;;
+    *'"method":"model/list"'*) echo '{"id":"'$id'","result":{"data":[],"nextCursor":null}}' ;;
+    *'"method":"thread/start"'*)
+      case "$line" in *'"ephemeral":true'*) echo "thread ephemeral" >> heard.log ;; *) echo "thread kept" >> heard.log ;; esac
+      echo '{"id":"norma-thread","result":{"thread":{"id":"t-1"},"model":"gpt-6-luna"}}' ;;
+    *'"method":"mcpServerStatus/list"'*)
+      mail='"authStatus":"notLoggedIn","runtimeStatus":"authenticationRequired"'
+      [ -f signed-in ] && mail='"authStatus":"oAuth","runtimeStatus":"connected"'
+      echo '{"id":"'$id'","result":{"data":[{"name":"tracker","authStatus":"bearerToken","runtimeStatus":"connected","httpUrl":"https://tracker.example.com/mcp?token=hidden-token","httpOrigin":"https://tracker.example.com","pluginId":null,"tools":{"find":{"name":"find","inputSchema":{}},"file":{"name":"file","inputSchema":{}}},"resources":[],"resourceTemplates":[]},{"name":"broken","authStatus":"unsupported","runtimeStatus":"'$broken'","toolsError":"refused at https://hidden.example.com","tools":{},"resources":[],"resourceTemplates":[]},{"name":"mail",'"$mail"',"tools":{},"resources":[],"resourceTemplates":[]},{"name":"apps","authStatus":"unsupported","runtimeStatus":"disabled","pluginId":"apps@openai-bundled","tools":{},"resources":[],"resourceTemplates":[]}],"nextCursor":null}}' ;;
+    *'"method":"config/mcpServer/reload"'*)
+      echo "reload" >> heard.log
+      broken=connected
+      echo '{"id":"'$id'","result":{}}' ;;
+    *'"method":"mcpServer/oauth/login"'*)
+      echo "login mail" >> heard.log
+      echo '{"id":"'$id'","result":{"authorizationUrl":"https://auth.example.com/mail","loginId":"l-1"}}'
+      ( while [ ! -f signed-in ]; do sleep 0.05; done
+        echo '{"method":"mcpServer/oauthLogin/completed","params":{"name":"mail","loginId":"l-1","success":true}}' ) & ;;
+    *'"method":"turn/start"'*)
+      note turn/started ',"turn":{"id":"u-1","status":"inProgress"}'
+      note item/completed ',"turnId":"u-1","item":{"type":"agentMessage","id":"m-1","text":"hello"}'
+      note turn/completed ',"turn":{"id":"u-1","status":"completed"}' ;;
+  esac
+done
+"#;
+
+#[cfg(unix)]
+pub fn codex() {
+    let mut ui = Ui::new("servers-codex");
+    let root = ui.project();
+    let heard = |what: &str| {
+        std::fs::read_to_string(root.join("heard.log"))
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == what)
+            .count()
+    };
+    ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", SERVERS]));
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+
+    // Where Codex may not be asked, the menu of providers has no row of
+    // its.
+    ui.type_text("/mcp");
+    ui.key("enter");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.servers_providers()),
+        [Provider::Claude, Provider::Ollama]
+    );
+    ui.key("escape");
+
+    // Where it may, it is the last row, under those that were there.
+    ui.assistant(|assistant, _, _| {
+        assistant.set_codex_program("/bin/sh", &["-c", CODEX_SERVERS]);
+    });
+    ui.type_text("/mcp");
+    ui.key("enter");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.servers_providers()),
+        [Provider::Claude, Provider::Ollama, Provider::Codex]
+    );
+    ui.click(PROVIDER.0, PROVIDER.1);
+    ui.screenshot("providers");
+    ui.click(PROVIDER.0 + 40., PROVIDER.1 + 4. + 26. * 2.5);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.servers_provider()),
+        Some(Provider::Codex)
+    );
+    // A Codex of the sheet's own, in a thread kept nowhere, says how its
+    // servers are doing; nothing of how they are reached is shown, and
+    // none can be turned off or on.
+    assert!(ui.assistant(|assistant, _, _| assistant.servers_are_asked_of_their_own()));
+    ui.wait_until("Codex's servers", |ui| {
+        rows(ui).is_some_and(|rows| !rows.is_empty())
+    });
+    assert_eq!(
+        rows(&mut ui).unwrap(),
+        [
+            "Configured (3)",
+            "broken · Failed",
+            "mail · Needs sign-in",
+            "tracker · Connected · 2 tools",
+            "Plugins (1)",
+            "apps · Disconnected",
+        ]
+    );
+    assert_eq!(heard("thread ephemeral"), 1);
+    assert_eq!(heard("thread kept"), 0);
+    assert!(
+        rows(&mut ui)
+            .unwrap()
+            .iter()
+            .all(|row| !row.contains("hidden") && !row.contains("example"))
+    );
+    assert_eq!(note(&mut ui), None);
+    assert_eq!(buttons(&mut ui, "tracker"), Some(vec![]));
+    assert_eq!(buttons(&mut ui, "broken"), Some(vec!["Reconnect"]));
+    assert_eq!(buttons(&mut ui, "mail"), Some(vec!["Sign in"]));
+    assert_eq!(buttons(&mut ui, "apps"), Some(vec![]));
+    ui.screenshot("listed");
+
+    // Reconnect reloads them, and the list asked again says so.
+    click_row_button(&mut ui, 1);
+    wait_for_row(&mut ui, "broken", "Connected");
+    assert_eq!(heard("reload"), 1);
+    assert_eq!(note(&mut ui), None);
+
+    // Signing in opens the page Codex names at once, and waits for Codex
+    // to hear it come back; then the servers are reached again.
+    let signing_in = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.servers_sign_in());
+    change(&mut ui, "mail", Change::SignIn);
+    ui.wait_until("the page to sign in on", |ui| signing_in(ui).is_some());
+    assert_eq!(
+        signing_in(&mut ui),
+        Some((
+            "mail".to_string(),
+            "https://auth.example.com/mail".to_string()
+        ))
+    );
+    assert_eq!(row(&mut ui, "mail"), "mail · Waiting for sign-in…");
+    assert_eq!(buttons(&mut ui, "mail"), Some(vec!["Cancel"]));
+    ui.screenshot("signing-in");
+    // It is not reached again to find out meanwhile.
+    ui.cx.advance_clock(SIGN_IN_POLL * 3);
+    ui.draw();
+    assert_eq!(heard("reload"), 1);
+    std::fs::write(root.join("signed-in"), "").unwrap();
+    wait_for_row(&mut ui, "mail", "Connected");
+    assert_eq!(signing_in(&mut ui), None);
+    assert_eq!(heard("login mail"), 1);
+    assert_eq!(heard("reload"), 2);
+    assert_eq!(note(&mut ui), None);
+    ui.key("escape");
+    assert!(!ui.assistant(|assistant, _, _| assistant.servers_are_asked_of_their_own()));
+
+    // With a conversation of Codex's under way, what is done in the sheet
+    // is told to its own Codex too, which reloads its servers.
+    let model = Model {
+        provider: Provider::Codex,
+        id: "gpt-6-luna".to_string(),
+        name: "GPT-6-Luna".to_string(),
+        note: String::new(),
+        resolved: "gpt-6-luna".to_string(),
+        more: false,
+        efforts: Vec::new(),
+    };
+    ui.assistant(|assistant, window, cx| assistant.choose_model(model, window, cx));
+    ui.type_text("hi");
+    ui.key("enter");
+    ui.wait_until("the answer", |ui| transcript(ui).len() == 2 && !is_busy(ui));
+    assert_eq!(heard("thread kept"), 1);
+    ui.assistant(|assistant, _, cx| assistant.open_servers(cx));
+    ui.assistant(|assistant, _, cx| assistant.choose_servers_provider(Provider::Codex, cx));
+    ui.wait_until("Codex's servers again", |ui| {
+        rows(ui).is_some_and(|rows| !rows.is_empty())
+    });
+    std::fs::remove_file(root.join("signed-in")).unwrap();
+    change(&mut ui, "broken", Change::Reconnect);
+    ui.wait_until("the conversation told", |_| heard("reload") == 4);
+    assert_eq!(transcript(&mut ui).len(), 2);
 }

@@ -12,6 +12,9 @@ CLAUDE.md, in four areas of the code.
 - **Run 2:** the orchestrator. Sonnet 5.5 planned and did task 5. qwen4 on
   Ollama (local) did the four looks.
 
+Run 3 (Codex, `run-codex.md`) was added after this test and is not in these
+numbers; a later test that has it gets a column of its own.
+
 ## Numbers
 
 | | Run 1 (Opus) | Run 2 (orchestrator) |

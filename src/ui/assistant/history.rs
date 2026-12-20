@@ -670,15 +670,10 @@ impl AssistantPanel {
         let Some(listed) = listed else {
             return list.child(alone(note("Reading…"))).child(agents);
         };
-        let now = chats::now();
         let shown = self.shown().map(|chat| chat.saved_id.as_str());
         let row = |index: usize, chat: &Summary| {
             // The one whose conversation is in view stands out.
             let shown = shown == Some(chat.id.as_str());
-            let who = chat
-                .model
-                .clone()
-                .unwrap_or_else(|| chat.provider.name().to_string());
             let (opened, deleted) = (chat.id.clone(), chat.id.clone());
             let group = SharedString::from(format!("history-row-{index}"));
             let delete = div()
@@ -702,41 +697,44 @@ impl AssistantPanel {
             div()
                 .id(("history-row", index))
                 .group(group)
+                .relative()
                 .h(px(session_row_height()))
                 .mx_2()
-                .px_2()
+                .pl_2()
+                .pr_1()
                 .flex()
                 .items_center()
-                .gap_2()
+                .gap_1()
                 .rounded_md()
                 .cursor_pointer()
+                .text_color(if shown { theme.text } else { theme.text_muted })
                 .when(shown, |row| row.bg(theme.selected))
-                .hover(|style| style.bg(theme.hover))
+                .hover(|style| {
+                    style
+                        .bg(if shown { theme.selected } else { theme.hover })
+                        .text_color(theme.text)
+                })
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.open_saved(&opened, window, cx);
+                }))
+                // The mark of the one shown, at the row's left edge.
+                .children(shown.then(|| {
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top(px(sessions_height(7.)))
+                        .bottom(px(sessions_height(7.)))
+                        .w(px(2.))
+                        .rounded_sm()
+                        .bg(theme.accent)
                 }))
                 .child(
                     div()
                         .flex_1()
                         .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .child(
-                            div()
-                                .truncate()
-                                .text_color(theme.text)
-                                .child(SharedString::from(chat.title.clone())),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(sessions_text(11.))
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(format!(
-                                    "{who} · {}",
-                                    chats::ago(chat.updated, now)
-                                ))),
-                        ),
+                        .truncate()
+                        .when(shown, |title| title.font_weight(FontWeight::MEDIUM))
+                        .child(SharedString::from(chat.title.clone())),
                 )
                 .child(delete)
         };
@@ -830,7 +828,7 @@ impl AssistantPanel {
 /// History under the open ones, at the default size of the sessions'
 /// text; [`session_row_height`] and [`history_heading_height`] are how
 /// tall they are drawn.
-pub const SESSION_ROW_HEIGHT: f32 = 48.;
+pub const SESSION_ROW_HEIGHT: f32 = 30.;
 pub const HISTORY_HEADING_HEIGHT: f32 = 28.;
 
 /// How tall a row of the list of sessions is drawn, at the size of the

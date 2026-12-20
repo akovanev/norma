@@ -1,12 +1,17 @@
 #!/usr/bin/env python3
-"""Writes the conversations of the model test (playground/model-test.md) out to
+"""Writes the conversations of the model test (playground/orchestration/) out to
 `investigations/`, with their figures, read from disk: nothing is said in
 the runs' own conversations, so their numbers stay as they were.
 
-    python3 -I .claude/skills/model-test-export/export.py [1|2] ...
+    python3 -I .claude/skills/model-test-export/export.py [opus|norma|codex] ...
 
-With no argument, both runs. For each, the newest conversation Norma kept
-for this folder whose first message starts "You are run N of a test" or is `/model-test-run <file> N` is
+The runs are named `opus` (run 1), `norma` (run 2) and `codex` (run 3);
+`1`, `2` and `3` are the same runs (and `orchestrator` is `norma`). With no
+argument, all three. A run that is not there is said so and passed over. For
+each, the newest conversation Norma kept for this folder whose first message
+starts "You are run N of a test" (for run 3 also of the provider Codex), or
+is `/model-test-run <file>` of the run's file (`run-opus.md` for 1,
+`run-norma.md` for 2) or `/model-test-run <file> N`, is
 written to `investigations/<date>-runN-chat.md`, the date being the day it
 was begun. Such a file is replaced; no other file is touched.
 
@@ -16,7 +21,11 @@ nowhere), so they are read from Claude Code's own record of the session
 message's usage once (a message is written on several lines, each with its
 usage), from the run's prompt to the next prompt typed, and the subagents
 started in between. Run 2's are the run's last `**Spent**` message, which
-is part of the conversation.
+is part of the conversation. Run 3's are read from Codex's own record of the
+thread it was run in (`~/.codex/sessions/**/rollout-*.jsonl`, found by the
+thread id Norma kept as the chat's `resume`): see `codex_figures`. Only the
+rollout files are read, never anything else of `~/.codex` (its `auth.json`
+above all).
 """
 
 import datetime
@@ -32,6 +41,8 @@ OUT = os.environ.get("MODEL_TEST_OUT") or os.path.join(ROOT, "investigations")
 
 def norma_chats():
     """Where Norma keeps conversations: beside its settings."""
+    if os.environ.get("NORMA_CHATS"):  # only to try the script out
+        return os.environ["NORMA_CHATS"]
     if sys.platform == "darwin":
         base = os.path.expanduser("~/Library/Application Support/Norma")
     elif os.name == "nt":
@@ -50,15 +61,24 @@ def first_said(chat):
     return ""
 
 
+# The file each run's prompt is in (playground/orchestration/).
+RUN_FILES = {1: "run-opus.md", 2: "run-norma.md", 3: "run-codex.md"}
+# The names a run is asked for by, and the numbers that are the same.
+RUN_NAMES = {1: "opus", 2: "norma", 3: "codex"}
+ALIASES = {"1": 1, "2": 2, "3": 3, "orchestrator": 2, **{n: r for r, n in RUN_NAMES.items()}}
+
+
 def by_command(said, run):
-    """The first message is `/model-test-run <file> <run>`, the file with or
-    without a leading `@`."""
+    """The first message is `/model-test-run <file>` of the run's own file
+    (with `1` after it or nothing), or, as the test was run before it had a
+    file a run, `/model-test-run <file> <run>`. The file with or without a
+    leading `@`."""
     words = said.split()
-    return (
-        len(words) == 3
-        and words[0] == "/model-test-run"
-        and words[2] == str(run)
-    )
+    if not words or words[0] != "/model-test-run" or len(words) not in (2, 3):
+        return False
+    if os.path.basename(words[1].lstrip("@")) == RUN_FILES.get(run):
+        return len(words) == 2 or words[2] == "1"
+    return len(words) == 3 and words[2] == str(run)
 
 
 def find_chat(run):
@@ -77,6 +97,11 @@ def find_chat(run):
         said = first_said(chat).lstrip()
         if said.startswith("/orchestrate"):
             said = said[len("/orchestrate") :].lstrip()
+        if run == 3:
+            # Pasted into Codex: there is no command to start it by.
+            if chat.get("provider") == "codex" and said.startswith(start):
+                found.append((chat.get("updated", 0), path, chat))
+            continue
         if said.startswith(start) or by_command(said, run):
             found.append((chat.get("updated", 0), path, chat))
     if not found:
@@ -264,6 +289,189 @@ def claude_figures(session):
     return "\n".join(out), None
 
 
+def codex_sessions():
+    return os.path.join(os.environ.get("CODEX_HOME") or os.path.expanduser("~/.codex"), "sessions")
+
+
+def codex_names():
+    """Thread names Codex keeps in `session_index.jsonl` (id -> name). Only
+    that file is read, for names; never `auth.json` or anything else."""
+    path = os.path.join(os.path.dirname(codex_sessions()), "session_index.jsonl")
+    names = {}
+    try:
+        for one in read_lines(path):
+            if one.get("id"):
+                names[one["id"]] = one.get("thread_name") or ""
+    except OSError:
+        pass
+    return names
+
+
+def rollout_of(thread):
+    """The rollout file of Codex's thread `thread`: its name ends in the id."""
+    hits = glob.glob(os.path.join(codex_sessions(), "*", "*", "*", f"rollout-*-{thread}.jsonl"))
+    return hits[0] if hits else None
+
+
+def codex_figures(thread, prompt):
+    """Run 3's figures from Codex's own record of its thread.
+
+    What a rollout holds (seen in codex-cli 0.179.0-alpha.5.1): a line is
+    `{"timestamp", "type", "payload"}`. `event_msg`/`item_completed` with an
+    item `UserMessage` is a message typed; `event_msg`/`task_started` and
+    `task_complete` (with `duration_ms`) begin and end a turn, each with its
+    `turn_id` and `root_turn_id`; `token_usage_record` is one model call,
+    once (`response_id`, `model`, `usage`: `input_tokens` holding
+    `cached_input_tokens`, `output_tokens` holding the reasoning ones,
+    `total_tokens` their sum). The calls of a thread add up to the last
+    `token_count` event's `total_token_usage`: that was checked. The same
+    calls are counted here, from the run's prompt (the first message that
+    starts as `prompt` does) to the next message typed.
+
+    Agents Codex started are taken as the other threads whose calls carry the
+    `root_turn_id` of one of the run's turns, or whose `session_meta` names
+    this thread: UNTESTED, no rollout of a subagent was available. Whether the
+    parent's own calls already hold theirs is not known either."""
+    main = rollout_of(thread)
+    if not main:
+        return None, f"Codex's record of the thread `{thread}` was not found under ~/.codex/sessions."
+    prompt = prompt.strip()
+    turns, roots = set(), set()
+    calls = {}  # response_id -> (thread, model, usage, time)
+    spans = {}  # thread -> [first, last] time of the run's turns and calls
+    state = "before"  # before, in, after
+    last_start = None
+    before_turn = None  # what was kept when the turn now under way began
+    for line in read_lines(main):
+        payload = line.get("payload") or {}
+        kind = payload.get("type") if line.get("type") == "event_msg" else line.get("type")
+        at = stamp(line["timestamp"]) if line.get("timestamp") else None
+        if kind == "task_started":
+            last_start = at
+            if state == "in":
+                before_turn = (set(turns), set(roots), spans[thread][1])
+        elif kind == "item_completed" and (payload.get("item") or {}).get("type") == "UserMessage":
+            item = payload["item"]
+            text = "".join(c.get("text", "") for c in item.get("content") or [] if isinstance(c, dict)).strip()
+            if state == "before" and text.startswith(prompt):
+                state = "in"
+                spans[thread] = [last_start or at, last_start or at]
+            elif state == "in":
+                # The next message typed: its turn (begun a line ago) is not the run's.
+                state = "after"
+                if before_turn:
+                    turns, roots, spans[thread][1] = before_turn
+        # Lines of the next turn come before its `task_started`, so only these
+        # say what the run's turns and times are.
+        if state != "in" or kind not in ("task_started", "task_complete", "token_usage_record", "token_count"):
+            continue
+        if payload.get("turn_id"):
+            turns.add(payload["turn_id"])
+        if payload.get("root_turn_id"):
+            roots.add(payload["root_turn_id"])
+        if at and spans.get(thread):
+            spans[thread][1] = max(spans[thread][1], at)
+        if line.get("type") == "token_usage_record" and payload.get("usage"):
+            calls[payload.get("response_id")] = (thread, payload.get("model") or "?", payload["usage"])
+    if state == "before":
+        return None, "The run's prompt was not found in Codex's record of the thread."
+
+    # Other threads (agents Codex started): UNTESTED.
+    others = []
+    if spans:
+        begin = spans[thread][0].timestamp() - 5
+        for path in glob.glob(os.path.join(codex_sessions(), "*", "*", "*", "rollout-*.jsonl")):
+            if path == main or os.path.getmtime(path) < begin:
+                continue
+            lines = read_lines(path)
+            meta = next((l.get("payload") or {} for l in lines if l.get("type") == "session_meta"), {})
+            meta = {k: v for k, v in meta.items() if k != "base_instructions"}
+            other = meta.get("id") or os.path.basename(path)
+            ours = thread in json.dumps(meta) or any(
+                (l.get("payload") or {}).get("root_turn_id") in roots for l in lines
+            )
+            if not ours:
+                continue
+            named = thread in json.dumps(meta)
+            for l in lines:
+                p = l.get("payload") or {}
+                if p.get("root_turn_id") in roots:
+                    pass
+                elif named and l.get("timestamp") and (
+                    spans[thread][0] <= stamp(l["timestamp"]) <= spans[thread][1] + datetime.timedelta(seconds=30)
+                ):
+                    pass  # named a child of the thread: what it did while the run went on
+                else:
+                    continue
+                if l.get("timestamp"):
+                    t = stamp(l["timestamp"])
+                    span = spans.setdefault(other, [t, t])
+                    span[0], span[1] = min(span[0], t), max(span[1], t)
+                if l.get("type") == "token_usage_record" and p.get("usage"):
+                    calls[p.get("response_id")] = (other, p.get("model") or "?", p["usage"])
+            others.append(other)
+
+    per_agent = {}
+    for who, model, usage in calls.values():
+        row = per_agent.setdefault(who, {}).setdefault(model, [0, 0, 0, 0, 0])
+        cached = usage.get("cached_input_tokens", 0) or 0
+        wrote = usage.get("cache_write_input_tokens", 0) or 0
+        row[0] += (usage.get("input_tokens", 0) or 0) - cached - wrote
+        row[1] += usage.get("output_tokens", 0) or 0
+        row[2] += cached
+        row[3] += wrote
+        row[4] += 1
+    names = codex_names()
+    total = {}
+    for models in per_agent.values():
+        for model, row in models.items():
+            kept = total.setdefault(model, [0, 0, 0, 0])
+            for i in range(4):
+                kept[i] += row[i]
+
+    out = [
+        "Read from Codex's own record of the thread "
+        f"(`{os.path.relpath(main, os.path.expanduser('~'))}` under the home folder), "
+        "from the run's prompt to the next message typed: each model call once "
+        "(`token_usage_record`). Exact counts, not rounded. Codex's `input_tokens` "
+        "holds the cached ones, so Input here is `input_tokens` less cache read and "
+        "cache written; Output holds the reasoning tokens; Total is all four.",
+        "",
+        "### Tokens by model",
+        "",
+        "| Model | Input | Output | Cache read | Cache written | Total |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for model in sorted(total):
+        i, o, r, w = total[model]
+        out.append(f"| {model} | {i} | {o} | {r} | {w} | {i + o + r + w} |")
+    out += [
+        "",
+        "### By agent",
+        "",
+        "| Agent | Model | Calls | Input | Output | Cache read | Cache written | Total | Time |",
+        "| --- | --- | --- | --- | --- | --- | --- | --- | --- |",
+    ]
+    for who in sorted(per_agent, key=lambda w: (w != thread, spans[w][0].timestamp() if w in spans else 0)):
+        label = "main conversation" if who == thread else "agent: " + (names.get(who) or who[:8])
+        span = spans.get(who)
+        time = took((span[1] - span[0]).total_seconds()) if span else "not shown"
+        for model in sorted(per_agent[who]):
+            i, o, r, w, n = per_agent[who][model]
+            out.append(f"| {label} | {model} | {n} | {i} | {o} | {r} | {w} | {i + o + r + w} | {time} |")
+    if not others:
+        out += ["", "No other thread of Codex's was found for the run (no agents, or none recorded as read here)."]
+    first = min(s[0] for s in spans.values())
+    last = max(s[1] for s in spans.values())
+    out += [
+        "",
+        f"The whole run: {took((last - first).total_seconds())}, "
+        f"from {first.isoformat(timespec='seconds')} to {last.isoformat(timespec='seconds')} (UTC), "
+        "from the run's first turn beginning to the last thing written by it or an agent of it.",
+    ]
+    return "\n".join(out), None
+
+
 def spent_figures(said):
     """Run 2's figures: its last `**Spent**` message, as it was said."""
     for who, text in reversed(said):
@@ -282,8 +490,13 @@ def spent_figures(said):
 def export(run):
     found = find_chat(run)
     if not found:
-        return f"run {run}: no conversation of Norma's for this folder starts with " \
-            f"\"You are run {run} of a test\"."
+        how = (
+            "(a conversation with Codex)"
+            if run == 3
+            else f"or is `/model-test-run` of {RUN_FILES.get(run)}"
+        )
+        return f"run {run} ({RUN_NAMES[run]}): no conversation of Norma's for this folder starts with " \
+            f"\"You are run {run} of a test\" {how}."
     path, chat = found
     said = turns(chat)
     begun = datetime.datetime.fromtimestamp(chat.get("created", 0) / 1000)
@@ -291,6 +504,13 @@ def export(run):
         session = chat.get("resume")
         figures, why = (
             claude_figures(session) if session else (None, "Norma kept no session of Claude Code's for it.")
+        )
+    elif run == 3:
+        thread = chat.get("resume")
+        figures, why = (
+            codex_figures(thread, first_said(chat))
+            if thread
+            else (None, "Norma kept no thread of Codex's for it.")
         )
     else:
         figures, why = spent_figures(said)
@@ -319,12 +539,20 @@ def export(run):
     with open(os.path.join(OUT, name), "w", encoding="utf-8") as f:
         f.write("\n".join(lines) + "\n")
     note = "" if figures else f" (figures not shown: {why})"
-    return f"run {run}: {os.path.relpath(os.path.join(OUT, name), ROOT)}{note}"
+    return f"run {run} ({RUN_NAMES[run]}): {os.path.relpath(os.path.join(OUT, name), ROOT)}{note}"
 
 
 def main():
-    runs = [int(arg) for arg in sys.argv[1:] if arg in ("1", "2")] or [1, 2]
-    for run in runs:
+    runs = []
+    for arg in sys.argv[1:]:
+        run = ALIASES.get(arg.lower())
+        if run is None:
+            print(f"Not a run: {arg} (opus or 1, norma or 2, codex or 3)")
+        elif run not in runs:
+            runs.append(run)
+    if not runs and len(sys.argv) > 1:
+        return
+    for run in runs or [1, 2, 3]:
         print(export(run))
 
 

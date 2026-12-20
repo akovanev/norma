@@ -4,9 +4,10 @@
 //! Default for as the provider has it set.
 //!
 //! Only for a provider whose models say which levels they take: Claude
-//! Code. It is told as it is started (`Options::effort`) and, once it
-//! runs, for the turns to come (`Session::set_effort`); nothing of the
-//! user's own settings is written.
+//! Code and Codex. Claude Code is told as it is started
+//! (`Options::effort`) and, once it runs, for the turns to come
+//! (`Session::set_effort`); Codex with each turn it is asked for. Nothing
+//! of the user's own settings is written.
 
 use gpui::{
     Anchor, AnyElement, ClickEvent, Context, Div, Pixels, Point, SharedString, Stateful, Window,
@@ -43,9 +44,11 @@ impl AssistantPanel {
     /// The levels the model of `chat` takes: `None` where it takes none
     /// (so there is no button), and no levels while they are not known.
     fn efforts_of(&self, chat: &Chat) -> Option<Vec<String>> {
-        if chat.provider != Provider::Claude {
-            return None;
-        }
+        let offers = match chat.provider {
+            Provider::Claude => &self.claude,
+            Provider::Codex => &self.codex,
+            Provider::Ollama | Provider::Orchestrator => return None,
+        };
         // As the model chosen said itself, or else as the list of
         // models says of it; with none chosen, of the provider's choice.
         if let Some(model) = chat
@@ -55,13 +58,21 @@ impl AssistantPanel {
         {
             return Some(model.efforts.clone());
         }
-        let Offers::Known(models) = &self.claude else {
+        let Offers::Known(models) = offers else {
             return Some(Vec::new());
         };
-        let id = chat.model.as_ref().map_or("default", |model| &model.id);
-        models
-            .iter()
-            .find(|model| model.id == id)
+        let found = match (&chat.model, chat.provider) {
+            (Some(model), _) => models.iter().find(|known| known.id == model.id),
+            (None, Provider::Claude) => models.iter().find(|known| known.id == "default"),
+            // Codex has no name for its default: the model its turns ran
+            // on, or else the first it lists, which is its default.
+            (None, _) => chat
+                .running
+                .as_ref()
+                .and_then(|running| models.iter().find(|known| known.resolved == *running))
+                .or(models.first()),
+        };
+        found
             .map(|model| model.efforts.clone())
             .filter(|efforts| !efforts.is_empty())
     }

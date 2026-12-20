@@ -100,6 +100,7 @@ pub struct Schedule {
     entries: Vec<Entry>,
     claude_at_once: u32,
     ollama_at_once: u32,
+    codex_at_once: u32,
     stopping: bool,
 }
 
@@ -112,6 +113,7 @@ impl Schedule {
         chosen: &HashMap<String, Pick>,
         claude: Offered,
         ollama: Offered,
+        codex: Offered,
     ) -> Self {
         let routes = plan
             .tasks
@@ -123,6 +125,7 @@ impl Schedule {
                     chosen.get(&task.id),
                     claude,
                     ollama,
+                    codex,
                 )
             })
             .collect();
@@ -131,6 +134,7 @@ impl Schedule {
             routes,
             setup.at_once(Provider::Claude),
             setup.at_once(Provider::Ollama),
+            setup.at_once(Provider::Codex),
         )
     }
 
@@ -142,6 +146,7 @@ impl Schedule {
         routes: Vec<Route>,
         claude_at_once: u32,
         ollama_at_once: u32,
+        codex_at_once: u32,
     ) -> Self {
         let place = |id: &str| plan.tasks.iter().position(|task| task.id == id);
         let mut routes = routes.into_iter();
@@ -161,6 +166,7 @@ impl Schedule {
             entries,
             claude_at_once: claude_at_once.max(1),
             ollama_at_once: ollama_at_once.max(1),
+            codex_at_once: codex_at_once.max(1),
             stopping: false,
         };
         schedule.settle();
@@ -221,6 +227,7 @@ impl Schedule {
         match provider {
             Provider::Claude => self.claude_at_once,
             Provider::Ollama => self.ollama_at_once,
+            Provider::Codex => self.codex_at_once,
             Provider::Orchestrator => 1,
         }
         .try_into()
@@ -456,7 +463,7 @@ mod tests {
             on(&["sonnet"]),
             on(&["opus"]),
         ];
-        let mut schedule = Schedule::with_routes(&plan, routes, 3, 1);
+        let mut schedule = Schedule::with_routes(&plan, routes, 3, 1, 1);
         assert_eq!(
             states(&schedule, &["look", "login"]),
             [State::Ready, State::Waiting]
@@ -496,7 +503,7 @@ mod tests {
             on(&["sonnet"]),
             on(&["sonnet"]),
         ];
-        let mut schedule = Schedule::with_routes(&plan, routes, 1, 1);
+        let mut schedule = Schedule::with_routes(&plan, routes, 1, 1, 1);
         assert_eq!(
             started(&schedule.start_ready()),
             ["a@local-qwen", "c@sonnet"]
@@ -508,7 +515,7 @@ mod tests {
         schedule.finished("c", Outcome::Done);
         assert_eq!(started(&schedule.start_ready()), ["d@sonnet"]);
         // At least one at once, whatever was said.
-        let mut least = Schedule::with_routes(&plan, vec![on(&["x"]); 4], 0, 0);
+        let mut least = Schedule::with_routes(&plan, vec![on(&["x"]); 4], 0, 0, 1);
         assert_eq!(least.start_ready().len(), 1);
     }
 
@@ -519,7 +526,7 @@ mod tests {
             task("b", &["a"], Kind::Medium),
         ]);
         let routes = vec![on(&["local-qwen", "haiku"]), on(&["sonnet", "opus"])];
-        let mut schedule = Schedule::with_routes(&plan, routes, 3, 1);
+        let mut schedule = Schedule::with_routes(&plan, routes, 3, 1, 1);
         assert_eq!(started(&schedule.start_ready()), ["a@local-qwen"]);
         schedule.finished("a", Outcome::Failed("It changed nothing.".to_string()));
         assert_eq!(schedule.state("a"), Some(&State::Ready));
@@ -551,7 +558,7 @@ mod tests {
             task("c", &["b"], Kind::Medium),
             task("d", &[], Kind::Medium),
         ]);
-        let mut schedule = Schedule::with_routes(&plan, vec![on(&["sonnet"]); 4], 3, 1);
+        let mut schedule = Schedule::with_routes(&plan, vec![on(&["sonnet"]); 4], 3, 1, 1);
         assert_eq!(started(&schedule.start_ready()), ["a@sonnet", "d@sonnet"]);
         // No fallback: it fails at once.
         schedule.finished("a", Outcome::Failed("broke".to_string()));
@@ -576,7 +583,7 @@ mod tests {
             task("b", &[], Kind::Medium),
             task("c", &["b"], Kind::Medium),
         ]);
-        let mut schedule = Schedule::with_routes(&plan, vec![on(&["sonnet", "opus"]); 3], 3, 1);
+        let mut schedule = Schedule::with_routes(&plan, vec![on(&["sonnet", "opus"]); 3], 3, 1, 1);
         schedule.start_ready();
         schedule.finished("a", Outcome::Refused("Bash was denied.".to_string()));
         assert_eq!(
@@ -607,7 +614,7 @@ mod tests {
             ],
         };
         let mut schedule =
-            Schedule::with_routes(&plan, vec![gone, on(&["sonnet"]), on(&["sonnet"])], 3, 1);
+            Schedule::with_routes(&plan, vec![gone, on(&["sonnet"]), on(&["sonnet"])], 3, 1, 1);
         assert_eq!(
             schedule.state("a"),
             Some(&State::Failed(
@@ -616,7 +623,7 @@ mod tests {
         );
         assert_eq!(schedule.state("b"), Some(&State::Skipped("a".to_string())));
         assert_eq!(started(&schedule.start_ready()), ["c@sonnet"]);
-        let none = Schedule::with_routes(&plan, vec![Route::default(); 3], 3, 1);
+        let none = Schedule::with_routes(&plan, vec![Route::default(); 3], 3, 1, 1);
         assert_eq!(
             none.state("c"),
             Some(&State::Failed("No model is set for it.".to_string()))
@@ -637,7 +644,7 @@ mod tests {
             on(&["local-qwen"]),
             on(&["local-qwen"]),
         ];
-        let mut schedule = Schedule::with_routes(&plan, routes, 3, 1);
+        let mut schedule = Schedule::with_routes(&plan, routes, 3, 1, 1);
         assert_eq!(
             started(&schedule.start_ready()),
             ["a@sonnet", "c@local-qwen"]
@@ -668,7 +675,7 @@ mod tests {
             task("a", &[], Kind::Medium),
             task("b", &["a"], Kind::Medium),
         ]);
-        let mut schedule = Schedule::with_routes(&plan, vec![on(&["sonnet"]); 2], 3, 1);
+        let mut schedule = Schedule::with_routes(&plan, vec![on(&["sonnet"]); 2], 3, 1, 1);
         assert!(!schedule.finished("a", Outcome::Done), "not started yet");
         assert!(!schedule.finished("nobody", Outcome::Done));
         schedule.start_ready();
@@ -705,6 +712,7 @@ mod tests {
             &setup,
             &chosen,
             Offered::Known(&claude),
+            Offered::Absent,
             Offered::Absent,
         );
         // Ollama is not running, so it has no first model: the simple

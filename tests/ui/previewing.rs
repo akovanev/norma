@@ -9,6 +9,9 @@ use norma::model::settings::ThemeChoice;
 
 use crate::harness::{TEXT_LEFT, Ui, line_y};
 
+/// Where the wheel is turned over the preview, in the pane to the right.
+const PREVIEW_X: f32 = EDITOR_RIGHT - 120.;
+
 /// A PNG of `width` by `height`: a gradient, with a red band across.
 fn png(width: u32, height: u32) -> Vec<u8> {
     let pixels = image::RgbImage::from_fn(width, height, |x, y| {
@@ -55,6 +58,10 @@ fn pane_titles(ui: &mut Ui, pane: usize) -> Vec<String> {
 const README: &str = "# Previewed 😀\n\nSome **bold** words, `code` and a [link](docs/other.md).\n\n\
 ## A list\n\n- one\n- two\n  - nested\n1. first\n2. second\n\n```rust\nfn main() {\n    println!(\"hi\");\n}\n```\n\n\
 | Name | Kind |\n|---|---|\n| a | b |\n\n> A quote.\n\n---\n\nThe end.\n";
+
+const WIDE: &str = "# Wide\n\n```rust\nfn main() { println!(\"a very long line of code that goes on and on past the edge of the pane, and further\"); }\n```\n\n\
+| Name | Description |\n|---|---|\n| a | one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen seventeen eighteen nineteen twenty |\n| b | AVeryLongCellWordThatCannotBeBrokenAnywhere_and_goes_on_and_on_past_the_edge |\n\n\
+AVeryLongWordThatCannotBeBrokenAnywhereAndSoItRunsPastTheEdgeOfThePaneAndFurtherStill_and_still_more_and_more\n\nThe end.\n";
 
 const API: &str = r#"openapi: 3.0.3
 info:
@@ -159,6 +166,7 @@ fn folder(ui: &Ui) -> std::path::PathBuf {
     fs::write(root.join("wide.png"), png(2600, 120)).unwrap();
     fs::write(root.join("README.md"), README).unwrap();
     fs::write(root.join("diagrams.md"), DIAGRAMS).unwrap();
+    fs::write(root.join("wide.md"), WIDE).unwrap();
     fs::write(root.join("docs/other.md"), "# Other\n").unwrap();
     fs::write(root.join("api.yaml"), API).unwrap();
     fs::write(root.join("api.json"), API_JSON).unwrap();
@@ -458,4 +466,35 @@ pub fn specs() {
     ui.action(OpenPreviewToSide);
     wait_for_preview(&mut ui, "not an OpenAPI");
     assert_eq!(pane_titles(&mut ui, 1).len(), 3);
+}
+
+/// Code, a table and a word too wide for the pane move sideways, by a
+/// sideways movement only; the wheel still scrolls the document.
+pub fn wide_blocks() {
+    let mut ui = Ui::new("wide-blocks");
+    let root = folder(&ui);
+    ui.open_folders(&[&root]);
+    ui.click_row("wide.md");
+    open_preview_keys(&mut ui);
+    wait_for_preview(&mut ui, "The end.");
+    ui.draw();
+    ui.screenshot("wide-before");
+    // Item 1 is the code, 2 the table. A sideways movement over each
+    // moves it; the same movement up and down moves the document instead.
+    let x = PREVIEW_X;
+    for item in 1..=2 {
+        let bounds = ui
+            .editor(move |editor, _, _| editor.preview_item_bounds(item))
+            .unwrap();
+        let y = f32::from(bounds.top()) + f32::from(bounds.size.height) / 2.;
+        ui.mouse_move_free(x, y);
+        let before = ui.pixels();
+        ui.scroll(x, y, -60., 0.);
+        let after = ui.pixels();
+        if let (Some(before), Some(after)) = (before, after) {
+            assert_ne!(before, after, "item {item} did not move sideways");
+        }
+        ui.screenshot(&format!("wide-{item}"));
+    }
+    ui.screenshot("wide-after");
 }

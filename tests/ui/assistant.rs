@@ -266,7 +266,7 @@ const RUN_GAP: f32 = 8.;
 
 /// Where to click a button at the right of the bottom row of the card in
 /// the part at `index`: `from_right` from the card's right edge.
-fn card_button(ui: &mut Ui, index: usize, from_right: f32) -> (f32, f32) {
+pub(crate) fn card_button(ui: &mut Ui, index: usize, from_right: f32) -> (f32, f32) {
     let bounds = ui
         .assistant(|assistant, _, _| assistant.part_bounds(index))
         .expect("the part is in view");
@@ -3137,4 +3137,46 @@ pub fn tab_menu() {
     assert_eq!(titles(&mut ui), ["New chat"]);
     assert!(transcript(&mut ui).is_empty());
     ui.screenshot("closed-all");
+}
+
+/// A block of code and a table wider than an answer move sideways by a
+/// sideways movement only, and what is selected there is still what is
+/// under the mouse.
+pub fn wide_blocks() {
+    let mut ui = Ui::new("assistant-wide-blocks");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+    ui.toggle_assistant();
+    let code = "let wide = \"a very long line of code that goes on and on past the edge of the answer, and further still\";";
+    let answer = format!(
+        "Here:\n\n```rust\n{code}\n```\n\n| Name | Note |\n|---|---|\n| a | AVeryLongCellWordThatCannotBeBrokenAnywhere_and_goes_on_and_on_and_on_past_the_edge |\n"
+    );
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m1/0", &answer)], cx));
+    ui.draw();
+    ui.screenshot("before");
+    // The code is the second block, the table the third.
+    let x = PANEL_LEFT + 100.;
+    let mut moved = Vec::new();
+    for y in [139., 208.] {
+        ui.mouse_move_free(x, y);
+        let before = ui.pixels();
+        ui.scroll(x, y, -60., 0.);
+        let after = ui.pixels();
+        moved.push((before, after));
+        ui.screenshot(&format!("scrolled-{y}"));
+    }
+    for (before, after) in moved {
+        if let (Some(before), Some(after)) = (before, after) {
+            assert_ne!(before, after, "a wide block did not move sideways");
+        }
+    }
+    // Selecting in the scrolled code takes the text under the mouse: a
+    // double click on a word that was out of view before.
+    ui.double_click(x + 120., 139.);
+    let selected = ui.assistant(|assistant, _, _| assistant.selected_said());
+    assert!(
+        !selected.is_empty() && code.contains(&selected),
+        "{selected:?}"
+    );
 }

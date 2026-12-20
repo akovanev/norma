@@ -1,10 +1,10 @@
 //! The MCP servers of a provider: MCP servers, a row of the list of
 //! sessions over Agents, and `/mcp` typed to Claude Code, open a sheet
 //! over the assistant, in place of the conversation: the provider chosen
-//! at its head (Claude Code or Ollama), its servers under where each is
-//! set up, with how each is doing, filtered by what is typed over them,
-//! and on each row what can be done to it: Connect, Disconnect,
-//! Reconnect, Sign in.
+//! at its head (Claude Code, Ollama, or Codex where it may be asked), its
+//! servers under where each is set up, with how each is doing, filtered
+//! by what is typed over them, and on each row what can be done to it:
+//! Connect, Disconnect, Reconnect, Sign in.
 //!
 //! Claude Code runs the servers itself, and the sheet has a Claude Code
 //! of its own to ask and to have do things: started in the open folder as
@@ -17,6 +17,14 @@
 //! or else the page Claude Code names, opened in the user's browser, and
 //! then waiting for the server to be reached. Ollama runs none, and the
 //! sheet says so.
+//!
+//! Codex is asked the same way, of a `codex app-server` of the sheet's
+//! own in the folder, with a thread it keeps nowhere and nothing said in
+//! it: how its servers are doing in that thread. Its servers are reached
+//! again all together (whichever row is clicked) and signed in to at
+//! once, in the browser, Codex hearing the page come back itself; they
+//! are not turned off or on here. What is done is told to the
+//! conversations' own Codexes, which reload their servers.
 
 use std::{
     ops::Range,
@@ -64,13 +72,9 @@ pub const SIGN_IN_TIMEOUT: Duration = Duration::from_secs(180);
 /// What is said of Ollama, which runs no MCP servers.
 const OLLAMA_RUNS_NONE: &str =
     "Ollama runs no MCP servers, and Norma does not run any for its models yet.";
-/// What is said of a Claude Code that did not answer.
-const NO_ANSWER: &str = "Claude Code did not say which MCP servers it has.";
-/// What is said of a list asked with no folder open.
+/// What is said of a list asked with no folder open, of Claude Code.
 const NO_FOLDER: &str = "Open a folder to connect or disconnect servers: Claude Code keeps \
      that for each folder.";
-/// What is said of a Claude Code that did not answer a change.
-const CHANGE_NO_ANSWER: &str = "Claude Code did not answer";
 
 /// The sheet, open over the assistant.
 pub(super) struct ServersSheet {
@@ -81,7 +85,8 @@ pub(super) struct ServersSheet {
     provider: Provider,
     /// The menu of providers is open, where it was asked for.
     choosing: Option<Point<Pixels>>,
-    /// The Claude Code started for the sheet alone, and what hears it.
+    /// The Claude Code or Codex started for the sheet alone, and what
+    /// hears it.
     session: Option<Session>,
     _woken: Option<Task<()>>,
     /// It runs in the open folder: what is done to a server is kept for
@@ -143,6 +148,10 @@ struct Waiting {
     /// The key of the last look at the server, while it is not answered:
     /// it is not looked at again before.
     look: Option<String>,
+    /// The key of the sign-in, where the provider hears the page come
+    /// back itself (Codex) and says that it has by it: the server is
+    /// then not reached again to find out.
+    login: Option<String>,
     /// Looks at the server again every [`SIGN_IN_POLL`].
     _poll: Task<()>,
 }
@@ -189,9 +198,12 @@ impl ServersSheet {
     }
 
     /// Whether its servers can be changed: its own Claude Code runs in
-    /// the open folder and has said what they are.
+    /// the open folder (or its own Codex anywhere: what is done there is
+    /// not kept for a folder) and has said what they are.
     fn can_change(&self) -> bool {
-        self.session.is_some() && self.in_folder && matches!(self.listed, Offers::Known(_))
+        self.session.is_some()
+            && (self.in_folder || self.provider == Provider::Codex)
+            && matches!(self.listed, Offers::Known(_))
     }
 
     /// The buttons of a server's row, as they are labelled.
@@ -211,11 +223,11 @@ impl ServersSheet {
             return Some(failure.clone());
         }
         match &self.listed {
-            Offers::Unknown | Offers::Asking => Some("Asking Claude Code…".to_string()),
+            Offers::Unknown | Offers::Asking => Some(format!("Asking {}…", self.provider.name())),
             Offers::Failed(why) => Some(why.clone()),
             Offers::Known(servers) if servers.is_empty() => Some("No MCP servers.".to_string()),
             Offers::Known(_) if self.rows().is_empty() => Some("No server matches.".to_string()),
-            Offers::Known(_) if !self.in_folder => Some(NO_FOLDER.to_string()),
+            Offers::Known(_) if !self.can_change() => Some(NO_FOLDER.to_string()),
             Offers::Known(_) => None,
         }
     }
@@ -298,18 +310,44 @@ impl AssistantPanel {
         self.servers.as_ref().filter(|sheet| sheet.chat == shown)
     }
 
+    /// The providers the sheet's menu of them offers: those set up, and
+    /// Codex last where it may be asked, so the rows above stay where
+    /// they are.
+    pub fn servers_providers(&self) -> Vec<Provider> {
+        Provider::ALL
+            .into_iter()
+            .filter(|provider| !self.is_missing(*provider))
+            .chain(self.codex_listed().then_some(Provider::Codex))
+            .collect()
+    }
+
     /// Opens the sheet over the assistant, with the keyboard in its
     /// filter, and starts a Claude Code of its own to ask.
     pub fn open_servers(&mut self, cx: &mut Context<Self>) {
+        if self.no_provider() {
+            return;
+        }
         let Some(chat) = self.shown().map(|chat| chat.id) else {
             return;
         };
+        // Claude Code's, unless it is not set up: then Codex's, where it
+        // may be asked, else Ollama's, which runs none, and nothing is
+        // started.
+        let provider = if !self.is_missing(Provider::Claude) {
+            Provider::Claude
+        } else if self.codex_listed() {
+            Provider::Codex
+        } else {
+            Provider::Ollama
+        };
+        // What was missing may have been set up since.
+        self.look_again(cx);
         self.menu = None;
         self.orchestration = None;
         self.search = None;
         self.servers = Some(ServersSheet {
             chat,
-            provider: Provider::Claude,
+            provider,
             choosing: None,
             session: None,
             _woken: None,
@@ -332,6 +370,9 @@ impl AssistantPanel {
 
     /// Lists the servers of `provider` in the sheet.
     pub fn choose_servers_provider(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        if !self.servers_providers().contains(&provider) {
+            return;
+        }
         let Some(sheet) = &mut self.servers else {
             return;
         };
@@ -368,11 +409,17 @@ impl AssistantPanel {
         }
     }
 
-    /// Starts what the sheet asks: for Claude Code one of its own, in
-    /// the open folder (or, with none open, away from any), with nothing
-    /// said to it. Whatever it had before is ended.
+    /// Starts what the sheet asks: for Claude Code or Codex one of its
+    /// own, in the open folder (or, with none open, away from any), with
+    /// nothing said to it. Whatever it had before is ended.
     fn start_servers(&mut self, cx: &mut Context<Self>) {
-        let program = self.claude_program.clone();
+        let Some(provider) = self.servers.as_ref().map(|sheet| sheet.provider) else {
+            return;
+        };
+        let (program, not_installed) = match provider {
+            Provider::Codex => (self.codex_program.clone(), agent::codex::NOT_INSTALLED),
+            _ => (self.claude_program.clone(), agent::claude::NOT_INSTALLED),
+        };
         let can_start = program.is_some() || self.installed;
         let folder = self.folder.clone();
         let now = cx.background_executor().now();
@@ -393,13 +440,14 @@ impl AssistantPanel {
             return;
         }
         if !can_start {
-            sheet.listed = Offers::Failed(agent::claude::NOT_INSTALLED.to_string());
+            sheet.listed = Offers::Failed(not_installed.to_string());
             return;
         }
         sheet.listed = Offers::Asking;
         sheet.in_folder = folder.is_some();
-        let mut options = Options::new(Provider::Claude);
+        let mut options = Options::new(provider);
         options.program = program;
+        options.servers = true;
         options.folder = Some(folder.unwrap_or_else(std::env::temp_dir));
         let (woke, woken) = async_channel::bounded(1);
         sheet.session = Some(Session::start(options, move || {
@@ -439,7 +487,7 @@ impl AssistantPanel {
                         sheet.change_timer = None;
                         sheet.waiting = None;
                         sheet.listed = Offers::Failed(if why.is_empty() {
-                            "Claude Code ended.".to_string()
+                            format!("{} ended.", sheet.provider.name())
                         } else {
                             why
                         });
@@ -475,7 +523,10 @@ impl AssistantPanel {
                     .as_mut()
                     .filter(|sheet| sheet.asked == asked && sheet.listed == Offers::Asking)
                 {
-                    sheet.listed = Offers::Failed(NO_ANSWER.to_string());
+                    sheet.listed = Offers::Failed(format!(
+                        "{} did not say which MCP servers it has.",
+                        sheet.provider.name()
+                    ));
                     cx.notify();
                 }
             })
@@ -490,6 +541,7 @@ impl AssistantPanel {
         let Some(sheet) = self.servers.as_mut() else {
             return;
         };
+        let provider = sheet.provider;
         // Asked again while one is still being reached, but not for ever:
         // a connector may stay so.
         let waited = cx.background_executor().now() - sheet.opened;
@@ -538,18 +590,24 @@ impl AssistantPanel {
             }));
         }
         if let Some(name) = signed_in {
-            self.tell_conversations(&name, Change::Reconnect);
+            self.tell_conversations(provider, &name, Change::Reconnect);
         }
     }
 
     // ---- Changing a server ----
 
-    /// Has the Claude Code of each conversation do `change` to its server
-    /// `name` too: it runs the servers as they were when it started.
-    /// What it answers is passed over.
-    fn tell_conversations(&self, name: &str, change: Change) {
+    /// Has the Claude Code (or Codex) of each conversation with
+    /// `provider` do `change` to its server `name` too: it runs the
+    /// servers as they were when it started. A Codex is only ever told to
+    /// reach them again (a sign-in is the sheet's own). What it answers is
+    /// passed over.
+    fn tell_conversations(&self, provider: Provider, name: &str, change: Change) {
+        let change = match (provider, change) {
+            (Provider::Codex, _) => Change::Reconnect,
+            (_, change) => change,
+        };
         for chat in &self.chats {
-            if chat.provider == Provider::Claude
+            if chat.provider == provider
                 && let Some(session) = &chat.session
             {
                 session.change_server(name, change);
@@ -568,13 +626,19 @@ impl AssistantPanel {
         let Some(session) = &sheet.session else {
             return;
         };
-        // Signing in starts by reaching the server again.
+        // Signing in starts by reaching the server again; Codex asks for
+        // the page at once.
         let request = session.change_server(name, change);
+        let stage = if change == Change::SignIn && sheet.provider == Provider::Codex {
+            Stage::Page
+        } else {
+            Stage::Asked
+        };
         sheet.failure = None;
         sheet.changing = Some(Changing {
             name: name.to_string(),
             change,
-            stage: Stage::Asked,
+            stage,
             request,
         });
         self.time_change(cx);
@@ -596,9 +660,10 @@ impl AssistantPanel {
                     && let Some(changing) = sheet.changing.take()
                 {
                     sheet.failure = Some(format!(
-                        "{} {}: {CHANGE_NO_ANSWER}.",
+                        "{} {}: {} did not answer.",
                         changing.change.failed(),
-                        changing.name
+                        changing.name,
+                        sheet.provider.name()
                     ));
                     cx.notify();
                 }
@@ -623,6 +688,32 @@ impl AssistantPanel {
         let Some(sheet) = self.servers.as_mut() else {
             return;
         };
+        let provider = sheet.provider;
+        // A provider that hears the page come back says by the sign-in's
+        // key that the user has signed in, or why not.
+        if let Some(waiting) = &sheet.waiting
+            && waiting.login.as_deref() == Some(request)
+        {
+            let name = waiting.name.clone();
+            sheet.waiting = None;
+            match done {
+                Ok(()) => {
+                    sheet.changing = Some(Changing {
+                        name: name.clone(),
+                        change: Change::SignIn,
+                        stage: Stage::Done,
+                        request: request.to_string(),
+                    });
+                    sheet.opened = now;
+                    self.ask_servers(cx);
+                    self.tell_conversations(provider, &name, Change::Reconnect);
+                }
+                Err(why) => {
+                    sheet.failure = Some(format!("{} {name}: {why}", Change::SignIn.failed()));
+                }
+            }
+            return;
+        }
         // While the user signs in, the server is reached again and again
         // to find out whether they have: once it is, the list says so.
         if let Some(waiting) = &mut sheet.waiting
@@ -652,6 +743,7 @@ impl AssistantPanel {
                 sheet.opened = now;
                 self.ask_servers(cx);
                 self.tell_conversations(
+                    provider,
                     &name,
                     match change {
                         Change::SignIn => Change::Reconnect,
@@ -670,7 +762,7 @@ impl AssistantPanel {
                 changing.stage = Stage::Done;
                 sheet.opened = now;
                 self.ask_servers(cx);
-                self.tell_conversations(&name, change);
+                self.tell_conversations(provider, &name, change);
             }
             Err(why) => {
                 sheet.failure = Some(format!("{} {name}: {why}", change.failed()));
@@ -703,7 +795,11 @@ impl AssistantPanel {
                 ));
                 sheet.changing = None;
             }
-            Ok(SignIn { url: Some(url), .. }) => {
+            Ok(SignIn {
+                url: Some(url),
+                hears,
+            }) => {
+                let login = hears.then(|| changing.request.clone());
                 sheet.changing = None;
                 cx.open_url(&url);
                 let poll = cx.spawn(async move |this, cx| {
@@ -720,6 +816,7 @@ impl AssistantPanel {
                     url,
                     since: now,
                     look: None,
+                    login,
                     _poll: poll,
                 });
             }
@@ -759,8 +856,10 @@ impl AssistantPanel {
             drop(waiting);
             return false;
         }
-        // Not while the last look is still unanswered.
+        // Not while the last look is still unanswered, nor where the
+        // provider hears of the sign-in itself.
         if waiting.look.is_none()
+            && waiting.login.is_none()
             && let Some(session) = &sheet.session
         {
             waiting.look = Some(session.change_server(&waiting.name, Change::Reconnect));
@@ -844,6 +943,8 @@ impl AssistantPanel {
     pub(super) fn render_servers_entry(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme();
         let open = self.shown_servers().is_some();
+        // With no provider set up there are no servers to look at.
+        let none = self.no_provider();
         div()
             .id("servers-entry")
             .h(px(sessions_height(SERVERS_ENTRY_HEIGHT)))
@@ -853,19 +954,22 @@ impl AssistantPanel {
             .flex_none()
             .items_center()
             .rounded_md()
-            .cursor_pointer()
             .text_size(sessions_text(11.))
             .font_weight(gpui::FontWeight::BOLD)
             .text_color(theme.text_muted)
             .when(open, |row| row.bg(theme.selected))
-            .hover(|style| style.bg(theme.hover))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                if this.shown_servers().is_some() {
-                    this.close_servers(window, cx);
-                } else {
-                    this.open_servers(cx);
-                }
-            }))
+            .when(none, |row| row.opacity(0.5))
+            .when(!none, |row| {
+                row.cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if this.shown_servers().is_some() {
+                            this.close_servers(window, cx);
+                        } else {
+                            this.open_servers(cx);
+                        }
+                    }))
+            })
             .child("MCP SERVERS")
     }
 
@@ -1066,7 +1170,8 @@ impl AssistantPanel {
     fn render_providers(&self, position: Point<Pixels>, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme();
         let current = self.servers.as_ref().map(|sheet| sheet.provider);
-        let rows = Provider::ALL
+        let rows = self
+            .servers_providers()
             .into_iter()
             .enumerate()
             .map(|(index, provider)| {

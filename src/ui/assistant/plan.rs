@@ -18,7 +18,7 @@ use gpui::{
     prelude::*, px,
 };
 
-use super::{AssistantEvent, AssistantPanel, Offers};
+use super::{AssistantEvent, AssistantPanel};
 use crate::{
     model::{
         agent::{Provider, Session},
@@ -69,15 +69,6 @@ const ORCHESTRATE: &str = "/orchestrate";
 pub(super) fn orchestrate_rest(text: &str) -> Option<&str> {
     let rest = text.strip_prefix(ORCHESTRATE)?;
     (rest.is_empty() || rest.starts_with(char::is_whitespace)).then(|| rest.trim())
-}
-
-/// What a provider's models are known to be, as a run takes them.
-fn known(offers: &Offers) -> Known {
-    match offers {
-        Offers::Unknown | Offers::Asking => Known::Unknown,
-        Offers::Failed(_) => Known::Absent,
-        Offers::Known(models) => Known::Models(models.clone()),
-    }
 }
 
 impl AssistantPanel {
@@ -192,8 +183,16 @@ impl AssistantPanel {
     pub(super) fn run_settings(&self) -> Settings {
         Settings {
             setup: self.orchestration_kept.setup.clone(),
-            claude: known(&self.claude),
-            ollama: known(&self.ollama),
+            claude: self.known_of(Provider::Claude, &self.claude),
+            ollama: self.known_of(Provider::Ollama, &self.ollama),
+            // Where Codex may not be asked its models are none.
+            codex: if self.codex_listed() {
+                self.known_of(Provider::Codex, &self.codex)
+            } else if self.is_missing(Provider::Codex) {
+                Known::Missing
+            } else {
+                Known::Absent
+            },
             runs: self.runs.clone().unwrap_or_else(|| {
                 std::env::temp_dir().join(format!("norma-runs-{}", std::process::id()))
             }),
@@ -209,6 +208,12 @@ impl AssistantPanel {
     /// Claude Code, on the model that planned.
     pub fn choose_orchestrator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
+        // Claude Code, or where it is not set up the first that is.
+        let back = if self.is_missing(Provider::Claude) {
+            self.first_provider()
+        } else {
+            Provider::Claude
+        };
         let Some(chat) = self.shown_mut() else {
             return;
         };
@@ -219,7 +224,7 @@ impl AssistantPanel {
                 chat._woken = None;
                 chat.resume = None;
                 chat.running = None;
-                chat.provider = Provider::Claude;
+                chat.provider = back;
                 chat.refused = None;
                 chat.plan = None;
                 chat.changes = None;
@@ -227,7 +232,7 @@ impl AssistantPanel {
                 // What a run did stays where it is, to be looked at and
                 // applied.
                 let mut new = self.new_conversation();
-                new.provider = Provider::Claude;
+                new.provider = back;
                 // A level the model does not take is not asked of it.
                 new.effort = new.effort.filter(|effort| {
                     model

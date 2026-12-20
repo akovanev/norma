@@ -8,6 +8,9 @@
 //! and read back; a model no longer there is said so; Escape puts the
 //! menu away, then the sheet; another conversation shown puts it away.
 //!
+//! Its Codex side says whether Codex is there and what it offers, and
+//! its models can be chosen for the places of the Norma side.
+//!
 //! Its Claude Code side lists the subagents defined in files and opens
 //! one in the editor, makes a new one, and gives Claude Code Norma's
 //! subagents (`--agents`) once turned on.
@@ -17,7 +20,7 @@ use norma::{
     app::actions::ToggleSessions,
     model::{
         agent::{Event, Provider},
-        orchestration::{Slot, Store, Which, Work},
+        orchestration::{Pick, Slot, Store, Which, Work},
     },
     ui::assistant::{
         AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH,
@@ -31,13 +34,14 @@ use norma::{
 #[cfg(unix)]
 use crate::{
     assistant::{PANEL_RIGHT, ollama, said},
+    codex::CODEX,
     harness::Ui,
 };
 
 /// Stands in for Claude Code as it answers `initialize`, with the models
 /// the installed 2.1 offered, cut down.
 #[cfg(unix)]
-const CLAUDE: &str = r#"
+pub(crate) const CLAUDE: &str = r#"
 while IFS= read -r line; do
   case "$line" in
     *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[],"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5"},{"value":"fable","resolvedModel":"claude-fable-5-2","displayName":"Fable 5.2"},{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5"},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5"}]}}}' ;;
@@ -52,12 +56,12 @@ const SHEET_TOP: f32 = 58.;
 const WINDOW_HEIGHT: f32 = 560.;
 
 #[cfg(unix)]
-fn rows(ui: &mut Ui) -> Option<Vec<String>> {
+pub(crate) fn rows(ui: &mut Ui) -> Option<Vec<String>> {
     ui.assistant(|assistant, _, _| assistant.orchestration_rows())
 }
 
 #[cfg(unix)]
-fn menu(ui: &mut Ui) -> Option<Vec<String>> {
+pub(crate) fn menu(ui: &mut Ui) -> Option<Vec<String>> {
     ui.assistant(|assistant, _, _| assistant.orchestration_menu())
 }
 
@@ -68,7 +72,7 @@ fn at_once(ui: &mut Ui) -> Option<(u32, u32)> {
 
 /// The middle of the button of `which` model of `work`.
 #[cfg(unix)]
-fn place(work: Work, which: Which) -> (f32, f32) {
+pub(crate) fn place(work: Work, which: Which) -> (f32, f32) {
     let row = Work::ALL.iter().position(|it| *it == work).unwrap();
     let y = SHEET_TOP
         + ORCHESTRATION_HEAD_HEIGHT
@@ -401,10 +405,11 @@ pub fn set_up() {
 /// left of its ×.
 #[cfg(unix)]
 fn side_button(side: SheetSide) -> (f32, f32) {
-    let claude = PANEL_RIGHT - 12. - 24. - 8. - SIDE_SWITCH_WIDTH / 2.;
+    let codex = PANEL_RIGHT - 12. - 24. - 8. - SIDE_SWITCH_WIDTH / 2.;
     let x = match side {
-        SheetSide::Norma => claude - SIDE_SWITCH_WIDTH,
-        SheetSide::Claude => claude,
+        SheetSide::Norma => codex - 2. * SIDE_SWITCH_WIDTH,
+        SheetSide::Claude => codex - SIDE_SWITCH_WIDTH,
+        SheetSide::Codex => codex,
     };
     (x, SHEET_TOP + ORCHESTRATION_HEAD_HEIGHT / 2.)
 }
@@ -662,4 +667,124 @@ pub fn claude_side() {
         "{json}"
     );
     std::fs::remove_dir_all(&folder).ok();
+}
+
+/// Codex's models are offered to the places of the Norma side where
+/// Codex may be asked, one can be chosen and is not marked as gone, and
+/// its own side says what it offers and how many of its tasks run at
+/// once.
+#[cfg(unix)]
+pub fn codex_side() {
+    let mut ui = Ui::new("orchestration-codex");
+    let root = ui.project();
+    let server = ollama();
+    ui.assistant(|assistant, _, _| {
+        assistant.set_claude_program("/bin/sh", &["-c", CLAUDE]);
+        assistant.set_ollama_host(&server);
+    });
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+
+    // Where Codex may not be asked, the menu of a place has no Codex.
+    ui.assistant(|assistant, _, cx| assistant.open_orchestration(cx));
+    ui.wait_until("the models", |ui| {
+        ui.assistant(|assistant, _, _| assistant.models_are_settled())
+    });
+    let (x, y) = place(Work::Medium, Which::Fallback);
+    ui.click(x, y);
+    assert!(!menu(&mut ui).unwrap().contains(&"Codex".to_string()));
+    ui.click(x, y);
+    let (x, y) = side_button(SheetSide::Codex);
+    ui.click(x, y);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.codex_status()),
+        Some("Not looked at.".to_string())
+    );
+
+    // Where it may, its models come last, under Ollama's.
+    ui.assistant(|assistant, _, _| assistant.set_codex_program("/bin/sh", &["-c", CODEX]));
+    let (x, y) = side_button(SheetSide::Norma);
+    ui.click(x, y);
+    ui.assistant(|assistant, _, cx| assistant.open_orchestration(cx));
+    ui.wait_until("the models", |ui| {
+        ui.assistant(|assistant, _, _| assistant.models_are_settled())
+    });
+    let (x, y) = place(Work::Medium, Which::Fallback);
+    ui.click(x, y);
+    let rows = menu(&mut ui).unwrap();
+    assert_eq!(
+        rows[rows.len() - 3..],
+        ["Codex", "GPT-6-Luna", "GPT-5.6-Luna"],
+        "{rows:?}"
+    );
+    ui.click(x, y);
+
+    // One is chosen for a place, and is there.
+    let luna = Pick {
+        provider: Provider::Codex,
+        id: "gpt-6-luna".to_string(),
+        name: "GPT-6-Luna".to_string(),
+    };
+    let chosen = luna.clone();
+    ui.assistant(move |assistant, _, cx| {
+        assistant.choose_for(Work::Medium, Which::Fallback, Slot::Model(chosen), cx);
+    });
+    let medium = rows_of(&mut ui, Work::Medium);
+    assert!(medium.ends_with("GPT-6-Luna"), "{medium}");
+    // One it no longer offers is said so.
+    let gone = Pick {
+        provider: Provider::Codex,
+        id: "gone".to_string(),
+        name: "Gone".to_string(),
+    };
+    ui.assistant(move |assistant, _, cx| {
+        assistant.choose_for(Work::Hard, Which::Fallback, Slot::Model(gone), cx);
+    });
+    let hard = rows_of(&mut ui, Work::Hard);
+    assert!(hard.ends_with("Gone (not there)"), "{hard}");
+
+    // Its own side.
+    let (x, y) = side_button(SheetSide::Codex);
+    ui.click(x, y);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.orchestration_side()),
+        Some(SheetSide::Codex)
+    );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.codex_status()),
+        Some("Installed · 2 models".to_string())
+    );
+    ui.screenshot("codex-side");
+    // How many of its tasks run at once: under its heading, after its
+    // two models.
+    let y = SHEET_TOP
+        + ORCHESTRATION_HEAD_HEIGHT
+        + ORCHESTRATION_INTRO_HEIGHT
+        + AT_ONCE_HEADING_HEIGHT * 3.
+        + AT_ONCE_ROW_HEIGHT
+        + CLAUDE_AGENT_ROW_HEIGHT * 2.
+        + AT_ONCE_ROW_HEIGHT / 2.;
+    let plus = PANEL_RIGHT - 12. - AT_ONCE_BUTTON_WIDTH / 2.;
+    let count = |ui: &mut Ui| {
+        ui.assistant(|assistant, _, _| assistant.orchestration_setup())
+            .at_once(Provider::Codex)
+    };
+    assert_eq!(count(&mut ui), 1);
+    ui.click(plus, y);
+    assert_eq!(count(&mut ui), 2);
+    // The choice is the setup's, as the others are.
+    let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
+    assert_eq!(
+        setup.slot(Work::Medium, Which::Fallback),
+        &Slot::Model(luna)
+    );
+}
+
+/// The row of `work` as the Norma side says it.
+#[cfg(unix)]
+fn rows_of(ui: &mut Ui, work: Work) -> String {
+    let (x, y) = side_button(SheetSide::Norma);
+    ui.click(x, y);
+    let index = Work::ALL.iter().position(|it| *it == work).unwrap();
+    rows(ui).unwrap().remove(index)
 }

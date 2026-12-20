@@ -54,8 +54,10 @@ use crate::{
 pub enum Known {
     /// Not asked, or not answered yet.
     Unknown,
-    /// The provider is not there.
+    /// The provider can't be asked now.
     Absent,
+    /// The provider was looked for and is not set up on this machine.
+    Missing,
     Models(Vec<Model>),
 }
 
@@ -64,6 +66,7 @@ impl Known {
         match self {
             Known::Unknown => Offered::Unknown,
             Known::Absent => Offered::Absent,
+            Known::Missing => Offered::Missing,
             Known::Models(models) => Offered::Known(models),
         }
     }
@@ -75,6 +78,7 @@ pub struct Settings {
     pub setup: Setup,
     pub claude: Known,
     pub ollama: Known,
+    pub codex: Known,
     /// Where each run keeps its copies, a folder of its own each
     /// (`room::default_folder`).
     pub runs: PathBuf,
@@ -152,6 +156,7 @@ impl Run {
             next_question: 0,
             plans: 0,
             planning: None,
+            waiting: None,
             proposed: None,
             working: None,
             spending: Vec::new(),
@@ -338,6 +343,9 @@ struct Conductor {
     /// How many plans were begun: what this plan's agents are named by.
     plans: u64,
     planning: Option<Planning>,
+    /// What was asked for while no model could plan for want of knowing
+    /// what a provider offers: planned once the settings say.
+    waiting: Option<String>,
     proposed: Option<Plan>,
     working: Option<Working>,
     /// What each worker of this plan spent, in the order they ended: the
@@ -400,7 +408,12 @@ impl Conductor {
                 Command::GiveToNext(id) => self.give_to_next(&id),
                 Command::Discard => self.let_go(),
                 Command::SetModel(id) => self.planner_model = Some(id),
-                Command::Settings(settings) => self.settings = *settings,
+                Command::Settings(settings) => {
+                    self.settings = *settings;
+                    if let Some(request) = self.waiting.clone() {
+                        self.plan(request);
+                    }
+                }
                 Command::Woke(worker) => self.woke(worker),
             }
             self.time_out();
@@ -651,7 +664,10 @@ impl Conductor {
         let mut options = Options::new(pick.provider);
         options.model = Some(pick.id.clone());
         options.folder = Some(folder.to_path_buf());
-        options.program = self.options.program.clone();
+        options.program = match pick.provider {
+            Provider::Codex => self.options.codex_program.clone(),
+            _ => self.options.program.clone(),
+        };
         options.host = self.options.host.clone();
         // A model of Ollama's is refused what no longer fits, so its
         // work goes to the next model; left to Ollama, the start of what
@@ -842,9 +858,11 @@ impl Conductor {
         }
         self.let_go();
         self.proposed = None;
-        self.plans += 1;
         self.spending.clear();
-        self.turn_began = Instant::now();
+        // Asked again once the models are known: the turn began before.
+        if self.waiting.take().is_none() {
+            self.turn_began = Instant::now();
+        }
         let chosen = self.planner_model.as_ref().map(|id| Pick {
             provider: Provider::Claude,
             id: id.clone(),
@@ -857,11 +875,23 @@ impl Conductor {
             chosen.as_ref(),
             settings.claude.offered(),
             settings.ollama.offered(),
+            settings.codex.offered(),
         );
         if !route.can_run() {
+            // Without Claude Code the planner is a model of another
+            // provider, which is not known until it has said what it has.
+            let unknown = [&settings.claude, &settings.ollama, &settings.codex]
+                .iter()
+                .any(|known| **known == Known::Unknown);
+            if unknown {
+                self.waiting = Some(request);
+                return;
+            }
+            self.plans += 1;
             self.end_turn(Some("No model can be asked to plan.".to_string()));
             return;
         }
+        self.plans += 1;
         self.planning = Some(Planning {
             request,
             route,
@@ -969,6 +999,7 @@ impl Conductor {
                     None,
                     settings.claude.offered(),
                     settings.ollama.offered(),
+                    settings.codex.offered(),
                 )
             })
             .collect();
@@ -1016,6 +1047,7 @@ impl Conductor {
             &chosen,
             settings.claude.offered(),
             settings.ollama.offered(),
+            settings.codex.offered(),
         );
         let tasks = plan.tasks.iter().map(|_| TaskRun::default()).collect();
         self.working = Some(Working {
@@ -1298,6 +1330,7 @@ impl Conductor {
             None,
             settings.claude.offered(),
             settings.ollama.offered(),
+            settings.codex.offered(),
         );
         let before = git::note_tree(together.whole.root());
         let (true, Ok(before)) = (route.can_run(), before) else {
@@ -1498,6 +1531,10 @@ impl Conductor {
     }
 
     fn stop(&mut self) {
+        if self.waiting.take().is_some() {
+            self.end_turn(None);
+            return;
+        }
         if self.planning.take().is_some() {
             let planners: Vec<u64> = self
                 .roles
@@ -1610,7 +1647,10 @@ fn answers_itself(provider: Provider, tool: &Tool, leave: Asks, copy: &Path) -> 
                 && inside(copy, path)
                 && !is_secret(path.strip_prefix(copy).unwrap_or(path))
         }
-        Provider::Orchestrator => false,
+        // Whatever Codex asks, the user is asked: it reports what it does
+        // in a copy no more than it reports a path, and its own settings
+        // for what is let be are never set here.
+        Provider::Orchestrator | Provider::Codex => false,
     }
 }
 

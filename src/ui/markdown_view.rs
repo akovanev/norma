@@ -463,13 +463,25 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
                     }
                 }
             }
+            // Cells wrap at words, so only what cannot wrap (a long word, a
+            // wide picture of a name) makes the table wider than the pane,
+            // and it then scrolls sideways, by a sideways movement only.
             div()
-                .grid()
-                .grid_cols(columns)
-                .border_t_1()
-                .border_l_1()
-                .border_color(theme.border)
-                .children(cells)
+                .id(("table", next(ids)))
+                .flex()
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .child(
+                    // Grows to the pane, and no narrower than its columns.
+                    div()
+                        .flex_1()
+                        .grid()
+                        .grid_cols_min_content(columns)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .children(cells),
+                )
                 .into_any_element()
         }
     }
@@ -631,6 +643,10 @@ fn code(
         .child(
             div()
                 .id(("code", next(ids)))
+                // A flex row, the text in a child that is not shrunk: laid
+                // out as a block, the text is cut to the width, and there
+                // would be nothing to scroll.
+                .flex()
                 .overflow_x_scroll()
                 // Sideways only by a sideways movement: the wheel is the
                 // document's.
@@ -642,9 +658,9 @@ fn code(
                 .line_height(relative(1.5))
                 .whitespace_nowrap()
                 .text_color(theme.text)
-                .child(
+                .child(div().flex_none().child(
                     StyledText::new(text.clone()).with_highlights(highlights.collect::<Vec<_>>()),
-                ),
+                )),
         )
         .into_any_element()
 }

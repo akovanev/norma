@@ -85,9 +85,9 @@ pub const MINUTES_WIDTH: f32 = 60.;
 /// moved neither.
 /// Reset to defaults, under them, with the room over it.
 pub const RESET_ROW_HEIGHT: f32 = 44.;
-/// How wide each of the two buttons of the switch in the sheet's head
-/// is, Norma then Claude Code, left of its ×.
-pub const SIDE_SWITCH_WIDTH: f32 = 96.;
+/// How wide each of the three buttons of the switch in the sheet's head
+/// is, Norma, Claude Code then Codex, left of its ×.
+pub const SIDE_SWITCH_WIDTH: f32 = 80.;
 /// How tall a row of a subagent is on the Claude Code side, and how
 /// wide the button that turns Norma's on and off, at the right end of
 /// the row under the heading NORMA'S SUBAGENTS.
@@ -103,6 +103,11 @@ const MENU_MOST: f32 = 320.;
 /// What the sheet says it is for.
 const INTRO: &str = "A model for each kind of work, and one to take over when it can't.";
 const CLAUDE_INTRO: &str = "Subagents Claude Code may hand work to in a conversation.";
+const CODEX_INTRO: &str = "Codex, as it is installed here: its models and its tasks.";
+/// What the Codex side says last: what Norma does not do for Codex.
+const CODEX_NOTE: &str = "Codex asks as your own Codex settings say: Norma sets neither \
+    its approvals nor its sandbox, so what a task of a run asks leave for is \
+    asked of you. Norma gives it no subagents.";
 /// What the Claude Code side means, under its intro once its link is
 /// clicked: no plan, no Run,
 /// and the conversation's own model is not the subagents'.
@@ -124,6 +129,9 @@ pub enum SheetSide {
     Norma,
     /// Claude Code's subagents.
     Claude,
+    /// Codex: its models, which the Norma side's places may use, and how
+    /// many of its tasks run at once.
+    Codex,
 }
 
 /// The setup, and where it is kept.
@@ -227,12 +235,14 @@ impl MenuRow {
     }
 }
 
-/// What a provider's models are known to be, as the setup takes it.
-fn offered(offers: &Offers) -> Offered<'_> {
-    match offers {
-        Offers::Unknown | Offers::Asking => Offered::Unknown,
-        Offers::Failed(_) => Offered::Absent,
-        Offers::Known(models) => Offered::Known(models),
+impl OrchestrationSheet {
+    /// Goes back to the Norma side if the side shown is not among
+    /// `sides`: its provider is no longer set up.
+    pub(super) fn leave_missing_side(&mut self, sides: &[SheetSide]) {
+        if !sides.contains(&self.side) {
+            self.side = SheetSide::Norma;
+            self.choosing = None;
+        }
     }
 }
 
@@ -278,6 +288,28 @@ impl AssistantPanel {
             setup.at_once(Provider::Claude),
             setup.at_once(Provider::Ollama),
         ))
+    }
+
+    /// The sides of the sheet's switch: those of a provider that is not
+    /// set up are not there.
+    pub fn orchestration_sides(&self) -> Vec<SheetSide> {
+        [SheetSide::Norma, SheetSide::Claude, SheetSide::Codex]
+            .into_iter()
+            .filter(|side| match side {
+                SheetSide::Norma => true,
+                SheetSide::Claude => !self.is_missing(Provider::Claude),
+                SheetSide::Codex => !self.is_missing(Provider::Codex),
+            })
+            .collect()
+    }
+
+    /// The providers with a row under RUNNING AT ONCE on the Norma side:
+    /// those set up. Ollama's CONTEXT and TIME LIMIT are there with its.
+    pub fn orchestration_at_once_rows(&self) -> Vec<Provider> {
+        Provider::ALL
+            .into_iter()
+            .filter(|provider| !self.is_missing(*provider))
+            .collect()
     }
 
     /// How many minutes a model of Ollama's is given for one piece of
@@ -445,7 +477,10 @@ impl AssistantPanel {
 
     /// Norma's subagents as the setup has them now.
     fn norma_agents(&self) -> Vec<NormaAgent> {
-        claude_agents::norma_agents(&self.orchestration_kept.setup, offered(&self.claude))
+        claude_agents::norma_agents(
+            &self.orchestration_kept.setup,
+            self.offered_of(Provider::Claude, &self.claude),
+        )
     }
 
     /// What a conversation of Claude Code's is given as `--agents` as it
@@ -505,9 +540,13 @@ impl AssistantPanel {
     /// Shows `side` of the sheet; the Claude Code side reads the
     /// subagents' files again.
     pub fn show_orchestration_side(&mut self, side: SheetSide, cx: &mut Context<Self>) {
+        let missing = !self.orchestration_sides().contains(&side);
         let Some(sheet) = &mut self.orchestration else {
             return;
         };
+        if missing {
+            return;
+        }
         sheet.choosing = None;
         sheet.side = side;
         if side == SheetSide::Claude {
@@ -614,6 +653,9 @@ impl AssistantPanel {
     /// Opens the sheet over the assistant, in place of the sheet of MCP
     /// servers if that was open, and asks the providers for their models.
     pub fn open_orchestration(&mut self, cx: &mut Context<Self>) {
+        if self.no_provider() {
+            return;
+        }
         let Some(chat) = self.shown().map(|chat| chat.id) else {
             return;
         };
@@ -683,15 +725,28 @@ impl AssistantPanel {
     /// What the place shows, and whether its model is there to be asked
     /// (or not known not to be).
     fn place_shown(&self, work: Work, which: Which) -> (String, bool) {
-        let claude = offered(&self.claude);
-        let ollama = offered(&self.ollama);
+        let claude = self.offered_of(Provider::Claude, &self.claude);
+        let ollama = self.offered_of(Provider::Ollama, &self.ollama);
+        let codex = self.codex_offered();
         let setup = &self.orchestration_kept.setup;
-        match setup.resolve(work, which, claude, ollama) {
+        match setup.resolve(work, which, claude, ollama, codex) {
             Some(pick) => {
-                let there = is_offered(&pick, claude, ollama).unwrap_or(true);
+                let there = is_offered(&pick, claude, ollama, codex).unwrap_or(true);
                 (pick.name, there)
             }
             None => ("none".to_string(), true),
+        }
+    }
+
+    /// What Codex's models are known to be: none where it may not be
+    /// asked.
+    pub(super) fn codex_offered(&self) -> Offered<'_> {
+        if self.codex_listed() {
+            self.offered_of(Provider::Codex, &self.codex)
+        } else if self.is_missing(Provider::Codex) {
+            Offered::Missing
+        } else {
+            Offered::Absent
         }
     }
 
@@ -705,36 +760,33 @@ impl AssistantPanel {
         let start = {
             let mut setup = self.orchestration_kept.setup.clone();
             setup.set(work, which, Slot::Start);
-            setup.resolve(work, which, offered(&self.claude), offered(&self.ollama))
+            setup.resolve(
+                work,
+                which,
+                self.offered_of(Provider::Claude, &self.claude),
+                self.offered_of(Provider::Ollama, &self.ollama),
+                self.codex_offered(),
+            )
         };
         let mut rows = vec![MenuRow::Start(start)];
         if which == Which::Fallback {
             rows.push(MenuRow::Nothing);
         }
         for provider in Provider::ALL {
-            rows.push(MenuRow::Heading(provider));
             let offers = match provider {
+                // One that is not set up is not offered.
+                _ if self.is_missing(provider) => continue,
                 Provider::Claude => &self.claude,
                 Provider::Ollama => &self.ollama,
                 // Not among the providers of models.
-                Provider::Orchestrator => continue,
+                Provider::Orchestrator | Provider::Codex => continue,
             };
-            match offers {
-                Offers::Unknown | Offers::Asking => {
-                    rows.push(MenuRow::Note(format!("Asking {}…", provider.name())));
-                }
-                Offers::Failed(why) => rows.push(MenuRow::Note(why.clone())),
-                Offers::Known(models) if models.is_empty() => {
-                    rows.push(MenuRow::Note("No models.".to_string()));
-                }
-                Offers::Known(models) => {
-                    // The newer first, then the older, as the menu of
-                    // models has them.
-                    let newer = models.iter().filter(|model| !model.more);
-                    let older = models.iter().filter(|model| model.more);
-                    rows.extend(newer.chain(older).cloned().map(MenuRow::Model));
-                }
-            }
+            rows.extend(models_rows(provider, offers));
+        }
+        // Codex's section is there only where it may be asked, after
+        // Ollama's, so the rows of the others stay where they were.
+        if self.codex_listed() {
+            rows.extend(models_rows(Provider::Codex, &self.codex));
         }
         rows
     }
@@ -745,7 +797,7 @@ impl AssistantPanel {
         let start = {
             let mut setup = self.orchestration_kept.setup.clone();
             setup.set_agent_slot(work, Slot::Start);
-            setup.resolve_agent(work, offered(&self.claude))
+            setup.resolve_agent(work, self.offered_of(Provider::Claude, &self.claude))
         };
         let mut rows = vec![
             MenuRow::Start(start),
@@ -776,6 +828,8 @@ impl AssistantPanel {
     pub(super) fn render_orchestration_entry(&self, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme();
         let open = self.shown_orchestration().is_some();
+        // With no provider set up there is nothing to hand work to.
+        let none = self.no_provider();
         div()
             .id("orchestration-entry")
             .h(px(sessions_height(ORCHESTRATION_ENTRY_HEIGHT)))
@@ -785,19 +839,22 @@ impl AssistantPanel {
             .flex_none()
             .items_center()
             .rounded_md()
-            .cursor_pointer()
             .text_size(sessions_text(11.))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
             .when(open, |row| row.bg(theme.selected))
-            .hover(|style| style.bg(theme.hover))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                if this.shown_orchestration().is_some() {
-                    this.close_orchestration(window, cx);
-                } else {
-                    this.open_orchestration(cx);
-                }
-            }))
+            .when(none, |row| row.opacity(0.5))
+            .when(!none, |row| {
+                row.cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                        if this.shown_orchestration().is_some() {
+                            this.close_orchestration(window, cx);
+                        } else {
+                            this.open_orchestration(cx);
+                        }
+                    }))
+            })
             .child("ORCHESTRATION")
     }
 
@@ -824,33 +881,42 @@ impl AssistantPanel {
             .border_1()
             .border_color(theme.border)
             .children(
-                [
-                    (SheetSide::Norma, "Norma"),
-                    (SheetSide::Claude, "Claude Code"),
-                ]
-                .map(|(it, name)| {
-                    let shown = it == side;
-                    div()
-                        .id(SharedString::from(format!("orchestration-side-{name}")))
-                        .w(px(SIDE_SWITCH_WIDTH - 1.))
-                        .h(px(22.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_md()
-                        .text_size(px(12.))
-                        .text_color(if shown { theme.text } else { theme.text_muted })
-                        .when(shown, |button| button.bg(theme.selected))
-                        .when(!shown, |button| {
-                            button
-                                .cursor_pointer()
-                                .hover(|style| style.bg(theme.hover))
-                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                                    this.show_orchestration_side(it, cx);
-                                }))
-                        })
-                        .child(name)
-                }),
+                // The side of a provider that is not set up is not there.
+                self.orchestration_sides()
+                    .into_iter()
+                    .map(|it| {
+                        (
+                            it,
+                            match it {
+                                SheetSide::Norma => "Norma",
+                                SheetSide::Claude => "Claude Code",
+                                SheetSide::Codex => "Codex",
+                            },
+                        )
+                    })
+                    .map(|(it, name)| {
+                        let shown = it == side;
+                        div()
+                            .id(SharedString::from(format!("orchestration-side-{name}")))
+                            .w(px(SIDE_SWITCH_WIDTH - 1.))
+                            .h(px(22.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_md()
+                            .text_size(px(12.))
+                            .text_color(if shown { theme.text } else { theme.text_muted })
+                            .when(shown, |button| button.bg(theme.selected))
+                            .when(!shown, |button| {
+                                button
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.hover))
+                                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                        this.show_orchestration_side(it, cx);
+                                    }))
+                            })
+                            .child(name)
+                    }),
             );
         let header = div()
             .h(px(ORCHESTRATION_HEAD_HEIGHT))
@@ -897,6 +963,7 @@ impl AssistantPanel {
             .child(div().min_w_0().truncate().child(match side {
                 SheetSide::Norma => INTRO,
                 SheetSide::Claude => CLAUDE_INTRO,
+                SheetSide::Codex => CODEX_INTRO,
             }))
             .when(side == SheetSide::Claude, |intro| {
                 let open = self
@@ -958,10 +1025,13 @@ impl AssistantPanel {
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
             .child("RUNNING AT ONCE");
-        let at_once: Vec<_> = Provider::ALL
-            .iter()
-            .map(|provider| self.render_at_once_row(*provider, cx))
+        let at_once: Vec<_> = self
+            .orchestration_at_once_rows()
+            .into_iter()
+            .map(|provider| self.render_at_once_row(provider, cx))
             .collect();
+        // What is Ollama's alone is not there without it.
+        let ollama = !self.is_missing(Provider::Ollama);
         let context_heading = div()
             .h(px(AT_ONCE_HEADING_HEIGHT))
             .px(px(SIDE))
@@ -1038,15 +1108,18 @@ impl AssistantPanel {
                 .flex_col()
                 .child(columns)
                 .children(rows)
-                .child(at_once_heading)
+                .when(!at_once.is_empty(), |body| body.child(at_once_heading))
                 .children(at_once)
-                .child(context_heading)
-                .child(context)
-                .child(limit_heading)
-                .child(limit)
+                .when(ollama, |body| {
+                    body.child(context_heading)
+                        .child(context)
+                        .child(limit_heading)
+                        .child(limit)
+                })
                 .child(reset)
                 .children(failure),
             SheetSide::Claude => self.render_claude_side(cx).children(failure),
+            SheetSide::Codex => self.render_codex_side(cx).children(failure),
         };
         let menu = choosing.map(|choosing| self.render_models_menu(choosing, cx));
         div()
@@ -1571,6 +1644,141 @@ impl AssistantPanel {
             )
     }
 
+    /// How Codex is here, in words: whether it is there, and what it
+    /// offers.
+    pub fn codex_status(&self) -> Option<String> {
+        self.shown_orchestration()?;
+        Some(if !self.codex_listed() {
+            "Not looked at.".to_string()
+        } else {
+            match &self.codex {
+                Offers::Unknown | Offers::Asking => "Asking Codex…".to_string(),
+                Offers::Failed(why) => why.clone(),
+                Offers::Known(models) if models.is_empty() => "No models.".to_string(),
+                Offers::Known(models) => format!(
+                    "Installed · {} model{}",
+                    models.len(),
+                    if models.len() == 1 { "" } else { "s" }
+                ),
+            }
+        })
+    }
+
+    /// The Codex side: whether Codex is there, the models it offers (to
+    /// be chosen for a place on the Norma side), how many of its tasks
+    /// run at once, and what Norma leaves to it.
+    fn render_codex_side(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let heading = |name: &'static str, place: &'static str| {
+            div()
+                .h(px(AT_ONCE_HEADING_HEIGHT))
+                .px(px(SIDE))
+                .pt_3()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .text_size(px(11.))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text_muted)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_muted)
+                        .child(place),
+                )
+        };
+        let status = self.codex_status().unwrap_or_default();
+        let there = self.codex_listed() && matches!(self.codex, Offers::Known(_));
+        let models: Vec<AnyElement> = match (&self.codex, self.codex_listed()) {
+            (Offers::Known(models), true) if !models.is_empty() => models
+                .iter()
+                .map(|model| {
+                    div()
+                        .h(px(CLAUDE_AGENT_ROW_HEIGHT))
+                        .px(px(SIDE))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .child(SharedString::from(model.name.clone())),
+                                )
+                                .child(
+                                    div()
+                                        .truncate()
+                                        .text_size(px(11.))
+                                        .text_color(theme.text_muted)
+                                        .child(SharedString::from(model.note.clone())),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .flex_none()
+                                .max_w(px(180.))
+                                .truncate()
+                                .text_size(px(12.))
+                                .text_color(theme.text_muted)
+                                .child(SharedString::from(model.efforts.join(" · "))),
+                        )
+                        .into_any_element()
+                })
+                .collect(),
+            _ => vec![
+                self.render_agents_note("None to choose.")
+                    .into_any_element(),
+            ],
+        };
+        div()
+            .id("orchestration-codex-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(heading("CODEX", ""))
+            .child(
+                div()
+                    .h(px(AT_ONCE_ROW_HEIGHT))
+                    .px(px(SIDE))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .text_color(if there { theme.text } else { theme.text_muted })
+                    .child(div().min_w_0().truncate().child(SharedString::from(status))),
+            )
+            .child(heading(
+                "MODELS",
+                "choose one for a place on the Norma side",
+            ))
+            .children(models)
+            .child(heading("RUNNING AT ONCE", ""))
+            .child(self.render_at_once_row(Provider::Codex, cx))
+            .child(
+                div()
+                    .px(px(SIDE))
+                    .pt_3()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child(CODEX_NOTE),
+            )
+    }
+
     /// The rows of the subagents defined in files of `scope`, or a line
     /// that says there are none, or that they are being read.
     fn listed_agents(&self, scope: Scope, cx: &mut Context<Self>) -> Vec<AnyElement> {
@@ -1836,6 +2044,28 @@ impl AssistantPanel {
         .with_priority(1)
         .into_any_element()
     }
+}
+
+/// A provider's heading in the menu of models, and under it its models
+/// (the newer first, then the older, as the menu of models has them), or
+/// why it has none.
+fn models_rows(provider: Provider, offers: &Offers) -> Vec<MenuRow> {
+    let mut rows = vec![MenuRow::Heading(provider)];
+    match offers {
+        Offers::Unknown | Offers::Asking => {
+            rows.push(MenuRow::Note(format!("Asking {}…", provider.name())));
+        }
+        Offers::Failed(why) => rows.push(MenuRow::Note(why.clone())),
+        Offers::Known(models) if models.is_empty() => {
+            rows.push(MenuRow::Note("No models.".to_string()));
+        }
+        Offers::Known(models) => {
+            let newer = models.iter().filter(|model| !model.more);
+            let older = models.iter().filter(|model| model.more);
+            rows.extend(newer.chain(older).cloned().map(MenuRow::Model));
+        }
+    }
+    rows
 }
 
 /// The model one of Norma's subagents runs on, as the sheet says it:

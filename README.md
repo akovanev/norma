@@ -27,7 +27,7 @@ beside it, and the agents at work listed under the sessions](assets/screenshots/
 ## Orchestration
 
 New: tried against stand-ins and one real model test
-([result](playground/model-test-experiment-result.md)), not yet on
+([result](playground/orchestration/model-test-experiment-result.md)), not yet on
 real coding tasks.
 
 - **Orchestrator (Norma)**: pick it first in the model menu or type

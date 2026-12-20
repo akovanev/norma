@@ -1,6 +1,7 @@
 //! Which model a piece of work gets, and which takes it if that one
 //! fails: the one place that says so. A task's own choice (made on the
-//! plan card) comes first, else the default of its kind; then the
+//! plan card) comes first (passed over for the default where it can't be
+//! asked), else the default of its kind; then the
 //! fallback of its kind. A model that can't be asked now (its provider is
 //! not there, or no longer offers it) is passed over at once, so the
 //! fallback does the work from the start. Knows nothing about the UI.
@@ -46,13 +47,23 @@ pub fn route(
     chosen: Option<&Pick>,
     claude: Offered,
     ollama: Offered,
+    codex: Offered,
 ) -> Route {
+    let mut route = Route::default();
+    // A choice that can't be asked is passed over for the default, as a
+    // planner of Claude Code's is where Claude Code is not set up.
+    let chosen = match chosen {
+        Some(pick) if is_offered(pick, claude, ollama, codex) == Some(false) => {
+            route.passed.push(pick.clone());
+            None
+        }
+        chosen => chosen,
+    };
     let first = match chosen {
         Some(pick) => Some(pick.clone()),
-        None => setup.resolve(work, Which::Default, claude, ollama),
+        None => setup.resolve(work, Which::Default, claude, ollama, codex),
     };
-    let then = setup.resolve(work, Which::Fallback, claude, ollama);
-    let mut route = Route::default();
+    let then = setup.resolve(work, Which::Fallback, claude, ollama, codex);
     for pick in [first, then].into_iter().flatten() {
         let known = route
             .tries
@@ -62,7 +73,7 @@ pub fn route(
         if known {
             continue;
         }
-        if is_offered(&pick, claude, ollama) == Some(false) {
+        if is_offered(&pick, claude, ollama, codex) == Some(false) {
             route.passed.push(pick);
         } else {
             route.tries.push(pick);
@@ -113,15 +124,15 @@ mod tests {
         let setup = Setup::default();
         let (claude, ollama) = (claude(), ollama());
         let (claude, ollama) = (Offered::Known(&claude), Offered::Known(&ollama));
-        let simple = route(&setup, Work::Simple, None, claude, ollama);
+        let simple = route(&setup, Work::Simple, None, claude, ollama, Offered::Absent);
         assert_eq!(names(&simple.tries), ["qwen3.6", "Haiku 5.5"]);
         assert!(simple.passed.is_empty());
         assert_eq!(simple.first().unwrap().provider, Provider::Ollama);
         // The planner and the integrator are routed the same way.
-        let planner = route(&setup, Work::Planner, None, claude, ollama);
+        let planner = route(&setup, Work::Planner, None, claude, ollama, Offered::Absent);
         assert_eq!(names(&planner.tries), ["Opus 5.5", "Sonnet 5.5"]);
         // Hard work has no fallback as Norma starts.
-        let hard = route(&setup, Work::Hard, None, claude, ollama);
+        let hard = route(&setup, Work::Hard, None, claude, ollama, Offered::Absent);
         assert_eq!(names(&hard.tries), ["Opus 5.5"]);
     }
 
@@ -136,6 +147,7 @@ mod tests {
             Some(&fable),
             Offered::Known(&claude),
             Offered::Known(&ollama),
+            Offered::Absent,
         );
         assert_eq!(names(&medium.tries), ["Fable 5.2", "Opus 5.5"]);
         // Chosen as its own fallback, it is asked once.
@@ -146,6 +158,7 @@ mod tests {
             Some(&opus),
             Offered::Known(&claude),
             Offered::Known(&ollama),
+            Offered::Absent,
         );
         assert_eq!(names(&again.tries), ["Opus 5.5"]);
     }
@@ -166,6 +179,7 @@ mod tests {
             None,
             Offered::Known(&claude),
             Offered::Known(&ollama),
+            Offered::Absent,
         );
         assert_eq!(names(&simple.tries), ["Haiku 5.5"]);
         assert_eq!(names(&simple.passed), ["gone"]);
@@ -177,24 +191,104 @@ mod tests {
             None,
             Offered::Known(&claude),
             Offered::Absent,
+            Offered::Absent,
         );
         assert_eq!(names(&without.tries), ["Haiku 5.5"]);
         assert_eq!(names(&without.passed), ["gone"]);
         // Neither there: nothing can do it.
-        let nothing = route(&setup, Work::Simple, None, Offered::Absent, Offered::Absent);
+        let nothing = route(
+            &setup,
+            Work::Simple,
+            None,
+            Offered::Absent,
+            Offered::Absent,
+            Offered::Absent,
+        );
         assert!(!nothing.can_run());
         assert_eq!(names(&nothing.passed), ["gone", "Haiku"]);
     }
 
     #[test]
+    fn a_model_of_codexs_is_asked_where_codex_offers_it() {
+        let codex = vec![model(Provider::Codex, "gpt-6", "GPT-6")];
+        let (claude, ollama) = (claude(), ollama());
+        let mut setup = Setup::default();
+        setup.set(
+            Work::Medium,
+            Which::Default,
+            Slot::Model(Pick::of(&codex[0])),
+        );
+        let route_with = |codex: Offered| {
+            route(
+                &setup,
+                Work::Medium,
+                None,
+                Offered::Known(&claude),
+                Offered::Known(&ollama),
+                codex,
+            )
+        };
+        // Offered: asked first, the kind's fallback after.
+        let offered = route_with(Offered::Known(&codex));
+        assert_eq!(names(&offered.tries), ["GPT-6", "Opus 5.5"]);
+        // Not known yet: kept, asking is how that is found out.
+        assert_eq!(
+            names(&route_with(Offered::Unknown).tries),
+            ["GPT-6", "Opus 5.5"]
+        );
+        // Not there, or no longer offering it: passed over at once.
+        let absent = route_with(Offered::Absent);
+        assert_eq!(names(&absent.tries), ["Opus 5.5"]);
+        assert_eq!(names(&absent.passed), ["GPT-6"]);
+        let gone = route_with(Offered::Known(&[]));
+        assert_eq!(names(&gone.passed), ["GPT-6"]);
+    }
+
+    #[test]
     fn a_model_not_known_yet_is_kept() {
         let setup = Setup::default();
-        let look = route(&setup, Work::Look, None, Offered::Unknown, Offered::Unknown);
+        let look = route(
+            &setup,
+            Work::Look,
+            None,
+            Offered::Unknown,
+            Offered::Unknown,
+            Offered::Absent,
+        );
         assert_eq!(names(&look.tries), ["Haiku", "Sonnet"]);
         // None set as the fallback leaves the default alone.
         let mut alone = Setup::default();
         alone.set(Work::Look, Which::Fallback, Slot::Nothing);
-        let look = route(&alone, Work::Look, None, Offered::Unknown, Offered::Unknown);
+        let look = route(
+            &alone,
+            Work::Look,
+            None,
+            Offered::Unknown,
+            Offered::Unknown,
+            Offered::Absent,
+        );
         assert_eq!(names(&look.tries), ["Haiku"]);
+    }
+
+    #[test]
+    fn a_choice_that_cant_be_asked_gives_way_to_the_default() {
+        let setup = Setup::default();
+        let codex = vec![
+            model(Provider::Codex, "gpt-6", "GPT-6"),
+            model(Provider::Codex, "gpt-5", "GPT-5"),
+        ];
+        // The conversation's model of Claude Code's plans, but Claude
+        // Code is not set up: Codex's models plan as Norma starts them.
+        let opus = Pick::of(&claude()[0]);
+        let planner = route(
+            &setup,
+            Work::Planner,
+            Some(&opus),
+            Offered::Missing,
+            Offered::Missing,
+            Offered::Known(&codex),
+        );
+        assert_eq!(names(&planner.tries), ["GPT-6", "GPT-5"]);
+        assert_eq!(names(&planner.passed), ["Opus 5.5"]);
     }
 }

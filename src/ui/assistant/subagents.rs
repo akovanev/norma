@@ -10,11 +10,17 @@
 
 use gpui::{ClickEvent, Context, Div, SharedString, Stateful, div, prelude::*, px};
 
-use super::{AssistantPanel, Chat};
+use super::{AssistantPanel, Chat, Hint};
 use crate::{
     model::{agent::Provider, claude_agents},
     ui::theme::theme,
 };
+
+/// What the mouse resting on the switch is told.
+const HINT_ON: &str = "Prefer subagents: on. Each message asks Claude Code to hand \
+                       independent parts of the work to subagents. Click to turn off.";
+const HINT_OFF: &str = "Prefer subagents: off. Claude Code decides by itself whether \
+                        to use them. Click to ask it to prefer them.";
 
 impl AssistantPanel {
     /// Whether the conversation shown has the switch, and if so, whether
@@ -74,16 +80,24 @@ impl AssistantPanel {
             .flex_none()
             .items_center()
             .rounded_md()
+            .border_1()
             .cursor_pointer()
             .text_size(px(12.))
             .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                 this.set_subagents(!on, cx);
             }))
+            // What it is now and what a click does, so a click is never
+            // a guess.
+            .tooltip(move |_, cx| cx.new(|_| Hint(if on { HINT_ON } else { HINT_OFF })).into())
             .child(SharedString::from("Subagents"));
         Some(if on {
-            button.bg(theme.accent).text_color(theme.on_accent)
+            button
+                .border_color(theme.accent.opacity(0.6))
+                .text_color(theme.accent)
+                .hover(|style| style.bg(theme.hover))
         } else {
             button
+                .border_color(theme.border)
                 .text_color(theme.text_muted)
                 .hover(|style| style.bg(theme.hover).text_color(theme.text))
         })

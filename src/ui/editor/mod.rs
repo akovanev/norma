@@ -332,6 +332,9 @@ pub struct Editor {
     tab_menu: Option<tabs::TabMenu>,
     /// The menu of the text, opened by a right click on it (`chat.rs`).
     text_menu: Option<chat::TextMenu>,
+    /// The assistant has a provider to give lines to: the menu of the
+    /// text (Add to Chat) opens only then.
+    chat_available: bool,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
     /// What the double or triple click that started the drag selected,
@@ -418,6 +421,7 @@ impl Editor {
             asked: 0,
             tab_menu: None,
             text_menu: None,
+            chat_available: true,
             selecting: false,
             selecting_whole: None,
             refocus: false,

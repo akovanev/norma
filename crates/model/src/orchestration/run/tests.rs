@@ -233,6 +233,7 @@ fn settings(runs: PathBuf) -> Settings {
         setup,
         claude: Known::Models(claude),
         ollama: Known::Models(vec![model(Provider::Ollama, "qwen")]),
+        codex: Known::Models(vec![model(Provider::Codex, "luna")]),
         runs,
     }
 }
@@ -306,6 +307,25 @@ fn start_with(
         wake.send(()).ok();
     });
     (session, woken)
+}
+
+/// A stand-in for `codex app-server` that answers each turn with `text`.
+fn codex(text: &str) -> (String, Vec<String>) {
+    let said = json!({"method": "item/completed", "params": {"threadId": "t-1", "turnId": "u-1",
+        "item": {"type": "agentMessage", "id": "m-1", "text": text}}})
+    .to_string();
+    let script = format!(
+        r#"while IFS= read -r line; do case "$line" in
+  *'"method":"initialize"'*) echo '{{"id":"norma-initialize","result":{{}}}}' ;;
+  *'"method":"thread/start"'*) echo '{{"id":"norma-thread","result":{{"thread":{{"id":"t-1"}},"model":"luna"}}}}' ;;
+  *'"method":"turn/start"'*)
+    echo '{{"method":"turn/started","params":{{"threadId":"t-1","turn":{{"id":"u-1","status":"inProgress"}}}}}}'
+    printf '%s\n' {}
+    echo '{{"method":"turn/completed","params":{{"threadId":"t-1","turn":{{"id":"u-1","status":"completed"}}}}}}' ;;
+esac; done"#,
+        quoted(&said)
+    );
+    ("/bin/sh".to_string(), vec!["-c".to_string(), script])
 }
 
 /// What is heard until `done` says so.
@@ -1638,4 +1658,102 @@ fn what_was_spent_is_said_in_a_table_of_its_own() {
          \n**By model:** chosen 12.8k · haiku 11 — **all** 12.8k in 3m 05s"
     );
     assert!(spent_table(&spending[..1], Duration::ZERO).contains("**By model:** nothing counted"));
+}
+
+#[test]
+fn a_task_given_to_a_model_of_codexs_is_done_by_the_codex_program() {
+    let Some(repo) = repo("run-codex", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("codex");
+    let plan = plan_answer(&[("lk", "look", "TASK-LOOK", &[])]);
+    // A look goes to a model of Codex's, which is not the program of the
+    // run's own (Claude Code, which planned).
+    let mut settings = settings(shared.join("runs"));
+    let luna = Slot::Model(pick(Provider::Codex, "luna"));
+    settings.setup.set(Work::Look, Which::Default, luna);
+    settings
+        .setup
+        .set(Work::Look, Which::Fallback, Slot::Nothing);
+    let mut options = Options::new(Provider::Orchestrator);
+    options.folder = Some(repo.clone());
+    options.model = Some("planner".to_string());
+    options.program = Some((
+        "/bin/sh".to_string(),
+        vec!["-c".to_string(), claude(&shared, &plan)],
+    ));
+    options.codex_program = Some(codex("I read it.\n\nREPORT\nFOUND by codex"));
+    options.run = Some(settings);
+    let (wake, woken) = mpsc::channel();
+    let session = Session::start(options, move || {
+        wake.send(()).ok();
+    });
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    let summary = said(&events, "plan1-done");
+    assert!(summary.contains("- ✓ Task lk (luna)"), "{summary}");
+    // Only the planner was Claude Code.
+    let log = fs::read_to_string(shared.join("started.log")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn without_claude_code_a_plan_waits_for_what_codex_offers() {
+    let Some(repo) = repo("run-wait", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("wait");
+    let plan = plan_answer(&[("lk", "look", "TASK-LOOK", &[])]);
+    // Only Codex is set up, and what it offers is not known yet; the
+    // setup is as Norma starts it.
+    let mut settings = settings(shared.join("runs"));
+    settings.setup = Setup::default();
+    settings.claude = Known::Missing;
+    settings.ollama = Known::Missing;
+    settings.codex = Known::Unknown;
+    let mut options = Options::new(Provider::Orchestrator);
+    options.folder = Some(repo.clone());
+    options.codex_program = Some(codex(&plan));
+    options.run = Some(settings.clone());
+    let (wake, woken) = mpsc::channel();
+    let session = Session::start(options, move || {
+        wake.send(()).ok();
+    });
+    session.send("Build it.", &[]);
+    // No model can plan yet, and the turn waits rather than failing.
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!turn_ended(&session.take_events()));
+    settings.codex = Known::Models(vec![model(Provider::Codex, "luna")]);
+    session.set_run_settings(settings.clone());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert_eq!(failure(&events), None, "{events:#?}");
+    let proposal = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Planned(proposal) => Some(proposal.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no plan in {events:#?}"));
+    assert_eq!(proposal.plan.tasks.len(), 1);
+    // Planned by Codex's model, the setup's start without Claude Code.
+    assert!(
+        events.iter().any(
+            |event| matches!(event, Event::AgentModel { id, model } if id == "plan1-planner" && model.contains("luna"))
+        ),
+        "{events:#?}"
+    );
+    // With nothing there to ask at all, it says so.
+    settings.codex = Known::Missing;
+    session.set_run_settings(settings);
+    session.send("Build it again.", &[]);
+    let events = wait_for(&session, &woken, turn_ended);
+    assert_eq!(
+        failure(&events).as_deref(),
+        Some("No model can be asked to plan.")
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
 }

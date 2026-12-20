@@ -176,6 +176,7 @@ impl Pick {
                 Provider::Claude => "claude",
                 Provider::Ollama => "ollama",
                 Provider::Orchestrator => "orchestrator",
+                Provider::Codex => "codex",
             },
             "id": self.id,
             "name": self.name,
@@ -186,6 +187,7 @@ impl Pick {
         let provider = match value.get("provider")?.as_str()? {
             "claude" => Provider::Claude,
             "ollama" => Provider::Ollama,
+            "codex" => Provider::Codex,
             _ => return None,
         };
         let id = value.get("id")?.as_str()?.trim();
@@ -228,7 +230,11 @@ pub const MOST_AT_ONCE: u32 = 8;
 pub fn starting_at_once(provider: Provider) -> u32 {
     match provider {
         Provider::Claude => 3,
-        Provider::Ollama | Provider::Orchestrator => 1,
+        // Codex is given tasks where the user chose one of its models,
+        // or where Norma starts with it (Claude Code not set up); one at
+        // a time, as each asks leave as the user's own settings say. The
+        // orchestrator has no models.
+        Provider::Ollama | Provider::Orchestrator | Provider::Codex => 1,
     }
 }
 
@@ -271,8 +277,14 @@ pub fn context_below(context: Option<u32>) -> Option<u32> {
 pub enum Offered<'a> {
     /// Not known: not asked yet, or being asked.
     Unknown,
-    /// The provider is not there (not installed, not running).
+    /// The provider can't be asked now: asking it failed, or it may not
+    /// be asked here. Norma's starting places go on naming its models
+    /// as before (a Claude Code that failed to answer may answer later).
     Absent,
+    /// The provider was looked for and is not set up on this machine
+    /// (`agent::presence`): Norma's starting places pass it over for one
+    /// that is there, and a model of it is not there to be asked.
+    Missing,
     Known(&'a [Model]),
 }
 
@@ -282,31 +294,91 @@ const OPUS: &str = "opus";
 const SONNET: &str = "sonnet";
 const HAIKU: &str = "haiku";
 
-/// What Norma starts a place with: a model of Claude Code's by the name
-/// it takes for its current one, or Ollama's first, or none.
-fn starting(work: Work, which: Which) -> Start {
-    use Start::{Claude, FirstOfOllama, Nothing};
+/// What Norma starts a place with: the first of these that its
+/// provider is there for. Claude Code first where it is there, as Norma
+/// always started; without it Codex's own model, then Ollama's first.
+/// A fallback is never the default again: the next of its list is taken.
+fn starting(work: Work, which: Which) -> &'static [Start] {
+    use Start::{Claude, CodexDefault, CodexOther, NothingWithClaude, OllamaFirst};
     match (work, which) {
-        (Work::Planner, Which::Default) => Claude(OPUS),
-        (Work::Planner, Which::Fallback) => Claude(SONNET),
-        (Work::Simple, Which::Default) => FirstOfOllama,
-        (Work::Simple, Which::Fallback) => Claude(HAIKU),
-        (Work::Look, Which::Default) => Claude(HAIKU),
-        (Work::Look, Which::Fallback) => Claude(SONNET),
-        (Work::Medium, Which::Default) => Claude(SONNET),
-        (Work::Medium, Which::Fallback) => Claude(OPUS),
-        (Work::Hard, Which::Default) => Claude(OPUS),
-        (Work::Hard, Which::Fallback) => Nothing,
-        (Work::Integrator, Which::Default) => Claude(OPUS),
-        (Work::Integrator, Which::Fallback) => Claude(SONNET),
+        (Work::Planner | Work::Integrator, Which::Default) => {
+            &[Claude(OPUS), CodexDefault, OllamaFirst]
+        }
+        (Work::Planner | Work::Integrator, Which::Fallback) => {
+            &[Claude(SONNET), CodexOther, CodexDefault, OllamaFirst]
+        }
+        (Work::Simple, Which::Default) => &[OllamaFirst, Claude(HAIKU), CodexDefault],
+        (Work::Simple, Which::Fallback) => {
+            &[Claude(HAIKU), Claude(SONNET), CodexDefault, CodexOther]
+        }
+        (Work::Look, Which::Default) => &[Claude(HAIKU), CodexDefault, OllamaFirst],
+        (Work::Look, Which::Fallback) => &[Claude(SONNET), CodexOther, CodexDefault, OllamaFirst],
+        (Work::Medium, Which::Default) => &[Claude(SONNET), CodexDefault, OllamaFirst],
+        (Work::Medium, Which::Fallback) => &[Claude(OPUS), CodexOther, CodexDefault, OllamaFirst],
+        (Work::Hard, Which::Default) => &[Claude(OPUS), CodexDefault, OllamaFirst],
+        // Nothing is stronger than Opus; without Claude Code, Codex's
+        // other model.
+        (Work::Hard, Which::Fallback) => &[NothingWithClaude, CodexOther],
     }
 }
 
+/// A model Norma may start a place with.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Start {
+    /// Claude Code's own name for a model, which it takes whatever its
+    /// models are: named while they are not known.
     Claude(&'static str),
-    FirstOfOllama,
+    /// The first of Ollama's newer models.
+    OllamaFirst,
+    /// The model Codex marks as its default, which it lists first.
+    CodexDefault,
+    /// The next model Codex lists after its default.
+    CodexOther,
+    /// None, unless Claude Code is known not to be there.
+    NothingWithClaude,
+}
+
+/// What a start comes to with what is offered.
+enum Came {
+    /// This model.
+    To(Pick),
+    /// Its provider is missing, or offers no such model: the next is
+    /// looked at.
+    Past,
+    /// Nothing, and the next is not looked at: what is offered is not
+    /// known yet, or the place is to be empty.
     Nothing,
+}
+
+impl Start {
+    fn with(self, claude: Offered, ollama: Offered, codex: Offered) -> Came {
+        let listed = |offered: Offered, pick: fn(&[Model]) -> Option<&Model>| match offered {
+            Offered::Missing => Came::Past,
+            Offered::Unknown | Offered::Absent => Came::Nothing,
+            Offered::Known(models) => {
+                pick(models).map_or(Came::Past, |model| Came::To(Pick::of(model)))
+            }
+        };
+        match self {
+            Start::Claude(id) => match claude {
+                Offered::Missing => Came::Past,
+                Offered::Known(models) => Came::To(
+                    models
+                        .iter()
+                        .find(|model| model.id == id)
+                        .map_or_else(|| claude_alias(id), Pick::of),
+                ),
+                Offered::Unknown | Offered::Absent => Came::To(claude_alias(id)),
+            },
+            Start::OllamaFirst => listed(ollama, |models| models.iter().find(|model| !model.more)),
+            Start::CodexDefault => listed(codex, |models| models.first()),
+            Start::CodexOther => listed(codex, |models| models.get(1)),
+            Start::NothingWithClaude => match claude {
+                Offered::Missing => Came::Past,
+                _ => Came::Nothing,
+            },
+        }
+    }
 }
 
 /// The setup: a default and a fallback for each kind of work, how many
@@ -318,6 +390,7 @@ pub struct Setup {
     slots: [[Slot; 2]; 6],
     claude_at_once: u32,
     ollama_at_once: u32,
+    codex_at_once: u32,
     /// In seconds, so that a test need not wait a minute; set and kept
     /// in minutes.
     ollama_seconds: u64,
@@ -355,6 +428,7 @@ impl Default for Setup {
             slots: Default::default(),
             claude_at_once: starting_at_once(Provider::Claude),
             ollama_at_once: starting_at_once(Provider::Ollama),
+            codex_at_once: starting_at_once(Provider::Codex),
             ollama_seconds: u64::from(STARTING_MINUTES) * 60,
             ollama_context: None,
             claude_agents: false,
@@ -389,6 +463,7 @@ impl Setup {
         match provider {
             Provider::Claude => self.claude_at_once,
             Provider::Ollama => self.ollama_at_once,
+            Provider::Codex => self.codex_at_once,
             Provider::Orchestrator => 1,
         }
     }
@@ -400,6 +475,7 @@ impl Setup {
         match provider {
             Provider::Claude => self.claude_at_once = count,
             Provider::Ollama => self.ollama_at_once = count,
+            Provider::Codex => self.codex_at_once = count,
             Provider::Orchestrator => {}
         }
     }
@@ -482,13 +558,17 @@ impl Setup {
             Slot::Model(pick) => Some(pick.clone()),
             Slot::Start => {
                 let id = starting_agent(work);
-                Some(match claude {
-                    Offered::Known(models) => models
-                        .iter()
-                        .find(|model| model.id == id)
-                        .map_or_else(|| claude_alias(id), Pick::of),
-                    Offered::Unknown | Offered::Absent => claude_alias(id),
-                })
+                match claude {
+                    // Claude Code's subagents are none without it.
+                    Offered::Missing => None,
+                    Offered::Known(models) => Some(
+                        models
+                            .iter()
+                            .find(|model| model.id == id)
+                            .map_or_else(|| claude_alias(id), Pick::of),
+                    ),
+                    Offered::Unknown | Offered::Absent => Some(claude_alias(id)),
+                }
             }
         }
     }
@@ -507,30 +587,55 @@ impl Setup {
     /// The model the place comes to with the models offered: the one
     /// chosen, or the one Norma starts it with, or none. A model of
     /// Claude Code's is named as Claude Code says while it is known.
+    /// Where a provider is missing, Norma's start passes over it (and
+    /// what has no model to give) for the next, and a fallback it starts
+    /// is never the model of the default; otherwise it is the first, as
+    /// it always was.
     pub fn resolve(
         &self,
         work: Work,
         which: Which,
         claude: Offered,
         ollama: Offered,
+        codex: Offered,
     ) -> Option<Pick> {
         match self.slot(work, which) {
             Slot::Nothing => None,
             Slot::Model(pick) => Some(pick.clone()),
-            Slot::Start => match starting(work, which) {
-                Start::Nothing => None,
-                Start::FirstOfOllama => match ollama {
-                    Offered::Known(models) => models.iter().find(|model| !model.more).map(Pick::of),
-                    Offered::Unknown | Offered::Absent => None,
-                },
-                Start::Claude(id) => Some(match claude {
-                    Offered::Known(models) => models
-                        .iter()
-                        .find(|model| model.id == id)
-                        .map_or_else(|| claude_alias(id), Pick::of),
-                    Offered::Unknown | Offered::Absent => claude_alias(id),
-                }),
-            },
+            Slot::Start => {
+                let starts = starting(work, which);
+                // While every provider may be there, the first start is
+                // the place, as Norma always started it: none where it
+                // comes to nothing.
+                let missing = [claude, ollama, codex]
+                    .iter()
+                    .any(|offered| matches!(offered, Offered::Missing));
+                if !missing {
+                    return match starts.first()?.with(claude, ollama, codex) {
+                        Came::To(pick) => Some(pick),
+                        Came::Past | Came::Nothing => None,
+                    };
+                }
+                let default = match which {
+                    Which::Default => None,
+                    Which::Fallback => self.resolve(work, Which::Default, claude, ollama, codex),
+                };
+                for start in starts {
+                    match start.with(claude, ollama, codex) {
+                        Came::To(pick) => {
+                            let again = default.as_ref().is_some_and(|default| {
+                                default.provider == pick.provider && default.id == pick.id
+                            });
+                            if !again {
+                                return Some(pick);
+                            }
+                        }
+                        Came::Past => {}
+                        Came::Nothing => return None,
+                    }
+                }
+                None
+            }
         }
     }
 
@@ -559,6 +664,7 @@ impl Setup {
             "at_once": {
                 "claude": self.claude_at_once,
                 "ollama": self.ollama_at_once,
+                "codex": self.codex_at_once,
             },
             "ollama_minutes": self.ollama_minutes(),
         });
@@ -606,10 +712,11 @@ impl Setup {
             }
         }
         if let Some(at_once) = value.get("at_once") {
-            for provider in Provider::ALL {
+            for provider in [Provider::Claude, Provider::Ollama, Provider::Codex] {
                 let key = match provider {
                     Provider::Claude => "claude",
                     Provider::Ollama => "ollama",
+                    Provider::Codex => "codex",
                     Provider::Orchestrator => continue,
                 };
                 if let Some(count) = at_once.get(key).and_then(Value::as_u64) {
@@ -656,16 +763,17 @@ fn claude_alias(id: &str) -> Pick {
 
 /// Whether `pick` is among what its provider offers now: `None` while
 /// that is not known.
-pub fn is_offered(pick: &Pick, claude: Offered, ollama: Offered) -> Option<bool> {
+pub fn is_offered(pick: &Pick, claude: Offered, ollama: Offered, codex: Offered) -> Option<bool> {
     let offered = match pick.provider {
         Provider::Claude => claude,
         Provider::Ollama => ollama,
+        Provider::Codex => codex,
         // It has no models.
         Provider::Orchestrator => Offered::Absent,
     };
     match offered {
         Offered::Unknown => None,
-        Offered::Absent => Some(false),
+        Offered::Absent | Offered::Missing => Some(false),
         Offered::Known(models) => Some(models.iter().any(|model| pick.is(model))),
     }
 }
@@ -775,7 +883,7 @@ mod tests {
             .map(|work| {
                 let shown = |which| {
                     setup
-                        .resolve(*work, which, claude, ollama)
+                        .resolve(*work, which, claude, ollama, Offered::Absent)
                         .map_or("none".to_string(), |pick| pick.name)
                 };
                 format!(
@@ -832,6 +940,7 @@ mod tests {
                 Which::Default,
                 Offered::Unknown,
                 Offered::Unknown,
+                Offered::Absent,
             )
             .unwrap();
         assert_eq!(
@@ -853,6 +962,7 @@ mod tests {
             Which::Default,
             Offered::Unknown,
             Offered::Known(&ollama),
+            Offered::Absent,
         );
         assert_eq!(simple.map(|pick| pick.id), Some("new:4b".to_string()));
         let none = Setup::default().resolve(
@@ -860,6 +970,7 @@ mod tests {
             Which::Default,
             Offered::Unknown,
             Offered::Known(&[]),
+            Offered::Absent,
         );
         assert_eq!(none, None);
     }
@@ -903,16 +1014,34 @@ mod tests {
             name: "gone".to_string(),
         };
         assert_eq!(
-            is_offered(&fable, Offered::Known(&claude), Offered::Unknown),
+            is_offered(
+                &fable,
+                Offered::Known(&claude),
+                Offered::Unknown,
+                Offered::Absent
+            ),
             Some(true)
         );
-        assert_eq!(is_offered(&fable, Offered::Unknown, Offered::Absent), None);
         assert_eq!(
-            is_offered(&gone, Offered::Known(&claude), Offered::Known(&ollama)),
+            is_offered(&fable, Offered::Unknown, Offered::Absent, Offered::Absent),
+            None
+        );
+        assert_eq!(
+            is_offered(
+                &gone,
+                Offered::Known(&claude),
+                Offered::Known(&ollama),
+                Offered::Absent
+            ),
             Some(false)
         );
         assert_eq!(
-            is_offered(&gone, Offered::Known(&claude), Offered::Absent),
+            is_offered(
+                &gone,
+                Offered::Known(&claude),
+                Offered::Absent,
+                Offered::Absent
+            ),
             Some(false)
         );
     }
@@ -1071,7 +1200,18 @@ mod tests {
             Slot::Model(Pick::of(&claude[2])),
         );
         setup.set_at_once(Provider::Claude, 5);
-        assert_eq!(Setup::from_json(&setup.to_json()), setup);
+        // A model of Codex's, and how many of its tasks run at once.
+        let luna = Pick {
+            provider: Provider::Codex,
+            id: "gpt-6-luna".to_string(),
+            name: "GPT-6-Luna".to_string(),
+        };
+        setup.set(Work::Medium, Which::Fallback, Slot::Model(luna.clone()));
+        setup.set_at_once(Provider::Codex, 2);
+        let read = Setup::from_json(&setup.to_json());
+        assert_eq!(read, setup);
+        assert_eq!(read.slot(Work::Medium, Which::Fallback), &Slot::Model(luna));
+        assert_eq!(read.at_once(Provider::Codex), 2);
         // What was never set is not written.
         let json = setup.to_json();
         assert!(json["work"].get("planner").is_none());
@@ -1130,5 +1270,302 @@ mod tests {
         fs::write(&file, "not json").unwrap();
         assert_eq!(store.load(), Setup::default());
         fs::remove_dir_all(file.parent().unwrap().parent().unwrap()).ok();
+    }
+
+    fn codex_models() -> Vec<Model> {
+        vec![
+            model(Provider::Codex, "gpt-6-luna", "GPT-6-Luna", false),
+            model(Provider::Codex, "gpt-5.6-luna", "GPT-5.6-Luna", false),
+        ]
+    }
+
+    /// Each place as Norma starts it, with the three providers as given.
+    fn started(claude: Offered, ollama: Offered, codex: Offered) -> Vec<String> {
+        let setup = Setup::default();
+        Work::ALL
+            .iter()
+            .map(|work| {
+                let shown = |which| {
+                    setup
+                        .resolve(*work, which, claude, ollama, codex)
+                        .map_or("none".to_string(), |pick| pick.name)
+                };
+                format!(
+                    "{}: {} / {}",
+                    work.key(),
+                    shown(Which::Default),
+                    shown(Which::Fallback)
+                )
+            })
+            .collect()
+    }
+
+    #[test]
+    fn norma_starts_with_what_is_there() {
+        let (claude, ollama, codex) = (claude_models(), ollama_models(), codex_models());
+        let (claude, ollama, codex) = (
+            Offered::Known(&claude),
+            Offered::Known(&ollama),
+            Offered::Known(&codex),
+        );
+        let missing = Offered::Missing;
+        // All three: Claude Code's, and Ollama's for simple work, as
+        // Norma always started; Codex is not named.
+        let all = [
+            "planner: Opus 5.5 / Sonnet 5.5",
+            "simple: qwen3.6 / Haiku 5.5",
+            "look: Haiku 5.5 / Sonnet 5.5",
+            "medium: Sonnet 5.5 / Opus 5.5",
+            "hard: Opus 5.5 / none",
+            "integrator: Opus 5.5 / Sonnet 5.5",
+        ];
+        assert_eq!(started(claude, ollama, codex), all);
+        // Claude Code and Ollama: the same.
+        assert_eq!(started(claude, ollama, missing), all);
+        // Claude Code and Codex: simple work is Haiku's, Sonnet after it.
+        assert_eq!(
+            started(claude, missing, codex),
+            [
+                "planner: Opus 5.5 / Sonnet 5.5",
+                "simple: Haiku 5.5 / Sonnet 5.5",
+                "look: Haiku 5.5 / Sonnet 5.5",
+                "medium: Sonnet 5.5 / Opus 5.5",
+                "hard: Opus 5.5 / none",
+                "integrator: Opus 5.5 / Sonnet 5.5",
+            ]
+        );
+        // Claude Code alone: the same.
+        assert_eq!(
+            started(claude, missing, missing),
+            started(claude, missing, codex)
+        );
+        // Codex alone: its default, and its other model as the fallback.
+        assert_eq!(
+            started(missing, missing, codex),
+            [
+                "planner: GPT-6-Luna / GPT-5.6-Luna",
+                "simple: GPT-6-Luna / GPT-5.6-Luna",
+                "look: GPT-6-Luna / GPT-5.6-Luna",
+                "medium: GPT-6-Luna / GPT-5.6-Luna",
+                "hard: GPT-6-Luna / GPT-5.6-Luna",
+                "integrator: GPT-6-Luna / GPT-5.6-Luna",
+            ]
+        );
+        // Codex and Ollama: Ollama for simple work, Codex for the rest.
+        assert_eq!(
+            started(missing, ollama, codex),
+            [
+                "planner: GPT-6-Luna / GPT-5.6-Luna",
+                "simple: qwen3.6 / GPT-6-Luna",
+                "look: GPT-6-Luna / GPT-5.6-Luna",
+                "medium: GPT-6-Luna / GPT-5.6-Luna",
+                "hard: GPT-6-Luna / GPT-5.6-Luna",
+                "integrator: GPT-6-Luna / GPT-5.6-Luna",
+            ]
+        );
+        // Codex with one model and Ollama: Ollama's is the fallback, but
+        // not of hard work.
+        let one = &codex_models()[..1];
+        assert_eq!(
+            started(missing, ollama, Offered::Known(one)),
+            [
+                "planner: GPT-6-Luna / qwen3.6",
+                "simple: qwen3.6 / GPT-6-Luna",
+                "look: GPT-6-Luna / qwen3.6",
+                "medium: GPT-6-Luna / qwen3.6",
+                "hard: GPT-6-Luna / none",
+                "integrator: GPT-6-Luna / qwen3.6",
+            ]
+        );
+        // Ollama alone: its first model, and no fallback.
+        assert_eq!(
+            started(missing, ollama, missing),
+            [
+                "planner: qwen3.6 / none",
+                "simple: qwen3.6 / none",
+                "look: qwen3.6 / none",
+                "medium: qwen3.6 / none",
+                "hard: qwen3.6 / none",
+                "integrator: qwen3.6 / none",
+            ]
+        );
+        // None: nothing anywhere.
+        assert!(
+            started(missing, missing, missing)
+                .iter()
+                .all(|row| row.ends_with(": none / none")),
+        );
+    }
+
+    #[test]
+    fn a_provider_not_known_yet_holds_its_place() {
+        let codex = codex_models();
+        let missing = Offered::Missing;
+        // Without Claude Code, Codex's place waits for its models rather
+        // than going to Ollama's.
+        assert_eq!(
+            started(missing, Offered::Unknown, Offered::Unknown)[0],
+            "planner: none / none"
+        );
+        // Claude Code not known yet, or not answering, is named by its
+        // own names as before, whatever Codex is.
+        for claude in [Offered::Unknown, Offered::Absent] {
+            assert_eq!(
+                started(claude, Offered::Absent, Offered::Known(&codex)),
+                [
+                    "planner: Opus / Sonnet",
+                    "simple: none / Haiku",
+                    "look: Haiku / Sonnet",
+                    "medium: Sonnet / Opus",
+                    "hard: Opus / none",
+                    "integrator: Opus / Sonnet",
+                ]
+            );
+        }
+    }
+
+    #[test]
+    fn a_fallback_norma_starts_is_not_the_default_again() {
+        let claude = claude_models();
+        let codex = codex_models();
+        let mut setup = Setup::default();
+        setup.set(
+            Work::Look,
+            Which::Default,
+            Slot::Model(Pick::of(&claude[3])),
+        );
+        // With every provider there, Sonnet's fallback is Sonnet as it
+        // always was (a route asks it once).
+        let fallback = setup.resolve(
+            Work::Look,
+            Which::Fallback,
+            Offered::Known(&claude),
+            Offered::Known(&ollama_models()),
+            Offered::Known(&codex),
+        );
+        assert_eq!(
+            fallback.map(|pick| pick.name),
+            Some("Sonnet 5.5".to_string())
+        );
+        // Where one is missing, Sonnet chosen as the default sends the
+        // fallback on to the next start, Codex's other model.
+        let fallback = setup.resolve(
+            Work::Look,
+            Which::Fallback,
+            Offered::Known(&claude),
+            Offered::Missing,
+            Offered::Known(&codex),
+        );
+        assert_eq!(
+            fallback.map(|pick| pick.name),
+            Some("GPT-5.6-Luna".to_string())
+        );
+        // What is chosen as a fallback stands, the same or not.
+        setup.set(
+            Work::Look,
+            Which::Fallback,
+            Slot::Model(Pick::of(&claude[3])),
+        );
+        let fallback = setup.resolve(
+            Work::Look,
+            Which::Fallback,
+            Offered::Known(&claude),
+            Offered::Missing,
+            Offered::Known(&codex),
+        );
+        assert_eq!(
+            fallback.map(|pick| pick.name),
+            Some("Sonnet 5.5".to_string())
+        );
+    }
+
+    #[test]
+    fn claude_codes_subagents_are_none_without_it() {
+        let setup = Setup::default();
+        for work in AGENT_KINDS {
+            assert_eq!(setup.resolve_agent(work, Offered::Missing), None);
+            assert!(setup.resolve_agent(work, Offered::Absent).is_some());
+        }
+        let fable = Pick::of(&claude_models()[2]);
+        assert_eq!(
+            is_offered(&fable, Offered::Missing, Offered::Missing, Offered::Missing),
+            Some(false)
+        );
+    }
+
+    #[test]
+    fn only_what_was_set_is_kept_whatever_is_there() {
+        // What Norma starts with is worked out, never written.
+        let setup = Setup::default();
+        let kept = setup.to_json();
+        assert_eq!(kept["work"], json!({}));
+        assert!(kept.get("agent_models").is_none());
+        assert_eq!(Setup::from_json(&kept), setup);
+    }
+
+    #[test]
+    fn with_none_missing_norma_starts_as_it_always_did() {
+        // The table as it was before providers could be missing, by
+        // Claude Code's own names and Ollama's first newer model.
+        fn old(work: Work, which: Which, claude: Offered, ollama: Offered) -> Option<Pick> {
+            let alias = |id: &str| match claude {
+                Offered::Known(models) => models
+                    .iter()
+                    .find(|model| model.id == id)
+                    .map_or_else(|| claude_alias(id), Pick::of),
+                _ => claude_alias(id),
+            };
+            let first_of_ollama = || match ollama {
+                Offered::Known(models) => models.iter().find(|model| !model.more).map(Pick::of),
+                _ => None,
+            };
+            match (work, which) {
+                (Work::Planner | Work::Integrator, Which::Default) => Some(alias(OPUS)),
+                (Work::Planner | Work::Integrator, Which::Fallback) => Some(alias(SONNET)),
+                (Work::Simple, Which::Default) => first_of_ollama(),
+                (Work::Simple, Which::Fallback) => Some(alias(HAIKU)),
+                (Work::Look, Which::Default) => Some(alias(HAIKU)),
+                (Work::Look, Which::Fallback) => Some(alias(SONNET)),
+                (Work::Medium, Which::Default) => Some(alias(SONNET)),
+                (Work::Medium, Which::Fallback) => Some(alias(OPUS)),
+                (Work::Hard, Which::Default) => Some(alias(OPUS)),
+                (Work::Hard, Which::Fallback) => None,
+            }
+        }
+        fn states(models: &[Model]) -> [Offered<'_>; 4] {
+            [
+                Offered::Unknown,
+                Offered::Absent,
+                Offered::Known(&[]),
+                Offered::Known(models),
+            ]
+        }
+        let (claude, ollama, codex) = (claude_models(), ollama_models(), codex_models());
+        // A choice made of one model, so a fallback may meet its default.
+        let mut chosen = Setup::default();
+        chosen.set(
+            Work::Look,
+            Which::Default,
+            Slot::Model(Pick::of(&claude[3])),
+        );
+        for setup in [Setup::default(), chosen] {
+            for c in states(&claude) {
+                for o in states(&ollama) {
+                    for x in states(&codex) {
+                        for work in Work::ALL {
+                            for which in Which::BOTH {
+                                let now = setup.resolve(work, which, c, o, x);
+                                let then = match setup.slot(work, which) {
+                                    Slot::Start => old(work, which, c, o),
+                                    Slot::Nothing => None,
+                                    Slot::Model(pick) => Some(pick.clone()),
+                                };
+                                assert_eq!(now, then, "{work:?} {which:?} {c:?} {o:?} {x:?}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
     }
 }

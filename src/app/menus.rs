@@ -12,6 +12,9 @@ pub struct MenuState {
     pub wrap_tabs: bool,
     /// File → Open Recent, newest first.
     pub recent: Vec<Entry>,
+    /// No provider of the assistant is set up: what gives it something
+    /// (Add to Chat) is greyed out. Finding in chats stays.
+    pub no_assistant: bool,
 }
 
 pub fn key_bindings() -> Vec<KeyBinding> {
@@ -298,7 +301,7 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
     ]);
     // After Go, so that the menus before it stay where they are.
     let chat = Menu::new("Chat").items([
-        MenuItem::action("Add to Chat", AddToChat),
+        MenuItem::action("Add to Chat", AddToChat).disabled(state.no_assistant),
         MenuItem::separator(),
         MenuItem::action("Find in Chat…", FindInChat),
         MenuItem::action("Search All Chats…", SearchChats),

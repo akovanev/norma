@@ -4,9 +4,10 @@
     python3 -I .claude/skills/model-test-run/block.py <file> [N]
 
 A block is a fence of four backticks and `text` to the next line of four
-backticks. N counts from 1, in the order of the file. With no N, or one out
-of range, the blocks are listed (number, line, heading above, first words)
-and the exit status is 1. A leading `@` on the file is dropped.
+backticks. N counts from 1, in the order of the file. With no N, a file of
+exactly one block prints it. Otherwise, with no N or one out of range, the
+blocks are listed (number, line, heading above, first words) and the exit
+status is 1. A leading `@` on the file is dropped.
 """
 
 import re
@@ -49,6 +50,8 @@ def main():
             which = int(args[1])
         except ValueError:
             pass
+    if which is None and len(args) == 1 and len(found) == 1:
+        which = 1
     if which is not None and 1 <= which <= len(found):
         print("\n".join(found[which - 1]["lines"]))
         return 0

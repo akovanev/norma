@@ -2,7 +2,8 @@
 //! sessions under MCP SERVERS, opens a sheet over the assistant that
 //! lists a default and a fallback model for each kind of work, chosen
 //! from a menu of Claude Code's and Ollama's models; how many tasks of
-//! each run at once; how many minutes a model of Ollama's is given;
+//! each run at once; how much a model of Ollama's is given at once and
+//! how many minutes;
 //! Reset to defaults. What is chosen is kept in a file
 //! and read back; a model no longer there is said so; Escape puts the
 //! menu away, then the sheet; another conversation shown puts it away.
@@ -119,7 +120,7 @@ const SHEET_BOTTOM: f32 = WINDOW_HEIGHT - 8.;
 /// Scrolls the sheet to its end.
 #[cfg(unix)]
 fn scroll_to_end(ui: &mut Ui) {
-    ui.scroll(PANEL_RIGHT - 300., 300., 0., -400.);
+    ui.scroll(PANEL_RIGHT - 300., 300., 0., -600.);
 }
 
 /// The − or the + of the minutes a model of Ollama's is given, in the
@@ -138,6 +139,20 @@ fn minutes_step(more: bool) -> (f32, f32) {
 #[cfg(unix)]
 fn minutes(ui: &mut Ui) -> Option<u32> {
     ui.assistant(|assistant, _, _| assistant.orchestration_minutes())
+}
+
+/// The − or the + of what a model of Ollama's is given at once: the row
+/// of CONTEXT, over the heading and the row of TIME LIMIT, the sheet
+/// scrolled to its end.
+#[cfg(unix)]
+fn context_step(more: bool) -> (f32, f32) {
+    let (x, y) = minutes_step(more);
+    (x, y - AT_ONCE_ROW_HEIGHT - AT_ONCE_HEADING_HEIGHT)
+}
+
+#[cfg(unix)]
+fn context(ui: &mut Ui) -> Option<Option<u32>> {
+    ui.assistant(|assistant, _, _| assistant.orchestration_context())
 }
 
 /// Reset to defaults, the last thing of the sheet scrolled to its end.
@@ -294,6 +309,35 @@ pub fn set_up() {
     assert_eq!(minutes(&mut ui), Some(10));
     ui.screenshot("minutes");
 
+    // How much a model of Ollama's is given at once: as Ollama has it
+    // as Norma starts it, then 8k, 16k… a size at a time, and back; a −
+    // on "auto" does nothing.
+    assert_eq!(context(&mut ui), Some(None));
+    let (x, y) = context_step(false);
+    ui.click(x, y);
+    assert_eq!(context(&mut ui), Some(None));
+    let (x, y) = context_step(true);
+    for _ in 0..4 {
+        ui.click(x, y);
+    }
+    assert_eq!(context(&mut ui), Some(Some(64)));
+    for _ in 0..2 {
+        ui.click(x, y);
+    }
+    assert_eq!(context(&mut ui), Some(Some(256)));
+    // Up to a million (1024k), and no further.
+    for _ in 0..3 {
+        ui.click(x, y);
+    }
+    assert_eq!(context(&mut ui), Some(Some(1024)));
+    ui.screenshot("context-most");
+    let (x, y) = context_step(false);
+    ui.click(x, y);
+    assert_eq!(context(&mut ui), Some(Some(512)));
+    // The minutes are where they were.
+    assert_eq!(minutes(&mut ui), Some(10));
+    ui.screenshot("context");
+
     // It is kept as it is chosen, and read back as it was.
     let store = Store::new(file.clone());
     let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
@@ -321,6 +365,7 @@ pub fn set_up() {
     );
     assert_eq!(at_once(&mut ui), Some((3, 1)));
     assert_eq!(minutes(&mut ui), Some(20));
+    assert_eq!(context(&mut ui), Some(None));
     ui.wait_until("the reset kept", |_| store.load().is_as_started());
 
     // Escape puts the sheet away and gives the keyboard to the message.

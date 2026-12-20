@@ -312,6 +312,10 @@ fn main() {
             "assistant: the dot on a tab, green while its model works",
             assistant::working_dot,
         ),
+        (
+            "assistant: the menu of a tab, Close, Close Others, Close All",
+            assistant::tab_menu,
+        ),
         ("previewing: a picture in its tab", previewing::pictures),
         ("previewing: Markdown beside its text", previewing::markdown),
         ("previewing: the Open Preview button", previewing::button),

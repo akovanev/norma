@@ -3050,3 +3050,91 @@ pub fn working_dot() {
     assert_eq!(dots(&mut ui), [false, false]);
     ui.screenshot("finished");
 }
+
+/// Where item `index` of the menu of a tab opened at `at` is: it opens
+/// downwards from the click, inside its line and padding.
+fn tab_menu_item(at: (f32, f32), index: usize) -> (f32, f32) {
+    (
+        at.0 + 40.,
+        at.1 + 1. + 4. + MENU_ROW_HEIGHT * (index as f32 + 0.5),
+    )
+}
+
+/// A right click on a tab of the assistant opens its menu: Close, Close
+/// Others and Close All, each closing as the × does.
+pub fn tab_menu() {
+    let mut ui = Ui::new("assistant-tab-menu");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    // Three conversations, each with something said in it.
+    let fill = |ui: &mut Ui, n: usize| {
+        if n > 0 {
+            ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+        }
+        let text = format!("Answer {n}");
+        ui.assistant(|assistant, _, cx| {
+            assistant.hear(
+                vec![
+                    said(&format!("m{n}/0"), &text),
+                    Event::TurnEnded { failure: None },
+                ],
+                cx,
+            )
+        });
+        ui.draw();
+    };
+    for n in 0..3 {
+        fill(&mut ui, n);
+    }
+    let count = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.count());
+    let menu = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.tab_menu());
+    assert_eq!(count(&mut ui), 3);
+    assert_eq!(menu(&mut ui), None);
+
+    // Opened, and put away by a click elsewhere.
+    ui.right_click(FIRST_TAB.0, FIRST_TAB.1);
+    assert_eq!(menu(&mut ui), Some(0));
+    ui.screenshot("open");
+    ui.click(MESSAGE.0, MESSAGE.1);
+    assert_eq!(menu(&mut ui), None);
+    assert_eq!(count(&mut ui), 3);
+
+    // Close Others keeps the first alone.
+    ui.right_click(FIRST_TAB.0, FIRST_TAB.1);
+    let (x, y) = tab_menu_item(FIRST_TAB, 1);
+    ui.click(x, y);
+    assert_eq!(menu(&mut ui), None);
+    assert_eq!(count(&mut ui), 1);
+    assert!(
+        transcript(&mut ui)
+            .iter()
+            .any(|part| part.contains("Answer 0")),
+        "{:?}",
+        transcript(&mut ui)
+    );
+
+    // Close takes the one clicked, whichever is shown.
+    fill(&mut ui, 1);
+    assert_eq!(count(&mut ui), 2);
+    ui.right_click(FIRST_TAB.0, FIRST_TAB.1);
+    let (x, y) = tab_menu_item(FIRST_TAB, 0);
+    ui.click(x, y);
+    assert_eq!(count(&mut ui), 1);
+    assert!(
+        transcript(&mut ui)
+            .iter()
+            .any(|part| part.contains("Answer 1"))
+    );
+
+    // Close All leaves a new one behind.
+    fill(&mut ui, 2);
+    assert_eq!(count(&mut ui), 2);
+    ui.right_click(FIRST_TAB.0, FIRST_TAB.1);
+    let (x, y) = tab_menu_item(FIRST_TAB, 2);
+    ui.click(x, y);
+    assert_eq!(count(&mut ui), 1);
+    assert_eq!(titles(&mut ui), ["New chat"]);
+    assert!(transcript(&mut ui).is_empty());
+    ui.screenshot("closed-all");
+}

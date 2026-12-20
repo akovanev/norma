@@ -262,6 +262,7 @@ struct Spending {
     job: Job,
     label: String,
     pick: String,
+    provider: Provider,
     spent: Option<Spent>,
     /// From when it was hired to when its end was taken.
     took: Duration,
@@ -638,6 +639,7 @@ impl Conductor {
             job: role.job,
             label: role.label.clone(),
             pick: role.pick.clone(),
+            provider: role.provider,
             spent: role.spent.clone(),
             took: role.hired.elapsed(),
         });
@@ -651,6 +653,11 @@ impl Conductor {
         options.folder = Some(folder.to_path_buf());
         options.program = self.options.program.clone();
         options.host = self.options.host.clone();
+        // A model of Ollama's is refused what no longer fits, so its
+        // work goes to the next model; left to Ollama, the start of what
+        // it was told, the task itself, is left out without a word.
+        options.whole = true;
+        options.context = self.settings.setup.ollama_tokens();
         options
     }
 
@@ -1087,16 +1094,36 @@ impl Conductor {
                 return;
             }
         };
-        let reports: Vec<(String, String)> = task
+        let reports: Vec<Report> = task
             .needs
             .iter()
             .filter_map(|need| {
                 let at = working.plan.tasks.iter().position(|t| t.id == *need)?;
                 let report = &working.tasks[at].report;
-                (!report.is_empty()).then(|| (working.plan.tasks[at].title.clone(), report.clone()))
+                (!report.is_empty()).then(|| Report {
+                    title: working.plan.tasks[at].title.clone(),
+                    model: working
+                        .schedule
+                        .model(need)
+                        .map_or(String::new(), |pick| named(&pick.name, pick.provider)),
+                    words: report.clone(),
+                })
             })
             .collect();
-        let prompt = told(&task, &reports, copy.folder());
+        // The planner that made the plan: the last one asked.
+        let planner = self
+            .spending
+            .iter()
+            .rev()
+            .find(|spending| spending.job == Job::Planner)
+            .map_or(String::new(), |spending| {
+                named(&spending.pick, spending.provider)
+            });
+        let by = By {
+            planner: &planner,
+            task: &named(&start.pick.name, start.pick.provider),
+        };
+        let prompt = told(&task, &reports, copy.folder(), &by);
         let failures = working.schedule.failures(&task.id).to_vec();
         let folder = copy.folder().to_path_buf();
         working.tasks[place].copy = Some(copy);
@@ -1148,10 +1175,17 @@ impl Conductor {
                 Outcome::Refused("Something it asked for was not allowed.".to_string())
             }
             Some(why) => Outcome::Failed(why),
-            None if task.kind == Kind::Look => {
-                run.report = role.words();
-                Outcome::Done
-            }
+            // A look is what it says it found: one that says nothing
+            // under the line it was told to write has not looked (a
+            // model that lost its task asks what it can do), and the
+            // next model is asked.
+            None if task.kind == Kind::Look => match report_of(&role.words()) {
+                Some(report) => {
+                    run.report = report;
+                    Outcome::Done
+                }
+                None => Outcome::Failed(NO_REPORT.to_string()),
+            },
             None => match run.copy.as_ref().map(|copy| {
                 let named: Vec<PathBuf> = task.files.iter().map(PathBuf::from).collect();
                 copy.patch(&named)
@@ -1611,8 +1645,55 @@ fn inside(root: &Path, path: &Path) -> bool {
     }
 }
 
+/// The line a task that only looks is to write over what it found.
+const REPORT: &str = "REPORT";
+/// Why a look that wrote no such line, or nothing under it, failed.
+const NO_REPORT: &str = "It did not say what it found: there was no line REPORT in its answer, \
+                         or nothing under it.";
+
+/// What a task that only looks found: what is under the last line of
+/// `words` that says only [`REPORT`] (whatever its capitals, and whatever
+/// marks of Markdown are around it), if anything is. What it said before
+/// that line, while it looked, is not part of it.
+fn report_of(words: &str) -> Option<String> {
+    let marks: &[char] = &['#', '*', '_', '`', ':', '=', '-', '>'];
+    let mut found = None;
+    let mut at = 0;
+    for line in words.split_inclusive('\n') {
+        at += line.len();
+        let said = line.trim().trim_matches(marks).trim();
+        if said.eq_ignore_ascii_case(REPORT) {
+            found = Some(at);
+        }
+    }
+    let report = words[found?..].trim();
+    (!report.is_empty()).then(|| report.to_string())
+}
+
+/// A model as a task is told of it, with whose it is: `qwen3.6 (Ollama)`.
+fn named(model: &str, provider: Provider) -> String {
+    format!("{model} ({})", provider.name())
+}
+
+/// What a task that another needs came to, as that one is told it.
+struct Report {
+    title: String,
+    /// The model that did it, as the route names it, and whose it is
+    /// ([`named`]).
+    model: String,
+    words: String,
+}
+
+/// The models of a plan a task is told of, as the routes name them and
+/// with whose they are ([`named`]): the one that planned, and the one
+/// the task is given to.
+struct By<'a> {
+    planner: &'a str,
+    task: &'a str,
+}
+
 /// What a task's worker is told.
-fn told(task: &plan::Task, reports: &[(String, String)], folder: &Path) -> String {
+fn told(task: &plan::Task, reports: &[Report], folder: &Path, by: &By) -> String {
     let mut text = format!(
         "You are doing one task of a larger plan, in a copy of the user's project at {}. \
          Other tasks are done by others: do only this one, and change only what it needs.\n\n\
@@ -1621,15 +1702,33 @@ fn told(task: &plan::Task, reports: &[(String, String)], folder: &Path) -> Strin
         task.title,
         task.todo
     );
+    // Who does what, for a task that is to say it: nothing else tells it.
+    let mut who = Vec::new();
+    if !by.planner.is_empty() {
+        who.push(format!("the plan was made by the model {}", by.planner));
+    }
+    if !by.task.is_empty() {
+        who.push(format!("this task is given to the model {}", by.task));
+    }
+    if !who.is_empty() {
+        text.push_str(&format!("\n(Of the models at work: {}.)\n", who.join("; ")));
+    }
     if !reports.is_empty() {
         text.push_str("\nWhat the tasks this one needs found or did:\n");
-        for (title, report) in reports {
-            text.push_str(&format!("\n### {title}\n{report}\n"));
+        for report in reports {
+            let by = if report.model.is_empty() {
+                String::new()
+            } else {
+                format!(" (done by the model {})", report.model)
+            };
+            text.push_str(&format!("\n### {}{by}\n{}\n", report.title, report.words));
         }
     }
     text.push_str(if task.kind == Kind::Look {
-        "\nChange nothing: only read. When you are done, say what you found, in full: \
-         the tasks after this one are told it."
+        "\nChange nothing: only read. When you are done, write a line that says only REPORT, \
+         and under it what you found, in full. The tasks after this one are told what is \
+         under that line and nothing else, and an answer without that line is taken as no \
+         answer at all."
     } else {
         "\nWhen you are done, say in a few lines what you changed."
     });

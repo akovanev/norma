@@ -63,6 +63,16 @@ fn refusal(status: u16, body: &str) -> String {
     error.unwrap_or_else(|| format!("Ollama answered {status}"))
 }
 
+/// Whether what the server refused with says that what it was sent is
+/// more than the model takes at once: Ollama 0.40 says "request (6030
+/// tokens) exceeds the available context size (512 tokens)" with
+/// `truncate` off, and "the prompt is longer than the context length…"
+/// with `shift` off too.
+fn does_not_fit(refusal: &str) -> bool {
+    let refusal = refusal.to_lowercase();
+    refusal.contains("context size") || refusal.contains("context length")
+}
+
 /// The models Ollama has on this machine. Blocking.
 pub fn models(host: Option<&str>) -> Result<Vec<Model>, String> {
     let address = address(host);
@@ -130,6 +140,10 @@ struct Shared {
     leave: Leave,
     /// The tools may change files: a task of a run ([`Options::writes`]).
     writes: bool,
+    /// What no longer fits is refused, not cut ([`Options::whole`]).
+    whole: bool,
+    /// How many tokens the model is given at once ([`Options::context`]).
+    context: Option<u32>,
     /// The models that said they use no tools: they are given none.
     without_tools: Mutex<HashSet<String>>,
     /// What was said so far, as the server is sent it: messages of the
@@ -187,6 +201,8 @@ impl Chat {
                 folder: Mutex::new(options.folder),
                 leave: options.leave,
                 writes: options.writes,
+                whole: options.whole,
+                context: options.context,
                 without_tools: Mutex::new(HashSet::new()),
                 said: Mutex::new(
                     options
@@ -513,6 +529,15 @@ fn ask(
         if tools && may_use_tools {
             body["tools"] = files::offered(shared.writes);
         }
+        if shared.whole {
+            // Refused with why, where Ollama would leave out the start
+            // of what was said and answer what is left.
+            body["truncate"] = json!(false);
+            body["shift"] = json!(false);
+        }
+        if let Some(context) = shared.context {
+            body["options"] = json!({"num_ctx": context});
+        }
         let body = body.to_string();
         let connection = http::connect(address).map_err(|error| explain(address, &error))?;
         // Kept from before the answer begins, which may be long in coming
@@ -528,6 +553,12 @@ fn ask(
         }
         let status = response.status;
         let refusal = refusal(status, &response.text().unwrap_or_default());
+        if shared.whole && does_not_fit(&refusal) {
+            return Err(format!(
+                "What it was given no longer fits in what the model takes at once. Ollama \
+                 said: {refusal}"
+            ));
+        }
         // A model that uses no tools is asked again without them, and
         // not offered them any more.
         if tools && refusal.contains("does not support tools") {
@@ -680,6 +711,66 @@ mod tests {
                 ("qwen3.6:latest", "qwen3.6", "36.0B · Q4_K_M"),
             ]
         );
+    }
+
+    #[test]
+    fn a_worker_is_refused_what_does_not_fit_and_a_conversation_is_not() {
+        // The server as Ollama 0.40 answers a request too long for it,
+        // when told not to cut it.
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            if said["model"] == "talk" {
+                // A conversation is sent as it always was.
+                assert!(said.get("truncate").is_none(), "{said}");
+                assert!(said.get("shift").is_none(), "{said}");
+                assert!(said.get("options").is_none(), "{said}");
+                chunked_head(stream);
+                chunk(stream, "{\"message\":{\"content\":\"Hi\"},\"done\":true}\n");
+                chunk(stream, "");
+                return;
+            }
+            assert_eq!(said["truncate"], false);
+            assert_eq!(said["shift"], false);
+            if said["model"] == "sized" {
+                assert_eq!(said["options"]["num_ctx"], 65_536);
+            } else {
+                assert!(said.get("options").is_none(), "{said}");
+            }
+            whole(
+                stream,
+                "400 Bad Request",
+                r#"{"error":"request (6030 tokens) exceeds the available context size (512 tokens), try increasing it"}"#,
+            );
+        });
+        let (session, woken) = session(&address, "talk");
+        session.send("hello", &[]);
+        let heard = wait_for(&session, &woken, turn_ended);
+        assert!(
+            matches!(heard.last(), Some(Event::TurnEnded { failure: None })),
+            "{heard:?}"
+        );
+        for (model, context) in [("worker", None), ("sized", Some(65_536))] {
+            let mut options = Options::new(Provider::Ollama);
+            options.host = Some(address.clone());
+            options.model = Some(model.to_string());
+            options.whole = true;
+            options.context = context;
+            let (wake, woken) = mpsc::channel();
+            let session = Session::start(options, move || {
+                wake.send(()).ok();
+            });
+            session.send("hello", &[]);
+            let heard = wait_for(&session, &woken, turn_ended);
+            let Some(Event::TurnEnded { failure: Some(why) }) = heard.last() else {
+                panic!("{heard:?}");
+            };
+            assert_eq!(
+                why,
+                "What it was given no longer fits in what the model takes at once. Ollama \
+                 said: request (6030 tokens) exceeds the available context size (512 \
+                 tokens), try increasing it"
+            );
+        }
     }
 
     #[test]

@@ -61,8 +61,12 @@ pub(crate) fn offered(writes: bool) -> Value {
         ),
         tool(
             "read_file",
-            "Read a text file of the user's project.",
-            json!({"path": path("The file, from the project's folder on.")}),
+            "Read a text file of the user's project. A long file comes a part at a \
+             time: what it ends with says which line to read on from.",
+            json!({
+                "path": path("The file, from the project's folder on."),
+                "from_line": {"type": "integer", "description": "The line to read from, counted from 1. Leave out for the start of the file."},
+            }),
             &["path"],
         ),
         tool(
@@ -119,7 +123,8 @@ pub(crate) fn offered(writes: bool) -> Value {
 #[derive(Debug, PartialEq, Eq)]
 enum Kind {
     List,
-    Read,
+    /// From this line on, counted from 1.
+    Read(usize),
     Search(String),
     /// All of the file's text replaced by this.
     Write(String),
@@ -222,7 +227,15 @@ pub(crate) fn prepare(
     };
     let (kind, title) = match name {
         "list_folder" => (Kind::List, "List"),
-        "read_file" => (Kind::Read, "Read"),
+        "read_file" => {
+            // A number, or one written as text, as models write them.
+            let from = arguments.get("from_line").and_then(|from| {
+                from.as_u64()
+                    .or_else(|| from.as_str().and_then(|text| text.trim().parse().ok()))
+            });
+            let from = from.map_or(1, |from| from.clamp(1, u64::from(u32::MAX)) as usize);
+            (Kind::Read(from), "Read")
+        }
         "search_text" => {
             let pattern = text("pattern").unwrap_or("");
             if pattern.is_empty() {
@@ -246,7 +259,7 @@ pub(crate) fn prepare(
         _ => return Err(format!("There is no tool called {name}.")),
     };
     let given = text("path").unwrap_or("");
-    if (kind == Kind::Read || kind.changes()) && given.is_empty() {
+    if (matches!(kind, Kind::Read(_)) || kind.changes()) && given.is_empty() {
         return Err("No file was named.".to_string());
     }
     let root = folder
@@ -296,6 +309,8 @@ pub(crate) fn prepare(
         Kind::Edit { old, new } => {
             json!({"file_path": path, "old_string": old, "new_string": new})
         }
+        // The start of a file is asked for as it always was.
+        Kind::Read(from) if *from > 1 => json!({"path": path, "from_line": from}),
         _ => json!({"path": path}),
     };
     Ok(Call {
@@ -393,7 +408,7 @@ impl Call {
     pub(crate) fn run(&self) -> Result<String, String> {
         match &self.kind {
             Kind::List => list(&self.target),
-            Kind::Read => read(&self.target),
+            Kind::Read(from) => read(&self.target, *from),
             Kind::Search(pattern) => Ok(search(&self.root, &self.target, pattern)),
             Kind::Write(content) => write(&self.target, content),
             Kind::Create(content) => create(&self.target, content),
@@ -509,18 +524,63 @@ fn text_of(file: &Path) -> Result<String, String> {
     String::from_utf8(bytes).map_err(|_| "The file is not text.".to_string())
 }
 
-fn read(file: &Path) -> Result<String, String> {
-    let mut text = text_of(file)?;
-    if text.len() > MOST_READ {
-        let whole = text.len();
-        let mut end = MOST_READ;
-        while !text.is_char_boundary(end) {
-            end -= 1;
+/// The text of `file` from the line `from` on (counted from 1), at most
+/// [`MOST_READ`] bytes of it, cut between two lines where it can be.
+/// What is cut says which lines these were and where to read on; a part
+/// that does not start the file says which lines it is, too.
+fn read(file: &Path, from: usize) -> Result<String, String> {
+    let text = text_of(file)?;
+    let lines = text.split_inclusive('\n').count();
+    let mut start = 0;
+    for _ in 1..from {
+        match text[start..].find('\n') {
+            Some(at) => start += at + 1,
+            None => {
+                return Err(no_line(lines, from));
+            }
         }
-        text.truncate(end);
-        text.push_str(&format!("\n… (the first {end} of {whole} bytes)"));
     }
-    Ok(text)
+    let rest = &text[start..];
+    if rest.len() <= MOST_READ {
+        if from > 1 && !rest.is_empty() {
+            let gap = if rest.ends_with('\n') { "" } else { "\n" };
+            return Ok(format!("{rest}{gap}… (lines {from} to {lines} of {lines})"));
+        }
+        if from > 1 {
+            return Err(no_line(lines, from));
+        }
+        return Ok(rest.to_string());
+    }
+    let mut end = MOST_READ;
+    while !rest.is_char_boundary(end) {
+        end -= 1;
+    }
+    // Whole lines, where one ends in what is given.
+    match rest[..end].rfind('\n') {
+        Some(at) => {
+            let given = &rest[..=at];
+            let last = from + given.split_inclusive('\n').count() - 1;
+            Ok(format!(
+                "{given}… (lines {from} to {last} of {lines}; read on with from_line {})",
+                last + 1
+            ))
+        }
+        // One line longer than can be given: only its start.
+        None => Ok(format!(
+            "{}\n… (the first {end} bytes of line {from}, which is too long to read whole; \
+             read on with from_line {})",
+            &rest[..end],
+            from + 1
+        )),
+    }
+}
+
+fn no_line(lines: usize, from: usize) -> String {
+    let lines = match lines {
+        1 => "1 line".to_string(),
+        lines => format!("{lines} lines"),
+    };
+    format!("The file has {lines}: there is no line {from}.")
 }
 
 /// The lines with `pattern` in them in `within`, a file or a folder,
@@ -887,9 +947,57 @@ pub(crate) mod tests {
         fs::write(root.join("long.txt"), "é".repeat(MOST_READ)).unwrap();
         let read = run(&root, "read_file", json!({"path": "long.txt"})).unwrap();
         assert!(read.ends_with(&format!(
-            "\n… (the first {MOST_READ} of {} bytes)",
-            MOST_READ * 2
+            "\n… (the first {MOST_READ} bytes of line 1, which is too long to read whole; \
+             read on with from_line 2)"
         )));
+        // A long file comes a part at a time, whole lines, and each part
+        // says where to read on: every line is reached.
+        let line = "a line of words\n";
+        let all = MOST_READ / line.len() * 2 + 10;
+        fs::write(root.join("lines.txt"), line.repeat(all)).unwrap();
+        let first = run(&root, "read_file", json!({"path": "lines.txt"})).unwrap();
+        let given = MOST_READ / line.len();
+        assert!(first.starts_with(line));
+        assert!(first.ends_with(&format!(
+            "a line of words\n… (lines 1 to {given} of {all}; read on with from_line {})",
+            given + 1
+        )));
+        let (mut from, mut read) = (given + 1, given);
+        loop {
+            // As a number, or as models write one: in a text.
+            let arguments = if read == given {
+                json!({"path": "lines.txt", "from_line": from})
+            } else {
+                json!({"path": "lines.txt", "from_line": from.to_string()})
+            };
+            let part = run(&root, "read_file", arguments).unwrap();
+            let (text, note) = part.rsplit_once("… (").unwrap();
+            read += text.lines().count();
+            match note.split_once("read on with from_line ") {
+                Some((_, next)) => from = next.trim_end_matches(')').parse().unwrap(),
+                None => {
+                    assert_eq!(note, format!("lines {from} to {all} of {all})"));
+                    break;
+                }
+            }
+        }
+        assert_eq!(read, all);
+        let past = json!({"path": "lines.txt", "from_line": all + 1});
+        assert_eq!(
+            run(&root, "read_file", past).unwrap_err(),
+            format!("The file has {all} lines: there is no line {}.", all + 1)
+        );
+        // Line 0, or none, is the start; a short file is as it is.
+        fs::write(root.join("short.txt"), "one\ntwo").unwrap();
+        for from in [json!(0), json!(1), json!(null), json!("x")] {
+            let arguments = json!({"path": "short.txt", "from_line": from});
+            assert_eq!(run(&root, "read_file", arguments).unwrap(), "one\ntwo");
+        }
+        let second = json!({"path": "short.txt", "from_line": 2});
+        assert_eq!(
+            run(&root, "read_file", second).unwrap(),
+            "two\n… (lines 2 to 2 of 2)"
+        );
         fs::write(root.join("many.txt"), "word\n".repeat(MOST_FOUND + 5)).unwrap();
         let found = run(
             &root,

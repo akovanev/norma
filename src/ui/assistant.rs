@@ -21,6 +21,7 @@ mod pictures;
 mod plan;
 mod selection;
 mod servers;
+mod tab_menu;
 
 use std::{
     cell::RefCell,
@@ -51,6 +52,7 @@ pub use self::orchestration::{
 pub use self::servers::{
     SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
 };
+pub use self::tab_menu::TabCommand;
 use self::{
     commands::Suggesting,
     composer::{Input, Layout},
@@ -374,6 +376,9 @@ enum MenuKind {
     /// What can be done to one agent of the orchestrator's at work, named
     /// by its id: opened by a right click on its row (`agents.rs`).
     Agent(String),
+    /// What can be done to a tab, the one of `Menu::chat`: opened by a
+    /// right click on it (`tab_menu.rs`).
+    Tab,
 }
 
 /// A row of the menu of models.
@@ -2267,6 +2272,13 @@ impl AssistantPanel {
                         this.show(index, window, cx);
                     }
                 }))
+                // A right click: Close, Close Others, Close All.
+                .on_mouse_down(
+                    MouseButton::Right,
+                    cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                        this.open_tab_menu(id, event.position, cx);
+                    }),
+                )
                 // A dot before the name: green while its model works,
                 // grey while it is done, not started or waiting on the
                 // user. The tab of an agent has the mark of one
@@ -3523,6 +3535,7 @@ impl Render for AssistantPanel {
                 MenuKind::Effort => self.render_effort_menu(menu, most, cx),
                 MenuKind::Agents => self.render_agents_menu(menu, most, cx),
                 MenuKind::Agent(agent) => self.render_agent_menu(menu, agent, cx),
+                MenuKind::Tab => self.render_tab_menu(menu, cx),
             }
         });
         // The sheet of MCP servers is over the conversation, in place of

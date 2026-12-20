@@ -213,9 +213,31 @@ model a piece of work gets:
   its provider is not there (Ollama not running, Claude Code not
   installed) or no longer offers it;
 - **the fallback afterwards**, once, when the default was asked and
-  the work failed: the turn ended with a failure, the worker died, or
-  a task that was to change files changed none. A task the user
+  the work failed: the turn ended with a failure, the worker died, a
+  task that was to change files changed none, or a task that only
+  looks did not say what it found. A task the user
   stopped or refused leave to is not tried again.
+
+A task that only looks hands in words, not a patch, so its words are
+what is judged: it is told to write a line that says only `REPORT`
+over what it found, only what is under that line is told to the tasks
+that need it, and an answer without one is a failure
+(`run::report_of`). This is for the model that lost its task: on the
+first real run three looks on qwen3.6 read CLAUDE.md and answered "How
+can I help you?", ended well, and were taken as done
+(`investigations/2026-12-19-comparison.md`). Most likely they lost it
+because Ollama, given more than the model takes at once, leaves out the
+oldest of what was said, the task first, and says nothing (seen from a
+probe with a small model; that run's own server log was not kept). So a run's workers
+on Ollama are sent `truncate` and `shift` off (`Options::whole`):
+Ollama then refuses, the work fails, and the fallback is asked. How
+much a model is given at once (`num_ctx`) is set in the sheet, CONTEXT;
+as Norma starts it is Ollama's own choice, which goes by the machine's
+memory.
+
+A task is told which model planned, which it is given to, and which
+did each task it needs, each with its provider: a task that writes a report can say so, and
+nothing else tells it.
 
 Work whose fallback fails too, or has none, is Failed, and the tasks
 that need it are Skipped. A planner or integrator that fails so ends

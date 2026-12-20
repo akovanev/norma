@@ -1,12 +1,12 @@
 #!/usr/bin/env python3
-"""Writes the conversations of the model test (docs/orchestration/model-test.md) out to
+"""Writes the conversations of the model test (playground/model-test.md) out to
 `investigations/`, with their figures, read from disk: nothing is said in
 the runs' own conversations, so their numbers stay as they were.
 
     python3 -I .claude/skills/model-test-export/export.py [1|2] ...
 
 With no argument, both runs. For each, the newest conversation Norma kept
-for this folder whose first message starts "You are run N of a test" is
+for this folder whose first message starts "You are run N of a test" or is `/model-test-run <file> N` is
 written to `investigations/<date>-runN-chat.md`, the date being the day it
 was begun. Such a file is replaced; no other file is touched.
 
@@ -50,6 +50,17 @@ def first_said(chat):
     return ""
 
 
+def by_command(said, run):
+    """The first message is `/model-test-run <file> <run>`, the file with or
+    without a leading `@`."""
+    words = said.split()
+    return (
+        len(words) == 3
+        and words[0] == "/model-test-run"
+        and words[2] == str(run)
+    )
+
+
 def find_chat(run):
     """The newest kept conversation of run `run` in this folder."""
     start = f"You are run {run} of a test"
@@ -66,7 +77,7 @@ def find_chat(run):
         said = first_said(chat).lstrip()
         if said.startswith("/orchestrate"):
             said = said[len("/orchestrate") :].lstrip()
-        if said.startswith(start):
+        if said.startswith(start) or by_command(said, run):
             found.append((chat.get("updated", 0), path, chat))
     if not found:
         return None
@@ -114,10 +125,17 @@ def is_prompt(line):
     if line.get("type") != "user" or line.get("isMeta") or line.get("isSidechain"):
         return False
     content = line.get("message", {}).get("content")
+
+    def typed(text):
+        # A slash command typed (`/model-test-run …`) is written as
+        # `<command-name>/…</command-name>`: a prompt all the same.
+        text = text.lstrip()
+        return not text.startswith("<") or "<command-name>" in text[:200]
+
     if isinstance(content, str):
-        return not content.lstrip().startswith("<")
+        return typed(content)
     return any(
-        block.get("type") == "text" and not block.get("text", "").lstrip().startswith("<")
+        block.get("type") == "text" and typed(block.get("text", ""))
         for block in content or []
     )
 

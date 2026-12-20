@@ -1,6 +1,6 @@
 ---
 name: model-test-export
-description: Write the conversations of the model test's run 1 and run 2 (docs/orchestration/model-test.md) out to investigations/, with their tokens and time, read from disk. Use when the user says run 1 or run 2 of the model test is done and asks to export it, or types /model-test-export (optionally 1 or 2).
+description: Write the conversations of the model test's run 1 and run 2 (playground/model-test.md) out to investigations/, with their tokens and time, read from disk. Use when the user says run 1 or run 2 of the model test is done and asks to export it, or types /model-test-export (optionally 1 or 2).
 ---
 
 # Export a run of the model test
@@ -8,7 +8,7 @@ description: Write the conversations of the model test's run 1 and run 2 (docs/o
 Writes `investigations/<date>-run1-chat.md` and/or
 `investigations/<date>-run2-chat.md`: the run's conversation as Norma kept it
 (what was said, a turn each, with Norma's notes), under a Figures section.
-Step 3 of `docs/orchestration/model-test.md` reads these beside the two reports.
+Step 3 of `playground/model-test.md` reads these beside the two reports.
 
 Everything is read from disk. Nothing is said to the run's own conversation,
 so its numbers stay as they were. Never run this skill inside a run's own
@@ -32,7 +32,8 @@ would be a new plan and take the changes card away.
 
 - The conversation: the newest one Norma kept for this folder
   (`~/Library/Application Support/Norma/chats/*/*.json`) whose first message
-  starts "You are run N of a test" (`/orchestrate` in front is passed over).
+  starts "You are run N of a test" (`/orchestrate` in front is passed over)
+  or is `/model-test-run <file> N` (the file with or without `@`).
   Norma keeps a chat when its turn ends, so run 2 can be exported once its
   run is over, before or after Apply.
 - Run 1's figures: Claude Code's own record of the session Norma kept for

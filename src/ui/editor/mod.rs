@@ -29,6 +29,8 @@
 //!   runs, and bringing them back.
 
 mod changes;
+mod chat;
+pub use chat::ChatLines;
 mod commands;
 mod diff_view;
 pub(crate) mod display;
@@ -328,6 +330,8 @@ pub struct Editor {
     asked: u64,
     /// The tab whose menu is open, and where it was right-clicked.
     tab_menu: Option<tabs::TabMenu>,
+    /// The menu of the text, opened by a right click on it (`chat.rs`).
+    text_menu: Option<chat::TextMenu>,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
     /// What the double or triple click that started the drag selected,
@@ -413,6 +417,7 @@ impl Editor {
             },
             asked: 0,
             tab_menu: None,
+            text_menu: None,
             selecting: false,
             selecting_whole: None,
             refocus: false,

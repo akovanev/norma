@@ -43,6 +43,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(paste, Paste, None),
         KeyBinding::new(select_all, SelectAll, None),
         KeyBinding::new(main("cmd-f", "ctrl-f"), Find, None),
+        KeyBinding::new(main("cmd-shift-j", "ctrl-shift-j"), SearchChats, None),
         KeyBinding::new(main("cmd-alt-f", "ctrl-h"), Replace, None),
         KeyBinding::new(main("cmd-g", "f3"), FindNext, None),
         KeyBinding::new(main("cmd-shift-g", "shift-f3"), FindPrevious, None),
@@ -142,6 +143,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         for keys in [
             "ctrl-p",
             "ctrl-shift-f",
+            "ctrl-shift-j",
             "alt-left",
             "alt-right",
             "ctrl-=",
@@ -192,6 +194,13 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("pagedown", PageDown, editor),
         KeyBinding::new("shift-pageup", SelectPageUp, editor),
         KeyBinding::new("shift-pagedown", SelectPageDown, editor),
+        KeyBinding::new(if mac { "cmd-l" } else { "ctrl-l" }, AddToChat, editor),
+        // In the editor Find is the file's; in the assistant, the chat's.
+        KeyBinding::new(
+            if mac { "cmd-f" } else { "ctrl-f" },
+            FindInChat,
+            Some("AssistantInput"),
+        ),
     ]);
 
     // A message to the assistant is typed with the same keys, except
@@ -287,6 +296,13 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("Go to Line…", GoToLine),
     ]);
+    // After Go, so that the menus before it stay where they are.
+    let chat = Menu::new("Chat").items([
+        MenuItem::action("Add to Chat", AddToChat),
+        MenuItem::separator(),
+        MenuItem::action("Find in Chat…", FindInChat),
+        MenuItem::action("Search All Chats…", SearchChats),
+    ]);
     let settings = MenuItem::action("Settings…", OpenSettings);
     if cfg!(target_os = "macos") {
         vec![
@@ -301,6 +317,7 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
             edit,
             view,
             go,
+            chat,
         ]
     } else {
         // Without an application menu, they are at the end of File.
@@ -310,7 +327,7 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
             MenuItem::separator(),
             MenuItem::action("Exit", Quit),
         ]);
-        vec![Menu::new("File").items(file), edit, view, go]
+        vec![Menu::new("File").items(file), edit, view, go, chat]
     }
 }
 

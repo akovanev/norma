@@ -205,12 +205,14 @@ impl Editor {
 
     /// Whether the menu of a tab is open, over a tab that is still there.
     /// The workspace covers the rest of the window while it is.
+    /// The menu of the text counts too (`chat.rs`).
     pub fn tab_menu_is_open(&self) -> bool {
-        self.tab_menu.is_some_and(|menu| self.menu_tab_exists(menu))
+        self.tab_menu.is_some_and(|menu| self.menu_tab_exists(menu)) || self.text_menu_exists()
     }
 
     pub fn close_tab_menu(&mut self, cx: &mut Context<Self>) {
-        if self.tab_menu.take().is_some() {
+        let tab = self.tab_menu.take().is_some();
+        if self.text_menu.take().is_some() || tab {
             cx.notify();
         }
     }
@@ -354,6 +356,7 @@ impl Editor {
             // Past a thin line, in the order of the parts they hide.
             .children(last.then(|| side_buttons(self.sides)))
             .children(self.render_tab_menu(pane_index, cx))
+            .children(self.render_text_menu(pane_index, cx))
     }
 
     /// The button that shows a preview of the file of the pane at

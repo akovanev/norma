@@ -483,7 +483,16 @@ impl Sidebar {
                                         *root == row.root && *path == row.path
                                     });
                                 let git = this.git_state(&row.path, row.is_dir);
+                                let dragged = DraggedFile {
+                                    path: row.path.clone(),
+                                    folder: row.is_dir,
+                                    name: row.name.clone().into(),
+                                };
                                 render_row(index, row, selected, unsaved, git)
+                                    // Onto the assistant, to attach it.
+                                    .on_drag(dragged, |dragged, _, _, cx| {
+                                        cx.new(|_| DraggedPreview(dragged.name.clone()))
+                                    })
                                     .on_click(cx.listener(
                                         move |this, _: &ClickEvent, window, cx| {
                                             this.click_row(index, window, cx)
@@ -504,6 +513,36 @@ impl Sidebar {
                 .track_scroll(&self.scroll)
                 .flex_1(),
             )
+    }
+}
+
+/// A file or a folder of the tree being dragged: dropped on the
+/// assistant, it is attached to the message (`AssistantPanel::drop_file`).
+/// By path, never by row, which shifts as the tree changes.
+#[derive(Clone)]
+pub struct DraggedFile {
+    pub path: PathBuf,
+    pub folder: bool,
+    pub name: SharedString,
+}
+
+/// What follows the mouse while a row of the tree is dragged: its name.
+struct DraggedPreview(SharedString);
+
+impl Render for DraggedPreview {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme();
+        div()
+            .px_2()
+            .py_1()
+            .bg(theme.selected)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .text_color(theme.text)
+            .text_size(px(13.))
+            .opacity(0.9)
+            .child(self.0.clone())
     }
 }
 

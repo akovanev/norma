@@ -1,8 +1,8 @@
 //! The menu bar drawn inside the window, on systems without a global one.
 
 use gpui::{
-    Action, AnyElement, ClickEvent, Context, Div, ElementId, OwnedMenu, OwnedMenuItem,
-    SharedString, Stateful, deferred, div, prelude::*, px,
+    Action, AnyElement, App, ClickEvent, Context, Div, ElementId, KeyContext, OwnedMenu,
+    OwnedMenuItem, SharedString, Stateful, deferred, div, prelude::*, px,
 };
 
 use super::{layout::MENU_BAR_HEIGHT, theme::theme, workspace::Workspace};
@@ -141,12 +141,21 @@ impl Workspace {
         } else {
             name.to_string()
         };
+        let keys = shortcut_of(action.as_ref(), cx);
         let item = div()
             .id(id)
             .px_3()
             .py_1()
+            .flex()
+            .gap_6()
             .when(set_in, |item| item.pl_6().max_w(px(480.)).truncate())
-            .child(SharedString::from(name));
+            .child(div().flex_1().child(SharedString::from(name)))
+            .children(keys.map(|keys| {
+                div()
+                    .flex_none()
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(keys))
+            }));
         if disabled {
             return item.text_color(theme.text_muted);
         }
@@ -162,4 +171,35 @@ impl Workspace {
 /// A line between groups of items, and what is drawn for anything else.
 fn divider() -> AnyElement {
     div().my_1().h(px(1.)).bg(theme().border).into_any_element()
+}
+
+/// The keys that do `action`, as a menu says them, or none: the binding
+/// macOS's own menus show (the first that works with no context, or in
+/// the editor; else the first), written as this system writes keys.
+pub(crate) fn shortcut_of(action: &dyn Action, cx: &App) -> Option<String> {
+    let os = cx.platform_info().os;
+    let mut context = KeyContext::new_with_defaults(os);
+    for name in ["Workspace", "Pane", "Editor"] {
+        context.add(name);
+    }
+    let contexts = [context];
+    let keymap = cx.key_bindings();
+    let keymap = keymap.borrow();
+    let mut bindings = keymap.bindings_for_action(action).peekable();
+    let first = bindings.peek().cloned();
+    let binding = bindings
+        .find(|binding| {
+            binding
+                .predicate()
+                .is_none_or(|predicate| predicate.eval(&contexts))
+        })
+        .or(first)?;
+    Some(
+        binding
+            .keystrokes()
+            .iter()
+            .map(|keystroke| keystroke.display(os).to_string())
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
 }

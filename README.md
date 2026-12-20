@@ -24,6 +24,25 @@ beside it, and the agents at work listed under the sessions](assets/screenshots/
 - **Local models via Ollama**, with read-only access to the folder.
 - Slash commands, effort level, pasted screenshots, export to Markdown/PDF.
 
+## Orchestration
+
+New: tried against stand-ins and one real model test
+([result](playground/model-test-experiment-result.md)), not yet on
+real coding tasks.
+
+- **Orchestrator (Norma)**: pick it first in the model menu or type
+  `/orchestrate <task>`. A planner splits the work into tasks shown on a card;
+  nothing runs until you click Run.
+- **Separate copies**: each task works in its own git copy, never your folder,
+  on Claude Code or a local Ollama model, with a default and a fallback model.
+- **Changes come back on a card**: compare each file, then Apply (merged with
+  what you changed meanwhile, never over it) or Discard. What collides goes to
+  an integrator model.
+- **Workers live under Agents**: right-click one to stop it or give it to its
+  fallback model; a Spent table gives tokens and time per model.
+- **Norma's subagents** for Claude Code: norma-simple, -look, -medium, -hard,
+  each on a model you choose.
+
 ## Status
 
 - Runs on macOS and Windows (Windows has not been built or run yet).

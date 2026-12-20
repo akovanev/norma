@@ -17,7 +17,7 @@ use norma::{
     app::actions::ToggleSessions,
     model::{
         agent::{Event, Provider},
-        orchestration::{Store, Which, Work},
+        orchestration::{Slot, Store, Which, Work},
     },
     ui::assistant::{
         AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH,
@@ -479,8 +479,8 @@ pub fn claude_side() {
             "mine · inherit · all tools · user"
         ]
     );
-    // Norma's are off, on the models of the Norma side: the simple tasks
-    // on the fallback, the default being Ollama's.
+    // Norma's are off, each on a model of its own as Norma starts it,
+    // apart from the Norma side (whose simple tasks are Ollama's).
     let norma = |ui: &mut Ui| {
         ui.assistant(|assistant, _, _| assistant.norma_agent_rows())
             .unwrap()
@@ -488,7 +488,7 @@ pub fn claude_side() {
     assert_eq!(
         norma(&mut ui),
         [
-            "norma-simple · Haiku 5.5 (fallback)",
+            "norma-simple · Haiku 5.5",
             "norma-look · Haiku 5.5",
             "norma-medium · Sonnet 5.5",
             "norma-hard · Opus 5.5",
@@ -500,6 +500,48 @@ pub fn claude_side() {
     };
     assert!(!on(&mut ui));
     ui.screenshot("claude-side");
+
+    // The model of a subagent is chosen on its row, from Claude Code's
+    // models only, or not given at all.
+    let agent_button = |row: usize| {
+        (
+            PANEL_RIGHT - 12. - WORK_BUTTON_WIDTH / 2.,
+            CLAUDE_ROWS_TOP + CLAUDE_AGENT_ROW_HEIGHT * (row as f32 + 0.5),
+        )
+    };
+    let (x, y) = agent_button(0);
+    ui.click(x, y);
+    assert_eq!(
+        menu(&mut ui).unwrap(),
+        [
+            "Norma's choice · Haiku 5.5",
+            "Not given",
+            "Claude Code",
+            "Default (recommended)",
+            "Opus 5.5",
+            "Fable 5.2",
+            "Sonnet 5.5",
+            "Haiku 5.5",
+        ]
+    );
+    ui.screenshot("claude-agent-menu");
+    ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 6.5);
+    assert_eq!(menu(&mut ui), None);
+    let (x, y) = agent_button(3);
+    ui.click(x, y);
+    ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 1.5);
+    assert_eq!(
+        norma(&mut ui),
+        [
+            "norma-simple · Sonnet 5.5",
+            "norma-look · Haiku 5.5",
+            "norma-medium · Sonnet 5.5",
+            "norma-hard · Not given",
+        ]
+    );
+    // The Norma side is as it was.
+    let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
+    assert_eq!(*setup.slot(Work::Hard, Which::Default), Slot::Start);
 
     // A click on the folder's subagent opens its file.
     ui.click(
@@ -535,6 +577,30 @@ pub fn claude_side() {
         None
     );
 
+    // Under the mouse a row has a × that deletes its file, as the tree's
+    // Delete does (asked first, in the system's dialog, which the test
+    // can't answer, so what it calls is called): the file goes, its tab
+    // closes and the list is read again.
+    ui.mouse_move_free(
+        PANEL_RIGHT - 200.,
+        CLAUDE_ROWS_TOP
+            + CLAUDE_AGENT_ROW_HEIGHT * 4.
+            + AT_ONCE_HEADING_HEIGHT
+            + CLAUDE_AGENT_ROW_HEIGHT / 2.,
+    );
+    ui.screenshot("claude-agent-delete");
+    let made = agents.join("new-agent.md");
+    ui.workspace(|workspace, window, cx| workspace.delete_agent(made.clone(), window, cx));
+    ui.wait_until("the deleted subagent gone from the list", |ui| {
+        listed(ui).is_some_and(|rows| rows.len() == 2)
+    });
+    assert!(!made.exists());
+    assert_ne!(shown(&mut ui), Some(made));
+    assert_eq!(
+        listed(&mut ui).unwrap()[0],
+        "reviewer · sonnet · Read, Grep · folder"
+    );
+
     // On, kept with the setup.
     ui.click(
         PANEL_RIGHT - 12. - AGENTS_TOGGLE_WIDTH / 2.,
@@ -542,6 +608,15 @@ pub fn claude_side() {
     );
     assert!(on(&mut ui));
     ui.screenshot("claude-side-on");
+
+    // How it works opens under the intro, by the link in it, and shuts.
+    let how = (
+        24. + 380.,
+        SHEET_TOP + ORCHESTRATION_HEAD_HEIGHT + ORCHESTRATION_INTRO_HEIGHT / 2.,
+    );
+    ui.click(how.0, how.1);
+    ui.screenshot("claude-side-how");
+    ui.click(how.0, how.1);
 
     // Back to the Norma side, as it was.
     let (x, y) = side_button(SheetSide::Norma);
@@ -578,10 +653,10 @@ pub fn claude_side() {
         json[start..end].to_string()
     };
     assert!(
-        agent("norma-simple").contains(r#""model":"haiku""#),
+        agent("norma-simple").contains(r#""model":"sonnet""#),
         "{json}"
     );
-    assert!(agent("norma-hard").contains(r#""model":"opus""#), "{json}");
+    assert!(!json.contains("norma-hard"), "{json}");
     assert!(
         agent("norma-look").contains(r#""tools":["Read","Grep","Glob"]"#),
         "{json}"

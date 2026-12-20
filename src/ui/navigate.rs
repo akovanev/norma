@@ -27,6 +27,30 @@ enum Found {
 }
 
 impl Workspace {
+    /// Add to Chat: the lines of the file shown that the editor gives
+    /// (the selection's, or the part under the caret or the right click)
+    /// attached to the assistant's message, which takes the keyboard.
+    pub fn add_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(lines) = self
+            .editor
+            .update(cx, |editor, cx| editor.take_chat_lines(cx))
+        else {
+            return;
+        };
+        self.assistant.update(cx, |assistant, cx| {
+            let attachment =
+                assistant.attachment_of(lines.path, false, Some(lines.lines), lines.name);
+            assistant.attach_file(attachment, window, cx);
+        });
+    }
+
+    /// Find in Chat (`all` false) and Search All Chats: the sheet that
+    /// searches what was said, over the assistant.
+    pub fn search_chats(&mut self, all: bool, cx: &mut Context<Self>) {
+        self.assistant
+            .update(cx, |assistant, cx| assistant.open_search(all, cx));
+    }
+
     /// Shows the palette, to choose a file of the open folders by name.
     pub fn go_to_file(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let roots = self.folders(cx);

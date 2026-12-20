@@ -116,6 +116,11 @@ actions!(
     ]
 );
 
+// The Chat menu: lines of the file shown given to the assistant's
+// message (the selection's, or the part under the caret,
+// `editor/chat.rs`), and searching what was said (`assistant/search.rs`).
+actions!(norma, [AddToChat, FindInChat, SearchChats]);
+
 // Folding parts of the text away under their first line. They reach the
 // app wherever the keyboard focus is, as the first ones do.
 actions!(norma, [Fold, Unfold, FoldAll, UnfoldAll]);

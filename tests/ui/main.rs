@@ -12,7 +12,9 @@
 
 mod agents;
 mod assistant;
+mod attaching;
 mod changes;
+mod chat_search;
 mod context_menu;
 mod editing;
 mod exporting;
@@ -26,6 +28,7 @@ mod orchestrating;
 mod orchestration;
 mod preview_scroll;
 mod previewing;
+mod readme;
 mod recent;
 mod reopening;
 mod resizing;
@@ -261,6 +264,19 @@ fn main() {
             "assistant: the commands of Claude Code, suggested after a slash",
             assistant::commands,
         ),
+        #[cfg(unix)]
+        (
+            "assistant: files typed after @ and attached to the message",
+            attaching::attaching,
+        ),
+        (
+            "assistant: lines of a file added to the chat from the editor",
+            attaching::adding_lines,
+        ),
+        (
+            "assistant: searching what was said, in one chat and in all",
+            chat_search::searching_chats,
+        ),
         (
             "assistant: a model of Ollama's reads a file, once allowed",
             assistant::reading,
@@ -334,6 +350,10 @@ fn main() {
         (
             "preview scrolling: a spec follows its text",
             preview_scroll::spec_follows,
+        ),
+        (
+            "readme: the picture at the top of the README",
+            readme::picture,
         ),
         #[cfg(unix)]
         (

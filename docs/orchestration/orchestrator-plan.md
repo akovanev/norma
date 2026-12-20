@@ -162,7 +162,7 @@ with `git add --force` (`git::add_all`). Only files that are there
 count: paths from the folder on, with no `..`, and never a folder, or
 all in it (`target/` too) would go (`Copy::named`). This is how a
 report a task writes into an ignored folder (`investigations/`, see
-`docs/orchestration/model-test.md`) reaches the user's folder through Apply. Nothing
+`playground/model-test.md`) reaches the user's folder through Apply. Nothing
 else that is ignored is carried.
 
 ### 3. The plan is shown before anything runs

@@ -133,6 +133,17 @@ pub fn init(cx: &mut App) {
     cx.on_action(|_: &GoForward, cx| {
         in_editor(cx, |editor, window, cx| editor.go_forward(window, cx))
     });
+    cx.on_action(|_: &AddToChat, cx| {
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.add_to_chat(window, cx)
+        })
+    });
+    cx.on_action(|_: &FindInChat, cx| {
+        in_workspace(cx, |workspace, _, cx| workspace.search_chats(false, cx))
+    });
+    cx.on_action(|_: &SearchChats, cx| {
+        in_workspace(cx, |workspace, _, cx| workspace.search_chats(true, cx))
+    });
     cx.on_action(|_: &GoToFile, cx| {
         in_workspace(cx, |workspace, window, cx| workspace.go_to_file(window, cx))
     });

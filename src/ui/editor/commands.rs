@@ -93,6 +93,14 @@ impl Editor {
                     this.start_selecting(pane, event, window, cx)
                 }),
             )
+            // The right button opens the menu of the text (`chat.rs`).
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, event, window, cx| {
+                    cx.stop_propagation();
+                    this.open_text_menu(pane, event, window, cx)
+                }),
+            )
             .on_action(cx.listener(|this, _: &Backspace, window, cx| this.backspace(window, cx)))
             .on_action(cx.listener(|this, _: &Delete, window, cx| this.delete(window, cx)))
             .on_action(cx.listener(|this, _: &DeleteWordLeft, window, cx| {

@@ -143,7 +143,11 @@ both (`default-members`).
     Ollama has it, which is
     how it starts; `ollama_tokens` is what Ollama is told, `num_ctx`),
     and whether a conversation of Claude Code's is given Norma's
-    subagents (`claude_agents`, off as it starts, kept only when on).
+    subagents (`claude_agents`, off as it starts, kept only when on),
+    and the model of each (`agent_slot`, `resolve_agent`, kept as
+    `agent_models`: by `AGENT_KINDS`, simple, look, medium, hard, as
+    Norma starts it `haiku`, `haiku`, `sonnet`, `opus`, not given, or a
+    model of Claude Code's only; apart from the places of a run).
     What is
     not set is worked out from the models offered when
     asked (`Setup::resolve`): Claude Code's own names `opus`, `sonnet`,
@@ -364,8 +368,8 @@ both (`default-members`).
     from a template (`new_file`: `new-agent.md`, `new-agent-2.md`…,
     `create_new`, never over a file); and Norma's (`norma_agents`: one
     for each kind of task of a plan, `norma-simple`, `-look`, `-medium`,
-    `-hard`, on the first of the kind's default and fallback that is a
-    model of Claude Code's, none where neither is; `norma-look` only
+    `-hard`, on the model the setup has for its subagent, never the
+    places of a run; left out when not given; `norma-look` only
     reads), as Claude Code is given them (`agents_json`, for
     `--agents`). Claude Code adds those to the files' (read from the
     real 2.1.348's answer to `initialize`). Blocking.
@@ -382,6 +386,13 @@ both (`default-members`).
     own fonts (`fonts.rs`: Arial and Menlo on macOS, read at each export,
     only the glyphs used put into the file), written by hand (`file.rs`).
     Blocking. Whatever the text, an answer, not a panic.
+  - `chat_search.rs` — what was said to the assistant searched: what was
+    asked and answered (not tools or notes), a line at a time, capitals
+    aside (`find::Needle`), each place with its part and a piece of its
+    line (`hits_in`, at most 50 a conversation, 500 in all), and every
+    conversation kept for a workspace but those open (`search`,
+    blocking: each read whole at each question). Whatever the text, an
+    answer, not a panic.
   - `code_link.rs` — what a place in the code named in an answer of the
     assistant is: a path (with `:line`, `:line:column` or `#Lline`) or a
     name (`name()`, `Type::name`), told from the text alone (`of_code`
@@ -396,6 +407,13 @@ both (`default-members`).
     could be, best first (`matching`: the name or an alias named so,
     then those it starts, then a part of a name, then letters in
     order), and the message with the one chosen put in (`complete`).
+  - `mention.rs` — files given to the assistant: a name typed after an
+    `@` that starts a word (`typed`, the caret after the `@`), the files
+    of the open folder it could be, best first (`matching`, at most 50),
+    the message with `@path ` put in (`complete`); and a file, folder or
+    lines attached (`Attachment`: its path, its label from the folder,
+    lines from 1 and the name they were taken for), told after what was
+    typed (`with_attached`). Names only: nothing is read here.
   - `markdown.rs` — Markdown as an answer is written in it, read into
     blocks, each with its text and where in it the text is styled; for
     a preview, each block of the top with the line it starts at
@@ -442,7 +460,8 @@ both (`default-members`).
   - `sidebar.rs` — the `Sidebar` view: the row that switches between
     Explorer, Git and Search, the tree, its selection (which follows the file
     being shown), reading folders, the New File and New Folder buttons
-    above the tree and the icon beside each name. `tree_actions.rs` is its context menu
+    above the tree and the icon beside each name; a row is dragged as a
+    `DraggedFile` (by path), which the assistant takes. `tree_actions.rs` is its context menu
     and what the items do. `git_view.rs` is the colours git gives the
     names in the tree, the list of staged and changed files with its own
     items of that menu, and the message and buttons that commit and push;
@@ -490,6 +509,22 @@ both (`default-members`).
     writing the conversation out as Markdown or as a PDF,
     `assistant/commands.rs` is the menu of Claude Code's commands over
     the message while one is typed after a slash,
+    `assistant/attach.rs` is the menu of the folder's files over the
+    message while one is typed after `@` (any provider; listed once for
+    the folder and matched on background threads, the newest winning;
+    the same keys and key context as the commands', `CommandMenu`), and
+    the files, folders and lines attached to the message: chips over
+    it (`attach_file`, `drop_file` for a row of the tree dropped on the
+    panel, `attachment_of`), sent as a list after what was typed and so
+    said and kept in the conversation,
+    `assistant/search.rs` is the sheet that searches what was said (Chat
+    → Find in Chat…, Cmd/Ctrl+F in `AssistantInput`; Search All Chats…,
+    Cmd/Ctrl+Shift+J), over the assistant as the servers' is, in the key
+    context `ChatSearch` (raw keys; what edits is swallowed): This chat
+    or All chats, the open ones searched as they are now, the kept ones
+    on a background thread, the newest question winning; a place
+    clicked, or chosen with Up, Down and Enter, shows its conversation
+    (opened again if need be, `pending_reveal`) scrolled to its part,
     `assistant/agents.rs` is the agents at work, every conversation's
     listed under the sessions, the shown one's in the menu of the
     button that counts them, and an agent's own tab
@@ -560,7 +595,13 @@ both (`default-members`).
     (auto-save, Save, closing, quitting), `commands.rs` (keys, mouse,
     clipboard; a double click selects a word, a triple click a line, and
     a drag on from either takes whole words or lines), `find.rs` (the
-    find and replace bar), `folding.rs` (folding from the gutter, the
+    find and replace bar), `chat.rs` (Add to Chat: the menu a right
+    click on the text opens, which `tab_menu_is_open` counts so the
+    workspace covers the window, Chat → Add to Chat and Cmd/Ctrl+L in
+    `Editor`; the selection's lines, or the part under the click or the
+    caret as folding has it, with its closing bracket, and the word
+    there; `Workspace::add_to_chat` hands them to the assistant),
+    `folding.rs` (folding from the gutter, the
     menu and the keyboard), `input.rs`
     (typed text from the system), `display.rs` (how a line is drawn and
     measured, the gutter, and the size of the code font: `font_size`,
@@ -579,6 +620,10 @@ both (`default-members`).
     remembered, `layout` and `layout_mark`, and bringing them back,
     `restore`).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
+  The menus are File, Edit, View, Go and Chat (Add to Chat, Find in Chat…,
+  Search All Chats…), Chat last so the others stay where they are
+  clicked; the in-window menu and the menu of the text say each item's
+  keys as macOS's own menus do (`menu_bar::shortcut_of`).
   `system_menu.rs` keeps macOS from adding AutoFill and Start Dictation to
   the Edit menu; `icon.rs` shows the app's icon in the Dock (the two uses
   of `objc2`); `shell_path.rs` takes the path of the user's login shell
@@ -589,15 +634,21 @@ both (`default-members`).
   `norma.ico`, which `build.rs` puts into the Windows executable as icon 1,
   the one GPUI's windows load).
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
-- `docs/orchestration/` — `orchestrator-plan.md` and its diagrams,
-  `model-test-experiment-result.md` (the short result of the test), and
-  `model-test.md`: the prompts to compare one strong model with
-  subagents against the orchestrator on one investigation, by hand in
+- `docs/orchestration/` — `orchestrator-plan.md` and its diagrams.
+  `playground/` holds `model-test-experiment-result.md` (the short result
+  of the test) and `model-test.md`: the prompts to compare one strong model
+  with subagents against the orchestrator on one investigation, by hand in
   Norma. Their reports go to `investigations/`, which git ignores, with
   each run's conversation and figures, written there from disk by
   `.claude/skills/model-test-export/` (Norma's kept chat; run 1's tokens
   from Claude Code's own record of its session, each message once), so
-  nothing is said to the run.
+  nothing is said to the run. `.claude/skills/model-test-run/`
+  (`/model-test-run @playground/model-test.md N`) carries out the Nth
+  prompt block of a file in a Claude Code conversation, or puts one that
+  starts `/orchestrate` on the clipboard for Norma. And
+  `.claude/skills/model-test-compare/` (`/model-test-compare @report…`)
+  sets the reports of runs made with different models side by side in
+  `investigations/<date>-compare-….md`.
 
 ## Rules that are easy to break
 
@@ -1360,20 +1411,29 @@ both (`default-members`).
   they are clicked from its bottom (`SHEET_BOTTOM`, `context_step`
   over `minutes_step`); the rows over CONTEXT are clicked from the
   sheet's top, so it moved neither.
-- **The sheet has two sides, Norma and Claude Code**, a switch in its
+- **The sheet has two sides, Norma and Claude Code**, (the Claude Code
+  side's intro ends in a link, How it works, which opens four lines under
+  it, `CLAUDE_HOW`; shut, nothing under it moves) a switch in its
   head left of the × (`SheetSide`, `SIDE_SWITCH_WIDTH` each, clicked by
   position in `tests/ui/orchestration.rs`, `side_button`); it opens on
   Norma, which is all that was there before, where it was. The Claude
   Code side is Claude Code's own way of handing out work, not Norma's
   runs: NORMA'S SUBAGENTS, On or Off (`set_claude_agents`, kept with
   the setup, so Reset turns it off), and a row for each of
-  `claude_agents::norma_agents` with its model (`(fallback)` when taken
-  from the fallback, `none` when the kind has no model of Claude
-  Code's); then THIS FOLDER and YOURS, the subagents of
+  `claude_agents::norma_agents` with a button of its model, which opens
+  the sheet's menu (`Choosing::which` is `None` for it): Norma's
+  choice, Not given, then Claude Code's models only, never Ollama's
+  (`choose_agent_model`); these are the subagents' own, apart from the
+  Norma side's places, which Claude Code can't run as they are (an
+  Ollama model, a fallback tried after a failure); then THIS FOLDER and YOURS, the subagents of
   `.claude/agents/` and of the user's folder, read on a background
   thread each time the side is shown (the newest reading wins), a
   click opening the file in the editor (`AssistantEvent::Follow` with
-  its path in full); New agent, at the right of THIS FOLDER, greyed
+  its path in full), a × at its right end, shown under the mouse,
+  deleting it as the tree's Delete does (`AssistantEvent::DeleteAgent`
+  → `Workspace::confirm_delete_agent`: asked first, to the Trash, its
+  tab closed, then the list read again; `delete_agent` is the method
+  behind the question); New agent, at the right of THIS FOLDER, greyed
   with no folder open, makes one (`claude_agents::new_file`) and opens
   it. **Only `main.rs` says where the user's are** (`use_claude_agents`,
   `~/.claude/agents`), so the UI test never reads them. **Norma's
@@ -1382,7 +1442,8 @@ both (`default-members`).
   after every other flag), while the setup says On: never to a run's
   workers, the probe that asks the models, or the servers sheet's. A
   change reaches a conversation only when its Claude Code is next
-  started. The rows (`CLAUDE_AGENT_ROW_HEIGHT`) and On/Off
+  started. The rows (`CLAUDE_AGENT_ROW_HEIGHT`), their buttons
+  (`WORK_BUTTON_WIDTH`, at the right end) and On/Off
   (`AGENTS_TOGGLE_WIDTH`) are clicked from the sheet's top.
 - **The sheet has a Claude Code of its own** (`ServersSheet::session`,
   `start_servers`): started in the open folder as the sheet opens,
@@ -1815,6 +1876,10 @@ machine (screen capture and accessibility are denied). Instead:
 NORMA_SCREENSHOTS=<dir> cargo test --test ui
 ```
 
+The README's picture is drawn by the scenario `readme` (`tests/ui/readme.rs`)
+and put in place by the skill `/readme-screenshot`; a plain test run writes
+nothing.
+
 The UI test drives the real UI in a headless window with simulated mouse and
 key events, and saves PNGs to look at. Add a scenario in `tests/ui/` for new
 behaviour. System dialogs can't be answered there, so keep each one a thin
@@ -2016,7 +2081,24 @@ platform behaviour.
   Commands that only mean something in Claude Code's own terminal
   screens are listed as it lists them and answer as it answers them
   in `-p`. The menu was only seen in the headless window, in the dark
-  colours. No `@` files, no plan mode or questions from the model (those
+  colours. A file typed after `@` stays in the text as `@path`, which
+  the model reads as a path (nothing is read for it); a name with a
+  space can't be typed so, only the open folder's files are suggested
+  (the first by name, of several), and the list is read once per folder,
+  not again as files are made. What is attached (a row dropped, Add to
+  Chat) is told as a list of paths and lines after the message, written
+  into what was said: the model reads them itself, asking as it always
+  does, so lines changed since are read as they are now. The part under
+  a right click is by indent, as folding has it; a closing bracket at
+  the line's indent is taken, any other end is not. Dragging and the
+  menu were only done in the headless window; a file dragged from Finder
+  is not taken. Search (Chat → Find in Chat, Search All Chats) finds
+  words as they are written (no regular expressions, no whole words),
+  goes to the part a place is in, not to the words in it, and marks
+  nothing there; every kept conversation is read whole at each question
+  (the newest 200, as listed); what a tool said is not searched; the
+  sheet has the servers' filter's limits (raw keys, no selection). No
+  plan mode or questions from the model (those
   tools are turned off). Allow all is all or nothing for the folder:
   for Claude Code it lets Bash, edits and every other tool it asks
   about run unseen until turned off (each still has its card, closed,
@@ -2129,17 +2211,16 @@ The first click of a double click follows the link. The model chosen, the panel'
 - Claude Code's subagents (the sheet's Claude Code side): listed from
   their files only, at the top of `.claude/agents/` (no subfolders, no
   plugins' agents, not Claude Code's built-in ones, which a line names),
-  read again only when the side is shown or New agent is clicked, not
-  as the files change. Nothing is edited on the sheet: a file is opened
+  read again only when the side is shown, New agent is clicked or one
+  is deleted, not as the files change. Nothing is edited on the sheet: a file is opened
   in the editor, and New agent takes no name (`new-agent.md`, to be
   renamed by hand; the file's name and its `name:` then differ until
-  both are changed). Norma's subagents are what the Norma side's models
-  are, with a description and a prompt written in `claude_agents.rs`
-  that can't be changed; Planner and Integrator have none (the
-  conversation's own model plans and puts together), a kind whose
-  models are both Ollama's has none (Claude Code can't run one), and a
-  fallback is only a model to start the subagent on, never a second
-  try. `--fallback-model` is not passed. That Claude Code took them was
+  both are changed). Norma's subagents have a model each and nothing
+  else to set: a description and a prompt written in
+  `claude_agents.rs` that can't be changed, no fallback, no effort;
+  Planner and Integrator have none (the conversation's own model plans
+  and puts together), and none runs on a model of Ollama's (Claude
+  Code can't). `--fallback-model` is not passed. That Claude Code took them was
   read from its answer to `initialize` (listed beside a file's agent,
   a full model id kept as given); whether it keeps to `tools` and
   hands them work as their descriptions say was not tried. On applies

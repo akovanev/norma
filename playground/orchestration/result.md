@@ -30,9 +30,14 @@ it is the shape to keep. Then rewrite it for this test, in the same shape and
 as short:
 
 - the date of the test and the comparison it comes from;
-- the machine line as it is, unless the reports say otherwise; the local
-  model line from run 2's Models used (the Ollama model, if any did work), or
-  "none" if no task ran on Ollama;
+- the machine line (chip, memory) and the local model line (the Ollama
+  model, its size and context) from `investigations/.model-test/<date>-environment.md`
+  (written by `scripts/model-test.sh`: the machine, Ollama's version, the
+  setup as Norma keeps it, `ollama list`, and `ollama ps` after run 2), the
+  newest one; the models that really did the work from run 2's Models used,
+  which win over the setup where they differ; "none" if no task ran on
+  Ollama. If there is no environment file, keep the last result's machine
+  line and say "not checked" beside it;
 - what each run was, a line each: run 1, run 2 (which model planned, which
   did the looks and the report), and run 3 if it was made (Codex's model,
   with subagents or without); if run 3 was not made, say so in a line;

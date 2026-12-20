@@ -117,6 +117,65 @@ claude_step() {
   [ "${status[0]}" -eq 0 ] && [ "${status[1]}" -eq 0 ]
 }
 
+# What the test ran on, written for step 4 (result.md) to read: the machine,
+# Ollama, and the setup as Norma keeps it (orchestration.json), so the result
+# need not be told them by hand. Anything not found is left out.
+ENVIRONMENT="$WORK/$DATE-environment.md"
+write_environment() {
+  {
+    echo "# Environment of the test of $DATE"
+    echo
+    case "$(uname -s)" in
+      Darwin)
+        echo "- Machine: $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB memory, $(sysctl -n hw.ncpu) cores, macOS $(sw_vers -productVersion)" ;;
+      Linux)
+        echo "- Machine: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs), $(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1048576 )) GB memory, $(nproc) cores, $(uname -sr)" ;;
+      *) echo "- Machine: $(uname -sm)" ;;
+    esac
+    if command -v ollama >/dev/null 2>&1; then
+      echo "- Ollama: $(ollama --version 2>&1 | tail -1)"
+    fi
+    echo
+    echo "## Setup (ORCHESTRATION, what was chosen; unset places go as Norma starts)"
+    python3 -I - "${NORMA_SETUP:-}" <<'PY'
+import json, os, sys
+path = sys.argv[1] or next((p for p in (
+    os.path.expanduser("~/Library/Application Support/Norma/orchestration.json"),
+    os.path.join(os.environ.get("APPDATA", ""), "Norma", "orchestration.json"),
+    os.path.expanduser("~/.config/Norma/orchestration.json")) if os.path.exists(p)), None)
+if not path:
+    print("- No setup file: every place is as Norma starts."); raise SystemExit
+try:
+    setup = json.load(open(path))
+except Exception as error:
+    print(f"- The setup could not be read: {error}"); raise SystemExit
+def pick(slot):
+    if not isinstance(slot, dict) or not slot.get("provider"):
+        return "as Norma starts"
+    return f'{slot.get("name") or slot.get("id")} ({slot["provider"]})'
+for work, slots in (setup.get("work") or {}).items():
+    print(f'- {work}: {pick(slots.get("default"))}; fallback {pick(slots.get("fallback"))}')
+for key in ("at_once", "ollama_minutes", "ollama_context", "claude_agents"):
+    if key in setup:
+        print(f"- {key}: {json.dumps(setup[key])}")
+PY
+    if command -v ollama >/dev/null 2>&1; then
+      echo
+      echo "## Ollama's models on this machine (ollama list)"
+      echo '```'
+      ollama list 2>&1 | head -20
+      echo '```'
+    fi
+  } > "$ENVIRONMENT"
+  cat "$ENVIRONMENT"
+}
+
+# What Ollama holds loaded (its context among it), right after run 2.
+note_loaded() {
+  command -v ollama >/dev/null 2>&1 || return 0
+  { echo; echo "## Ollama after run 2 (ollama ps)"; echo '```'; ollama ps 2>&1 | head -10; echo '```'; } >> "$ENVIRONMENT"
+}
+
 FAILED=()
 step() {
   # Runs step $1 (a function), going on to the next if it fails.
@@ -144,7 +203,9 @@ run_norma() {
   printf '\033[2m$ target/release/examples/orchestrate %s %s\033[0m\n' "${args[*]}" "$prompt"
   [ -n "$DRY" ] && return 0
   target/release/examples/orchestrate "${args[@]}" "$prompt" 2>&1 | tee "$WORK/$DATE-run2.log"
-  return "${PIPESTATUS[0]}"
+  local status="${PIPESTATUS[0]}"
+  note_loaded
+  return "$status"
 }
 
 run_codex() {
@@ -185,6 +246,9 @@ run_result() {
   claude_step "$TEST/result.md" "$WORK/$DATE-result.log" \
     "$READ_TOOLS,Edit($TEST/model-test-experiment-result.md),Write($TEST/model-test-experiment-result.md)"
 }
+
+say "Environment"
+write_environment
 
 for s in opus norma codex export compare result; do
   wants "$s" && step "$s" "run_$s"

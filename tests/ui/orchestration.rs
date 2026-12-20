@@ -103,7 +103,10 @@ fn choose(ui: &mut Ui, work: Work, which: Which, index: usize) {
 /// The − or the + of how many tasks of `provider` run at once.
 #[cfg(unix)]
 fn step(provider: Provider, more: bool) -> (f32, f32) {
-    let row = Provider::ALL.iter().position(|it| *it == provider).unwrap();
+    let row = [Provider::Claude, Provider::Ollama, Provider::Codex]
+        .iter()
+        .position(|it| *it == provider)
+        .unwrap();
     let y = SHEET_TOP
         + ORCHESTRATION_HEAD_HEIGHT
         + ORCHESTRATION_INTRO_HEIGHT
@@ -670,9 +673,9 @@ pub fn claude_side() {
 }
 
 /// Codex's models are offered to the places of the Norma side where
-/// Codex may be asked, one can be chosen and is not marked as gone, and
-/// its own side says what it offers and how many of its tasks run at
-/// once.
+/// Codex may be asked, one can be chosen and is not marked as gone, its
+/// own side says what it offers, and how many of its tasks run at once
+/// is a row of the Norma side.
 #[cfg(unix)]
 pub fn codex_side() {
     let mut ui = Ui::new("orchestration-codex");
@@ -755,16 +758,15 @@ pub fn codex_side() {
         Some("Installed · 2 models".to_string())
     );
     ui.screenshot("codex-side");
-    // How many of its tasks run at once: under its heading, after its
-    // two models.
-    let y = SHEET_TOP
-        + ORCHESTRATION_HEAD_HEIGHT
-        + ORCHESTRATION_INTRO_HEIGHT
-        + AT_ONCE_HEADING_HEIGHT * 3.
-        + AT_ONCE_ROW_HEIGHT
-        + CLAUDE_AGENT_ROW_HEIGHT * 2.
-        + AT_ONCE_ROW_HEIGHT / 2.;
-    let plus = PANEL_RIGHT - 12. - AT_ONCE_BUTTON_WIDTH / 2.;
+    // Its side has no count of tasks at once: that is on the Norma side,
+    // a third row under RUNNING AT ONCE.
+    let (x, y) = side_button(SheetSide::Norma);
+    ui.click(x, y);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.orchestration_at_once_rows()),
+        [Provider::Claude, Provider::Ollama, Provider::Codex]
+    );
+    let (plus, y) = step(Provider::Codex, true);
     let count = |ui: &mut Ui| {
         ui.assistant(|assistant, _, _| assistant.orchestration_setup())
             .at_once(Provider::Codex)

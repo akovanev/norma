@@ -87,4 +87,5 @@ Do this:
 ````
 
 The short result of the last such test is in
-`model-test-experiment-result.md`.
+`model-test-experiment-result.md`; step 4 (`result.md`) writes it anew from
+this comparison.

@@ -6,7 +6,7 @@
 //! the user had signed in to already, and one in the browser), a change
 //! Claude Code refuses, what is done told to a conversation's own Claude
 //! Code too, and the provider chosen at its head. And Codex's, chosen
-//! last in that menu: listed from a Codex of the sheet's own, one reached
+//! second in that menu: listed from a Codex of the sheet's own, one reached
 //! again, one signed in to in the browser, nothing of how they are
 //! reached shown, and a conversation's own Codex told.
 
@@ -459,7 +459,7 @@ pub fn codex() {
     );
     ui.key("escape");
 
-    // Where it may, it is the last row, under those that were there.
+    // Where it may, it is the second row, between Claude Code and Ollama.
     ui.assistant(|assistant, _, _| {
         assistant.set_codex_program("/bin/sh", &["-c", CODEX_SERVERS]);
     });
@@ -467,11 +467,11 @@ pub fn codex() {
     ui.key("enter");
     assert_eq!(
         ui.assistant(|assistant, _, _| assistant.servers_providers()),
-        [Provider::Claude, Provider::Ollama, Provider::Codex]
+        [Provider::Claude, Provider::Codex, Provider::Ollama]
     );
     ui.click(PROVIDER.0, PROVIDER.1);
     ui.screenshot("providers");
-    ui.click(PROVIDER.0 + 40., PROVIDER.1 + 4. + 26. * 2.5);
+    ui.click(PROVIDER.0 + 40., PROVIDER.1 + 4. + 26. * 1.5);
     assert_eq!(
         ui.assistant(|assistant, _, _| assistant.servers_provider()),
         Some(Provider::Codex)

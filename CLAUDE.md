@@ -21,6 +21,7 @@ NORMA_UI_ONLY=assistant cargo test --test ui   # only scenarios named so
 cargo clippy --all-targets        # must be clean
 cargo fmt
 scripts/bundle.sh [--install]     # macOS: target/release/Norma.app
+scripts/model-test.sh [--yes] [step...]   # the model test from a terminal
 ```
 
 Run `cargo fmt`, `cargo clippy --all-targets`, `cargo test` and
@@ -716,9 +717,28 @@ both (`default-members`).
   the report's shape, what to check), a file for each prompt,
   `run-opus.md` (run 1), `run-norma.md` (run 2), `run-codex.md` (run 3,
   optional: pasted into a new conversation with Codex's strongest
-  model) and `compare.md` (step 3: two runs, or three when run 3's
-  report and export are there), and
-  `model-test-experiment-result.md` (the short result of the test).
+  model), `compare.md` (step 3: two runs, or three when run 3's
+  report and export are there) and `result.md` (step 4: rewrites
+  `model-test-experiment-result.md`, the short result of the test).
+  `scripts/model-test.sh` runs all of it from a terminal, the words of
+  each model shown as they come (`opus`, `norma`, `codex`, `export`,
+  `compare`, `result`; none is all): `claude -p` on Opus for run 1 and
+  steps 3 and 4 (only reading, subagents and writing under
+  `investigations/` allowed), `codex exec --json` in the
+  `workspace-write` sandbox for run 3, both through
+  `.claude/skills/model-test-run/stream.py`, which shows them and keeps
+  each run as a chat of Norma's would be; and for run 2
+  `crates/model/examples/orchestrate.rs`, Norma's orchestrator without
+  the window: a `Session` of `Provider::Orchestrator` with the setup
+  ORCHESTRATION keeps (`--setup` for another), the models each provider
+  offers asked as the panel asks them, the plan run as soon as it is
+  made, what the run changed applied (`integrate::apply`; `--no-apply`
+  not), what workers ask asked on the terminal (`--yes` allows all but
+  secrets, which are refused with no terminal), its copies in a temp
+  folder of its own (never Norma's, which the app clears as it
+  starts), and the conversation kept by `chats::Store` (`--chats`).
+  The script keeps its runs in `investigations/.model-test/chats` and
+  exports them from there (`NORMA_CHATS`), with each step's log.
   Their reports go to `investigations/`, which git ignores, with
   each run's conversation and figures, written there from disk by
   `.claude/skills/model-test-export/` (`opus`, `norma`, `codex`, or
@@ -1207,7 +1227,7 @@ both (`default-members`).
 - **A provider that is missing is not offered**: not in the menu of
   models, the menus of the orchestration sheet's places, its side
   (`orchestration_sides`), its row under RUNNING AT ONCE (Ollama's
-  CONTEXT and TIME LIMIT with it), nor the servers sheet's menu of
+  CONTEXT and TIME LIMIT with it; Codex's only where `codex_listed`), nor the servers sheet's menu of
   providers (`servers_providers`; with Claude Code missing the sheet
   opens on Ollama's and starts nothing). A conversation in which nothing
   was said goes to the first that is there (Claude Code, Codex, Ollama:
@@ -1232,10 +1252,12 @@ both (`default-members`).
 - **Codex is a third provider, `Provider::Codex`**, a conversation's
   (`Provider::CHAT`) and, only where the user chose one of its models
   for a place of the setup, a run's worker. `Provider::ALL` stays the
-  two the setup's rows (RUNNING AT ONCE) list, so they do not list
-  Codex: its own count of tasks at once is on the sheet's Codex side.
-  The servers' menu of providers lists Codex after them, only where
-  `codex_listed`. A Codex worker is started by the
+  two; the Norma side's RUNNING AT ONCE lists Codex's row after them
+  (`orchestration_at_once_rows`: Claude Code, Ollama, then "Codex
+  tasks" where `codex_listed`), the only limit Norma puts on Codex:
+  its own conversations are not limited. The servers' menu of
+  providers is in the order of the names, Claude Code, Codex (only
+  where `codex_listed`), Ollama. A Codex worker is started by the
   run with `Options::codex_program` (a stand-in for tests; the run's
   own `program` is Claude Code's), in the task's copy, never given
   `writes` or `tools`; Norma sets neither its approvals nor its
@@ -1522,9 +1544,9 @@ both (`default-members`).
   provider and opens a menu of them (`choose_servers_provider`; the
   menu is the sheet's own, `deferred`, put away by a press anywhere in
   the sheet, not in `menu_is_open`): Ollama runs none, and the sheet
-  says so, starting nothing. Codex is its last row, only where
-  `codex_listed`, so the rows above stay where they are clicked; the
-  sheet opens on it when Claude Code is missing.
+  says so, starting nothing. The rows are Claude Code, Codex (only
+  where `codex_listed`) and Ollama; the sheet opens on Claude Code,
+  else on Codex where listed, else on Ollama.
 - **The setup of the orchestrator is a sheet like the servers'**
   (`assistant/orchestration.rs`): ORCHESTRATION, a row under MCP
   SERVERS and over the line and Agents (`render_orchestration_entry`,
@@ -1602,8 +1624,8 @@ both (`default-members`).
   looked at.` where it may not be asked, `Asking Codex…`, why it
   failed, or `Installed · N models`), MODELS (each with its note and
   its levels of effort; to be chosen on the Norma side, which says so),
-  RUNNING AT ONCE (the − and + of `Provider::Codex`, as the Norma
-  side's rows), and a note on what Norma leaves to Codex. No list of
+  and a note on what Norma leaves to Codex (its count of tasks at
+  once is on the Norma side, clicked there in `codex_side`). No list of
   Codex subagents: nothing here reads them. **The menu of a place on
   the Norma side ends with Codex's section** (`models_rows`; only where
   `codex_listed`, after Ollama's, so the rows others click stay); a
@@ -2414,6 +2436,18 @@ The first click of a double click follows the link. The model chosen, the panel'
 - Model test: the export of run 3 (Codex) was tried only on real
   threads that were not runs and on a made-up run; how Codex's agents'
   threads are linked to the run's is a guess at the format.
+  `scripts/model-test.sh` was only run with `--dry-run`: no real step
+  was made from it. The `orchestrate` example was run to its end only
+  against a stand-in for Claude Code (a plan of a look and a task that
+  writes a file git ignores, applied). `stream.py` was fed lines written
+  by hand in the shapes of `claude -p --output-format stream-json` and
+  `codex exec --json` (the latter's names of events and items are from
+  memory of its format, not read from this Codex), and run 1's export
+  from such a chat read a real session's figures; whether a `codex exec`
+  thread's rollout holds the prompt as `export.py` looks for it is not
+  known. Whether `--allowedTools` rules such as
+  `Bash(mkdir -p investigations:*)` and `Write(investigations/**)` let
+  the runs do what they need, and no more, was not tried.
 - MCP servers: Codex's are listed as they are in the sheet's own
   ephemeral thread; none can be turned off or on (no way that keeps to
   the folder; the global `config.toml` is left alone); Reconnect

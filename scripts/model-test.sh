@@ -1,0 +1,199 @@
+#!/usr/bin/env bash
+# The model test (playground/orchestration/) from a terminal, start to end:
+# run 1 (Opus with subagents), run 2 (Norma's orchestrator), run 3 (Codex),
+# the export of each, step 3 (compare.md) and step 4 (result.md, which
+# rewrites model-test-experiment-result.md). What each model says is shown
+# as it comes.
+#
+#   scripts/model-test.sh [options] [step...]
+#
+# Steps, in the order they run whatever order they are given in:
+#   opus     run 1: `claude -p` on Opus, the block of run-opus.md
+#   norma    run 2: Norma's orchestrator without the window
+#            (crates/model/examples/orchestrate.rs), the block of
+#            run-norma.md, planned, run and applied, with the setup the
+#            ORCHESTRATION sheet keeps
+#   codex    run 3: `codex exec` (workspace-write sandbox, subagents on),
+#            the block of run-codex.md
+#   export   .claude/skills/model-test-export/export.py of the runs made
+#   compare  step 3: `claude -p` on Opus, the block of compare.md
+#   result   step 4: `claude -p` on Opus, the block of result.md
+# With none: all of them (codex only where Codex is installed).
+#
+# Options:
+#   --yes                 allow what run 2's workers ask (Bash above all)
+#                         without asking; never what may hold secrets
+#   --codex-model MODEL   run 3's model (Codex's default without)
+#   --codex-effort LEVEL  run 3's effort, e.g. xhigh (Codex's own without)
+#   --planner MODEL       run 2's planner (the setup's without)
+#   --dry-run             say what would be run, run nothing
+#
+# The runs' conversations are kept in investigations/.model-test/chats
+# (not among Norma's own), and the export reads them from there
+# (NORMA_CHATS); each run's terminal output goes to
+# investigations/.model-test/<date>-<step>.log as well. Everything lands in
+# investigations/, which git ignores.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+cd "$ROOT"
+SKILLS=.claude/skills
+TEST=playground/orchestration
+WORK=investigations/.model-test
+CHATS="$WORK/chats"
+DATE="$(date +%F)"
+
+YES=""
+CODEX_MODEL=""
+CODEX_EFFORT=""
+PLANNER=""
+DRY=""
+STEPS=()
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --yes) YES=1 ;;
+    --codex-model) CODEX_MODEL="$2"; shift ;;
+    --codex-effort) CODEX_EFFORT="$2"; shift ;;
+    --planner) PLANNER="$2"; shift ;;
+    --dry-run) DRY=1 ;;
+    -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    opus|1) STEPS+=(opus) ;;
+    norma|orchestrator|2) STEPS+=(norma) ;;
+    codex|3) STEPS+=(codex) ;;
+    export|compare|result) STEPS+=("$1") ;;
+    *) echo "Not a step or option: $1 (see --help)" >&2; exit 64 ;;
+  esac
+  shift
+done
+
+codex_program() {
+  command -v codex 2>/dev/null && return
+  local app=/Applications/Codex.app/Contents/Resources/codex-cli/bin/codex
+  [ -x "$app" ] && echo "$app"
+}
+CODEX="$(codex_program || true)"
+
+if [ ${#STEPS[@]} -eq 0 ]; then
+  STEPS=(opus norma)
+  if [ -n "$CODEX" ]; then STEPS+=(codex); else echo "Codex is not installed: run 3 is left out."; fi
+  STEPS+=(export compare result)
+fi
+wants() { local s; for s in "${STEPS[@]}"; do [ "$s" = "$1" ] && return 0; done; return 1; }
+
+say() { printf '\n\033[1;35m==== %s ====\033[0m\n' "$*"; }
+run() {
+  # Shows the command; runs it unless dry.
+  printf '\033[2m$ %s\033[0m\n' "$*"
+  [ -n "$DRY" ] || "$@"
+}
+
+mkdir -p "$WORK" "$CHATS"
+export NORMA_CHATS="$ROOT/$CHATS"
+block() { python3 -I "$SKILLS/model-test-run/block.py" "$1"; }
+
+# The tools a `claude -p` step may use without asking (anything else is
+# refused, there being nobody to ask): reading, its subagents, and writing
+# under investigations/.
+READ_TOOLS="Read,Glob,Grep,Agent,Task,TodoWrite,Bash(ls:*),Bash(grep:*),Bash(rg:*),Bash(wc:*),Bash(date:*),Bash(mkdir -p investigations:*)"
+WRITE_REPORTS="Edit(investigations/**),Write(investigations/**)"
+
+# claude -p on Opus with the block of $1 as its prompt; more tools in $3.
+claude_step() {
+  local file="$1" log="$2" tools="$3" keep="${4:-}"
+  local prompt="$WORK/prompt-$(basename "$file" .md).txt"
+  block "$file" > "$prompt"
+  local keep_args=()
+  [ -n "$keep" ] && keep_args=(--keep "$CHATS" --prompt "$prompt")
+  printf '\033[2m$ claude -p --model opus --output-format stream-json --verbose --allowedTools %s < %s\033[0m\n' "$tools" "$prompt"
+  [ -n "$DRY" ] && return 0
+  # One argument a rule: some have spaces in them.
+  local rules=()
+  IFS=, read -r -a rules <<< "$tools"
+  claude -p --model opus --output-format stream-json --verbose \
+      --allowedTools "${rules[@]}" < "$prompt" \
+    | python3 -I "$SKILLS/model-test-run/stream.py" claude ${keep_args[@]+"${keep_args[@]}"} \
+    | tee "$log"
+  local status=("${PIPESTATUS[@]}")
+  [ "${status[0]}" -eq 0 ] && [ "${status[1]}" -eq 0 ]
+}
+
+FAILED=()
+step() {
+  # Runs step $1 (a function), going on to the next if it fails.
+  local name="$1"; shift
+  if ! "$@"; then
+    printf '\033[1;31m%s failed\033[0m\n' "$name"
+    FAILED+=("$name")
+  fi
+}
+
+run_opus() {
+  say "Run 1: Opus with subagents ($TEST/run-opus.md)"
+  claude_step "$TEST/run-opus.md" "$WORK/$DATE-run1.log" "$READ_TOOLS,$WRITE_REPORTS" keep
+}
+
+run_norma() {
+  say "Run 2: Norma's orchestrator ($TEST/run-norma.md)"
+  echo "The setup is ORCHESTRATION's, as the sheet in Norma keeps it."
+  run cargo build --release -q -p norma-model --example orchestrate
+  local prompt="$WORK/prompt-run-norma.txt"
+  block "$TEST/run-norma.md" > "$prompt"
+  local args=(--folder "$ROOT" --chats "$CHATS")
+  [ -n "$YES" ] && args+=(--yes)
+  [ -n "$PLANNER" ] && args+=(--planner "$PLANNER")
+  printf '\033[2m$ target/release/examples/orchestrate %s %s\033[0m\n' "${args[*]}" "$prompt"
+  [ -n "$DRY" ] && return 0
+  target/release/examples/orchestrate "${args[@]}" "$prompt" 2>&1 | tee "$WORK/$DATE-run2.log"
+  return "${PIPESTATUS[0]}"
+}
+
+run_codex() {
+  say "Run 3: Codex ($TEST/run-codex.md)"
+  if [ -z "$CODEX" ]; then echo "Codex is not installed."; return 1; fi
+  local prompt="$WORK/prompt-run-codex.txt"
+  block "$TEST/run-codex.md" > "$prompt"
+  local args=(exec --json -C "$ROOT" --sandbox workspace-write --subagents)
+  [ -n "$CODEX_MODEL" ] && args+=(--model "$CODEX_MODEL")
+  [ -n "$CODEX_EFFORT" ] && args+=(-c "model_reasoning_effort=\"$CODEX_EFFORT\"")
+  printf '\033[2m$ codex %s - < %s\033[0m\n' "${args[*]}" "$prompt"
+  [ -n "$DRY" ] && return 0
+  "$CODEX" "${args[@]}" - < "$prompt" \
+    | python3 -I "$SKILLS/model-test-run/stream.py" codex --keep "$CHATS" --prompt "$prompt" \
+    | tee "$WORK/$DATE-run3.log"
+  local status=("${PIPESTATUS[@]}")
+  [ "${status[0]}" -eq 0 ] && [ "${status[1]}" -eq 0 ]
+}
+
+run_export() {
+  say "Export"
+  local runs=()
+  wants opus && runs+=(opus)
+  wants norma && runs+=(norma)
+  wants codex && runs+=(codex)
+  # With no run among the steps, every run kept here.
+  run python3 -I "$SKILLS/model-test-export/export.py" ${runs[@]+"${runs[@]}"}
+}
+
+run_compare() {
+  say "Step 3: compare ($TEST/compare.md)"
+  claude_step "$TEST/compare.md" "$WORK/$DATE-compare.log" \
+    "$READ_TOOLS,$WRITE_REPORTS,Bash(python3 -I .claude/skills/model-test-export/export.py:*)"
+}
+
+run_result() {
+  say "Step 4: the short result ($TEST/result.md)"
+  claude_step "$TEST/result.md" "$WORK/$DATE-result.log" \
+    "$READ_TOOLS,Edit($TEST/model-test-experiment-result.md),Write($TEST/model-test-experiment-result.md)"
+}
+
+for s in opus norma codex export compare result; do
+  wants "$s" && step "$s" "run_$s"
+done
+
+say "Done"
+ls -1 investigations/ 2>/dev/null | grep "^$DATE" || true
+if [ ${#FAILED[@]} -gt 0 ]; then
+  echo "Failed: ${FAILED[*]}"
+  exit 1
+fi
+echo "Check by hand what $TEST/test-scenario.md lists at its end (git status above all)."

@@ -310,14 +310,16 @@ impl AssistantPanel {
         self.servers.as_ref().filter(|sheet| sheet.chat == shown)
     }
 
-    /// The providers the sheet's menu of them offers: those set up, and
-    /// Codex last where it may be asked, so the rows above stay where
-    /// they are.
+    /// The providers the sheet's menu of them offers: those set up, in
+    /// the order of their names: Claude Code, Codex (where it may be
+    /// asked), Ollama.
     pub fn servers_providers(&self) -> Vec<Provider> {
-        Provider::ALL
+        [Provider::Claude, Provider::Codex, Provider::Ollama]
             .into_iter()
-            .filter(|provider| !self.is_missing(*provider))
-            .chain(self.codex_listed().then_some(Provider::Codex))
+            .filter(|provider| match provider {
+                Provider::Codex => self.codex_listed(),
+                _ => !self.is_missing(*provider),
+            })
             .collect()
     }
 

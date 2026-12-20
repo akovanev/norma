@@ -17,6 +17,8 @@ git ignores.
   - `run-codex.md` — run 3 (optional), Codex in a Norma conversation.
   - `compare.md` — step 3, the figures filled in and the runs compared (two,
     or three when run 3's report and export are there).
+  - `result.md` — step 4, `model-test-experiment-result.md` rewritten from
+    the comparison.
   - `model-test-experiment-result.md` — the short result of the last test.
 
 ## Commands
@@ -33,6 +35,7 @@ several, or one out of range, it lists the blocks and does nothing.
 /model-test-run @playground/orchestration/run-norma.md
 /model-test-run @playground/orchestration/run-codex.md
 /model-test-run @playground/orchestration/compare.md
+/model-test-run @playground/orchestration/result.md
 ```
 
 - Run 1 is to be typed as the first message of a new conversation on Opus,
@@ -79,7 +82,33 @@ is real. With no files, every report in `investigations/`.
 It is not step 3 (`compare.md`): that one fills the `(step 3)` places of the
 reports of one test and writes `<date>-comparison.md`.
 
-## The order of a test
+## The whole test from a terminal
+
+```sh
+scripts/model-test.sh [--yes] [--codex-model M] [--codex-effort E] [--planner M] [--dry-run] [step...]
+```
+
+Runs every step one after another, each model's words shown as they come
+(and kept in `investigations/.model-test/<date>-<step>.log`): run 1 with
+`claude -p` on Opus, run 2 with Norma's orchestrator without the window
+(`cargo run --release -p norma-model --example orchestrate`: planned, run
+and applied, with the setup the ORCHESTRATION sheet keeps), run 3 with
+`codex exec` (where Codex is installed), the export, step 3 and step 4.
+Steps are `opus`, `norma`, `codex`, `export`, `compare`, `result` (or `1`,
+`2`, `3`); with none, all. What run 2's workers ask leave for is asked on
+the terminal (`y`, `n`, `a` for all from now on); `--yes` allows it all but
+what may hold secrets. Set ORCHESTRATION in Norma first, as `run-norma.md`
+says: run 2 takes the setup as it is kept.
+
+The runs' conversations are kept in `investigations/.model-test/chats`, not
+among Norma's, and the export reads them there (`NORMA_CHATS`); the figures
+come from Claude Code's and Codex's own records, as for runs made in Norma.
+`claude -p` may use only what reads, its subagents and writing under
+`investigations/` (step 4: the result file); anything else it is refused.
+Run 3 writes in the `workspace-write` sandbox, its approvals as Codex has
+them for `exec`.
+
+## The order of a test by hand
 
 1. `/model-test-run @playground/orchestration/run-opus.md` in a new
    conversation on Opus; when it is done, `/model-test-export 1` elsewhere.
@@ -92,7 +121,9 @@ reports of one test and writes `<date>-comparison.md`.
    write; `/model-test-export codex`.
 4. `/model-test-run @playground/orchestration/compare.md` in a new
    conversation on Opus.
-5. Check by hand what `test-scenario.md` lists at its end.
+5. `/model-test-run @playground/orchestration/result.md` in a new
+   conversation on Opus: `model-test-experiment-result.md` rewritten.
+6. Check by hand what `test-scenario.md` lists at its end.
 
 The reports keep their names (`<date>-run1-opus.md`,
 `<date>-run2-orchestrator.md`, `<date>-run3-codex.md`), which the scripts read.

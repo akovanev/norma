@@ -76,3 +76,9 @@ test the files of an earlier one (same date) are replaced; copy those to keep.
 A file of the same name is replaced. Nothing else is written.
 
 The same script can be run in Norma's terminal panel, with no model at all.
+
+`scripts/model-test.sh` runs it with `NORMA_CHATS` set to
+`investigations/.model-test/chats`, where its runs are kept (run 1 and 3 by
+`model-test-run/stream.py`, run 2 by the `orchestrate` example): there the
+conversations are looked for instead of Norma's own, the figures still
+read from Claude Code's and Codex's records.

@@ -36,6 +36,11 @@ the tasks it needs: the prompt below need not say so.
 
 ## The run
 
+From a terminal, `scripts/model-test.sh norma` runs this block with the
+same orchestrator and setup, without the window (planned, run and applied,
+the words of the planner and each task shown as they come), and keeps the
+conversation where `scripts/model-test.sh export` finds it. In Norma:
+
 The block starts with `/orchestrate`, so it goes to Norma, not to a Claude
 Code conversation. In any Claude Code conversation type
 

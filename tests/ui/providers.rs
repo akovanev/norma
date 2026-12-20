@@ -138,7 +138,7 @@ pub fn one_not_set_up_is_not_offered() {
         ui.assistant(|assistant, _, _| assistant.models_are_settled())
     });
     let at_once = ui.assistant(|assistant, _, _| assistant.orchestration_at_once_rows());
-    assert_eq!(at_once, [Provider::Claude]);
+    assert_eq!(at_once, [Provider::Claude, Provider::Codex]);
     // Simple tasks, Ollama's as Norma starts, are Claude Code's.
     assert_eq!(
         rows(&mut ui).unwrap()[1],
@@ -180,8 +180,7 @@ pub fn one_not_set_up_is_not_offered() {
             "Integrator · GPT-6-Luna · GPT-5.6-Luna",
         ]
     );
-    // No Claude Code side, and no row under RUNNING AT ONCE (Codex's is
-    // on its own side).
+    // No Claude Code side, and only Codex's row under RUNNING AT ONCE.
     let sides = ui.assistant(|assistant, _, _| assistant.orchestration_sides());
     assert_eq!(sides, [SheetSide::Norma, SheetSide::Codex]);
     ui.assistant(|assistant, _, cx| assistant.show_orchestration_side(SheetSide::Claude, cx));
@@ -190,8 +189,7 @@ pub fn one_not_set_up_is_not_offered() {
         Some(SheetSide::Norma)
     );
     assert!(
-        ui.assistant(|assistant, _, _| assistant.orchestration_at_once_rows())
-            .is_empty()
+        ui.assistant(|assistant, _, _| assistant.orchestration_at_once_rows()) == [Provider::Codex]
     );
     let (x, y) = place_of(Work::Medium, Which::Fallback);
     ui.click(x, y);

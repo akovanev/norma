@@ -12,11 +12,16 @@ reports look; the prompts are in files of their own, each run as it is with
 | Run 2 | `run-norma.md` | Norma's orchestrator (the skill puts it on the clipboard) |
 | Run 3 (optional) | `run-codex.md` | a new conversation with Codex's strongest model in Norma (the skill puts it on the clipboard) |
 | Step 3 | `compare.md` | a new Claude Code conversation on Opus |
+| Step 4 | `result.md` | a new Claude Code conversation on Opus |
+
+Or all of it from a terminal, each model's words shown as they come:
+`scripts/model-test.sh` (see `../help.md`), where run 2 is Norma's
+orchestrator run without the window, with the same setup.
 
 After each run, export its conversation (`/model-test-export opus`, `norma`
 or `codex`; `1`, `2`, `3` are the same) from anywhere but that run's own
 conversation. The short result of the last test
-is in `model-test-experiment-result.md`.
+is in `model-test-experiment-result.md`, which step 4 (`result.md`) writes.
 
 ## 1. Purpose
 

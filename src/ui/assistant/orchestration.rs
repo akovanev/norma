@@ -107,7 +107,8 @@ const CODEX_INTRO: &str = "Codex, as it is installed here: its models and its ta
 /// What the Codex side says last: what Norma does not do for Codex.
 const CODEX_NOTE: &str = "Codex asks as your own Codex settings say: Norma sets neither \
     its approvals nor its sandbox, so what a task of a run asks leave for is \
-    asked of you. Norma gives it no subagents.";
+    asked of you. Norma gives it no subagents. How many of its tasks run at once \
+    is set on the Norma side; its own conversations are not limited by Norma.";
 /// What the Claude Code side means, under its intro once its link is
 /// clicked: no plan, no Run,
 /// and the conversation's own model is not the subagents'.
@@ -304,11 +305,13 @@ impl AssistantPanel {
     }
 
     /// The providers with a row under RUNNING AT ONCE on the Norma side:
-    /// those set up. Ollama's CONTEXT and TIME LIMIT are there with its.
+    /// those set up, and Codex last where it may be asked. Ollama's
+    /// CONTEXT and TIME LIMIT are there with its.
     pub fn orchestration_at_once_rows(&self) -> Vec<Provider> {
         Provider::ALL
             .into_iter()
             .filter(|provider| !self.is_missing(*provider))
+            .chain(self.codex_listed().then_some(Provider::Codex))
             .collect()
     }
 
@@ -1119,7 +1122,7 @@ impl AssistantPanel {
                 .child(reset)
                 .children(failure),
             SheetSide::Claude => self.render_claude_side(cx).children(failure),
-            SheetSide::Codex => self.render_codex_side(cx).children(failure),
+            SheetSide::Codex => self.render_codex_side().children(failure),
         };
         let menu = choosing.map(|choosing| self.render_models_menu(choosing, cx));
         div()
@@ -1665,9 +1668,9 @@ impl AssistantPanel {
     }
 
     /// The Codex side: whether Codex is there, the models it offers (to
-    /// be chosen for a place on the Norma side), how many of its tasks
-    /// run at once, and what Norma leaves to it.
-    fn render_codex_side(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+    /// be chosen for a place on the Norma side) and what Norma leaves to
+    /// it. How many of its tasks run at once is on the Norma side.
+    fn render_codex_side(&self) -> Stateful<Div> {
         let theme = theme();
         let heading = |name: &'static str, place: &'static str| {
             div()
@@ -1767,8 +1770,6 @@ impl AssistantPanel {
                 "choose one for a place on the Norma side",
             ))
             .children(models)
-            .child(heading("RUNNING AT ONCE", ""))
-            .child(self.render_at_once_row(Provider::Codex, cx))
             .child(
                 div()
                     .px(px(SIDE))

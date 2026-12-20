@@ -1,6 +1,6 @@
 ---
 name: model-test-run
-description: Run the prompt block of a model-test file (playground/orchestration/run-opus.md, run-norma.md, run-codex.md, compare.md) in this conversation, as if it was pasted. Use when the user types /model-test-run <file> [N], for example /model-test-run @playground/orchestration/run-opus.md (N only for a file of several blocks).
+description: Run the prompt block of a model-test file (playground/orchestration/run-opus.md, run-norma.md, run-codex.md, compare.md, result.md) in this conversation, as if it was pasted. Use when the user types /model-test-run <file> [N], for example /model-test-run @playground/orchestration/run-opus.md (N only for a file of several blocks).
 ---
 
 # Run a prompt of the model test
@@ -11,7 +11,12 @@ path is dropped (it only completes file names). A prompt block is a fence of
 four backticks and `text`; a file of one block needs no number, and N is the
 Nth block of a file of several. The files of the model test
 (`playground/orchestration/`) have one each: `run-opus.md` (run 1),
-`run-norma.md` (run 2), `run-codex.md` (run 3), `compare.md` (step 3).
+`run-norma.md` (run 2), `run-codex.md` (run 3), `compare.md` (step 3),
+`result.md` (step 4).
+
+`stream.py` beside this file is not for this skill: `scripts/model-test.sh`
+pipes `claude -p` and `codex exec` through it, to show their words as they
+come and keep the run as a chat of Norma's for the export.
 
 ## Steps
 

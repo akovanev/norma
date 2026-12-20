@@ -133,6 +133,8 @@ impl AssistantPanel {
         // The sheet of MCP servers asks a Claude Code in this folder.
         self.servers = None;
         self.orchestration = None;
+        self.search = None;
+        self.pending_reveal = None;
         // What was allowed was allowed while this was open, and the
         // commands said were this folder's.
         self.leave.forget();
@@ -193,6 +195,7 @@ impl AssistantPanel {
             provider: chat.provider,
             model: chat.model.clone(),
             effort: chat.effort.clone(),
+            subagents: chat.subagents,
             resume: chat.resume.clone(),
             created: chat.created,
             updated: chat.updated,
@@ -351,6 +354,7 @@ impl AssistantPanel {
         chat.provider = kept.provider;
         chat.model = kept.model;
         chat.effort = kept.effort;
+        chat.subagents = kept.subagents;
         chat.resume = kept.resume;
         chat.created = kept.created;
         chat.updated = kept.updated;

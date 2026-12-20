@@ -32,6 +32,10 @@ use crate::{
 /// The most conversations listed for a workspace, the newest first.
 pub const MOST_LISTED: usize = 200;
 
+fn is_false(value: &bool) -> bool {
+    !value
+}
+
 /// A conversation as it is kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Chat {
@@ -46,6 +50,10 @@ pub struct Chat {
     /// How hard the model was told to think, if it was told.
     #[serde(default)]
     pub effort: Option<String>,
+    /// Whether each message asked it to prefer subagents; kept only
+    /// when on.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub subagents: bool,
     /// What the provider goes on with the conversation by, for one that
     /// keeps it (Claude Code's session).
     #[serde(default)]
@@ -333,6 +341,7 @@ mod tests {
                 efforts: vec!["low".to_string(), "high".to_string()],
             }),
             effort: Some("high".to_string()),
+            subagents: true,
             resume: Some("session-1".to_string()),
             created: updated,
             updated,

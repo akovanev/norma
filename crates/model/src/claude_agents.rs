@@ -347,6 +347,34 @@ pub fn agents_json(agents: &[NormaAgent]) -> Option<String> {
     (!all.is_empty()).then(|| Value::Object(all).to_string())
 }
 
+/// What is added to a message to Claude Code while the conversation
+/// prefers subagents: a request, not a guarantee. With `norma_on`
+/// (Norma's subagents are given) it names them.
+pub fn prefer_hint(norma_on: bool) -> String {
+    let mut hint = String::from(
+        "(Where the work splits into independent parts, hand them to subagents with the \
+         Agent tool, several in one message so they run in parallel; do small things yourself.",
+    );
+    if norma_on {
+        hint.push_str(
+            " Prefer norma-look for reading, norma-simple for small changes, \
+             norma-medium and norma-hard for the rest.",
+        );
+    }
+    hint.push(')');
+    hint
+}
+
+/// `text` with `hint` after it, a blank line between. A command (a
+/// message that starts with `/`) and an empty message are left as they
+/// are, as is one with no hint.
+pub fn with_hint(text: &str, hint: &str) -> String {
+    if hint.is_empty() || text.trim().is_empty() || text.trim_start().starts_with('/') {
+        return text.to_string();
+    }
+    format!("{text}\n\n{hint}")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -548,5 +576,24 @@ mod tests {
         )
         .unwrap();
         assert_eq!(json["norma-hard"]["model"], "inherit");
+    }
+
+    #[test]
+    fn the_hint_names_norma_s_subagents_only_when_they_are_given() {
+        assert!(!prefer_hint(false).contains("norma-"));
+        assert!(prefer_hint(true).contains("norma-look"));
+        assert!(prefer_hint(true).starts_with('(') && prefer_hint(true).ends_with(')'));
+    }
+
+    #[test]
+    fn the_hint_goes_after_a_message_but_not_a_command() {
+        let hint = prefer_hint(false);
+        assert_eq!(with_hint("fix it", &hint), format!("fix it\n\n{hint}"));
+        assert_eq!(with_hint("/usage", &hint), "/usage");
+        assert_eq!(with_hint("  /model x", &hint), "  /model x");
+        assert_eq!(with_hint("", &hint), "");
+        assert_eq!(with_hint("fix it", ""), "fix it");
+        // A path in the middle is no command.
+        assert!(with_hint("see /tmp", &hint).ends_with(&hint));
     }
 }

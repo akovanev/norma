@@ -29,6 +29,8 @@ pub(crate) struct Spot(Rc<RefCell<Option<Painted>>>);
 struct Painted {
     /// Where the text starts, in the window.
     left: Pixels,
+    /// The middle of the field from top to bottom, in the window.
+    middle: Pixels,
     /// The whole text, laid out in the font and size it is drawn in.
     line: ShapedLine,
     /// The byte the caret is drawn at, and how wide: what comes after it
@@ -62,6 +64,12 @@ impl Spot {
         }
         Some(f32::from(x))
     }
+
+    /// The middle of the field from top to bottom, in the window. For
+    /// tests, which click there.
+    pub(crate) fn y_middle(&self) -> Option<f32> {
+        Some(f32::from(self.0.borrow().as_ref()?.middle))
+    }
 }
 
 /// An element as wide as nothing, to be the first child of a field, before
@@ -89,6 +97,7 @@ pub(crate) fn measure(spot: &Spot, field: &TextField, caret_width: f32) -> Canva
             let line = window.text_system().shape_line(text, size, &[run], None);
             *spot.0.borrow_mut() = Some(Painted {
                 left: bounds.origin.x,
+                middle: bounds.center().y,
                 line,
                 caret,
                 caret_width: px(caret_width),

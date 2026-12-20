@@ -213,6 +213,13 @@ pub(super) struct Spot {
     visible: Bounds<Pixels>,
 }
 
+impl Spot {
+    /// The part of the conversation it is a piece of.
+    pub fn part(&self) -> usize {
+        self.part
+    }
+}
+
 /// The pieces painted in the frame being shown. Emptied as the panel is
 /// drawn, filled as its texts are painted.
 pub(super) type Spots = Rc<RefCell<Vec<Spot>>>;

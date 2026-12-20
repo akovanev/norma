@@ -37,6 +37,7 @@ mod selecting;
 mod servers;
 mod source_control;
 mod splitting;
+mod subagents_toggle;
 mod svg;
 mod tabs;
 mod terminals;
@@ -377,6 +378,11 @@ fn main() {
         (
             "agents: how hard a model thinks, chosen beside it",
             agents::effort,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: Claude Code asked to prefer subagents, by a switch",
+            subagents_toggle::request,
         ),
         #[cfg(unix)]
         (

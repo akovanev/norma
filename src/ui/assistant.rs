@@ -23,6 +23,7 @@ mod plan;
 mod search;
 mod selection;
 mod servers;
+mod subagents;
 mod tab_menu;
 
 use std::{
@@ -286,6 +287,9 @@ struct Chat {
     /// How hard the model is told to think; `None` for as the provider
     /// has it set.
     effort: Option<String>,
+    /// Whether each message asks Claude Code to prefer subagents
+    /// (`subagents.rs`).
+    subagents: bool,
     /// The model the last turn ran on, as the provider names it.
     running: Option<String>,
     /// The tokens of the model's last call: what it read and wrote.
@@ -448,6 +452,8 @@ pub struct AssistantPanel {
     /// how hard it was told to think.
     chosen: Option<Model>,
     chosen_effort: Option<String>,
+    /// Whether the last conversation changed asked for subagents.
+    chosen_subagents: bool,
     /// Agents, under the sessions, shows what it lists.
     agents_open: bool,
     /// The agent chosen in a list of them: its conversation, and the
@@ -467,7 +473,7 @@ pub struct AssistantPanel {
     /// to scroll to once it is shown.
     search: Option<search::SearchSheet>,
     search_focus: FocusHandle,
-    pending_reveal: Option<(String, usize)>,
+    pending_reveal: Option<search::Reveal>,
     /// The sheet of the orchestrator's setup, open over the assistant
     /// (`orchestration.rs`), the keyboard focus it takes, and the setup
     /// with where it is kept.
@@ -559,6 +565,7 @@ impl AssistantPanel {
             mentions: attach::Mentions::default(),
             chosen: None,
             chosen_effort: None,
+            chosen_subagents: false,
             agents_open: false,
             agent_chosen: None,
             menu: None,
@@ -617,6 +624,7 @@ impl AssistantPanel {
                 .map_or(Provider::Claude, |model| model.provider),
             model: self.chosen.clone(),
             effort: self.chosen_effort.clone(),
+            subagents: self.chosen_subagents,
             running: None,
             tokens: 0,
             agents: Agents::default(),
@@ -1241,6 +1249,10 @@ impl AssistantPanel {
             text: text.clone().into(),
             pictures,
         });
+        // While the conversation prefers subagents, what is sent has
+        // the request after it; what is shown and kept does not.
+        let text = self.sent_text(index, text);
+        let chat = &mut self.chats[index];
         chat.last_said = Some((text.clone(), images.clone()));
         chat.updated = chats::now();
         // What was just said is seen, wherever the list was scrolled to.
@@ -3309,7 +3321,8 @@ impl AssistantPanel {
                             .items_center()
                             .gap_1()
                             .child(model)
-                            .children(self.render_effort_button(chat, cx)),
+                            .children(self.render_effort_button(chat, cx))
+                            .children(self.render_subagents_button(chat, cx)),
                     )
                     .child(
                         div()
@@ -3606,7 +3619,13 @@ impl Render for AssistantPanel {
             .on_drop(cx.listener(|this, dragged: &DraggedFile, window, cx| {
                 this.drop_file(dragged, window, cx);
             }))
-            .child(self.render_header(cx));
+            .child(self.render_header(cx))
+            // The search of what was said is at the top, the conversation
+            // under it as ever.
+            .children(
+                (self.search_is_open() && self.shown().is_some())
+                    .then(|| self.render_search(window, cx)),
+            );
         if self.shown().is_none() {
             return panel;
         }
@@ -3622,10 +3641,6 @@ impl Render for AssistantPanel {
         });
         // The sheet of MCP servers is over the conversation, in place of
         // what was said and of the message.
-        // So is the search of what was said.
-        if self.search_is_open() {
-            return panel.child(self.render_search(window, cx)).children(menu);
-        }
         if self.shown_servers().is_some() {
             return panel.child(self.render_servers(window, cx)).children(menu);
         }

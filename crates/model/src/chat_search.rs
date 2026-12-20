@@ -32,6 +32,12 @@ pub struct Hit {
     /// A piece of its line, and where the words are in that piece.
     pub snippet: String,
     pub range: Range<usize>,
+    /// Where the words are in the whole text of the part.
+    pub at: Range<usize>,
+    /// Which place of its part it is, from 0, in the order they are in
+    /// the text: what is drawn of an answer is not its text (the marks
+    /// of Markdown are left out), so the place is told there by this.
+    pub nth: usize,
 }
 
 /// The places found in one conversation.
@@ -62,7 +68,11 @@ pub fn hits_in<'a>(
     let needle = Needle::new(query, Options::default());
     let mut more = false;
     'parts: for (part, mine, text) in texts {
+        let mut nth = 0;
         for line in text.lines() {
+            // Where the line starts in the text: `lines` leaves out `\r\n`
+            // as well as `\n`, so it is not the lengths added up.
+            let offset = line.as_ptr() as usize - text.as_ptr() as usize;
             let mut stop = false;
             needle.each_in(line, |range| {
                 if hits.len() == most {
@@ -70,13 +80,17 @@ pub fn hits_in<'a>(
                     stop = true;
                     return false;
                 }
+                let at = offset + range.start..offset + range.end;
                 let (snippet, range) = snippet_of(line, range);
                 hits.push(Hit {
                     part,
                     mine,
                     snippet,
                     range,
+                    at,
+                    nth,
                 });
+                nth += 1;
                 true
             });
             if stop {
@@ -180,6 +194,13 @@ mod tests {
         assert!(hits[0].mine && !hits[1].mine);
         assert_eq!(hits[0].snippet, "Where is the Parser?");
         assert_eq!(&hits[0].snippet[hits[0].range.clone()], "Parser");
+        // Where each is in its part's text, and which of the part it is.
+        assert_eq!(hits[0].at, 13..19);
+        assert_eq!(&texts[1].2[hits[2].at.clone()], "parser");
+        assert_eq!(
+            hits.iter().map(|hit| hit.nth).collect::<Vec<_>>(),
+            [0, 0, 1]
+        );
         let (hits, more) = hits_in(texts, "parser", 2);
         assert_eq!(hits.len(), 2);
         assert!(more);
@@ -197,6 +218,26 @@ mod tests {
     }
 
     #[test]
+    fn a_place_is_where_it_is_whatever_ends_the_lines() {
+        let text = "one\r\ntwo needle\r\n\r\nneedle and needle\nend";
+        let (hits, _) = hits_in([(3, false, text)], "NEEDLE", 10);
+        assert_eq!(hits.len(), 3);
+        for (nth, hit) in hits.iter().enumerate() {
+            assert_eq!(&text[hit.at.clone()], "needle");
+            assert_eq!(hit.nth, nth);
+            assert_eq!(hit.part, 3);
+        }
+        // Counted again in each part.
+        let (hits, _) = hits_in([(0, true, "needle"), (1, false, "a needle")], "needle", 10);
+        assert_eq!(
+            hits.iter()
+                .map(|hit| (hit.part, hit.nth))
+                .collect::<Vec<_>>(),
+            [(0, 0), (1, 0)]
+        );
+    }
+
+    #[test]
     fn every_start_of_a_text_is_searched() {
         let text = "Ünïcödé — ✓ ok\n  spaced   ä needle ä\u{3000}end";
         for end in 0..=text.len() {
@@ -208,6 +249,7 @@ mod tests {
                     assert!(hit.snippet.is_char_boundary(hit.range.start));
                     assert!(hit.snippet.is_char_boundary(hit.range.end));
                     assert!(hit.range.end <= hit.snippet.len());
+                    assert_eq!(&start[hit.at.clone()], &hit.snippet[hit.range.clone()]);
                 }
             }
         }

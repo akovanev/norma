@@ -5,6 +5,7 @@ pub mod agent;
 pub mod buffer;
 pub mod chat_export;
 pub mod chats;
+pub mod claude_agents;
 pub mod code_link;
 pub mod diff;
 pub mod file_icon;

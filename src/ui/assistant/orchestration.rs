@@ -7,20 +7,30 @@
 //! at once; how many minutes a model of Ollama's is given for one piece
 //! of work; and Reset to defaults.
 //!
+//! That is its Norma side. A switch in its head shows the other, Claude
+//! Code: whether a conversation of Claude Code's is given Norma's
+//! subagents (`model::claude_agents`), one for each kind of task, on the
+//! models the Norma side has for them; and the subagents defined for
+//! Claude Code in files, the folder's and the user's, each opened in the
+//! editor by a click, with New agent to make one from a template.
+//!
 //! Nothing runs from here: it only says what a run will use. Opening it
 //! asks the providers which models they have, and starts nothing else.
 //! A choice is kept as it is made, for the whole app, in a file beside
 //! the settings once `main.rs` says where (`use_orchestration`); nothing
 //! is changed until what was kept has been read.
 
-use std::{path::PathBuf, sync::Arc};
+use std::{
+    path::{Path, PathBuf},
+    sync::Arc,
+};
 
 use gpui::{
     AnyElement, ClickEvent, Context, Div, FocusHandle, FontWeight, KeyDownEvent, MouseButton,
     Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 
-use super::{AssistantPanel, ChatId, MENU_ROW_HEIGHT, Offers};
+use super::{AssistantEvent, AssistantPanel, ChatId, MENU_ROW_HEIGHT, Offers};
 use crate::{
     app::actions::{
         CloseFile, Copy, Cut, Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations,
@@ -28,6 +38,8 @@ use crate::{
     },
     model::{
         agent::{Model, Provider},
+        claude_agents::{self, Definition, NormaAgent, Scope},
+        code_link::Target,
         orchestration::{
             FEWEST_AT_ONCE, FEWEST_MINUTES, MINUTES_STEP, MOST_AT_ONCE, MOST_MINUTES, Offered,
             Pick, Setup, Slot, Store, Which, Work, context_above, context_below, is_offered,
@@ -72,12 +84,30 @@ pub const MINUTES_WIDTH: f32 = 60.;
 /// moved neither.
 /// Reset to defaults, under them, with the room over it.
 pub const RESET_ROW_HEIGHT: f32 = 44.;
+/// How wide each of the two buttons of the switch in the sheet's head
+/// is, Norma then Claude Code, left of its ×.
+pub const SIDE_SWITCH_WIDTH: f32 = 96.;
+/// How tall a row of a subagent is on the Claude Code side, and how
+/// wide the button that turns Norma's on and off, at the right end of
+/// the row under the heading NORMA'S SUBAGENTS.
+pub const CLAUDE_AGENT_ROW_HEIGHT: f32 = 40.;
+pub const AGENTS_TOGGLE_WIDTH: f32 = 48.;
 /// The room at either side of the sheet.
 const SIDE: f32 = 12.;
 /// The most a menu of models is tall before it scrolls.
 const MENU_MOST: f32 = 320.;
 /// What the sheet says it is for.
 const INTRO: &str = "A model for each kind of work, and one to take over when it can't.";
+const CLAUDE_INTRO: &str = "Subagents Claude Code may hand work to in a conversation.";
+
+/// Which side of the sheet is shown.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SheetSide {
+    /// Norma's own runs: a model for each kind of work.
+    Norma,
+    /// Claude Code's subagents.
+    Claude,
+}
 
 /// The setup, and where it is kept.
 pub(super) struct SetupKept {
@@ -115,6 +145,14 @@ pub(super) struct OrchestrationSheet {
     choosing: Option<Choosing>,
     /// The keyboard is to go to the sheet when it is next drawn.
     focus_pending: bool,
+    side: SheetSide,
+    /// The subagents defined in files, once read: read again each time
+    /// the Claude Code side is shown.
+    agents: Option<Vec<Definition>>,
+    /// Counts the readings, so that only the newest is taken.
+    reading: u64,
+    /// Why a new definition could not be made.
+    agents_failure: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -176,11 +214,13 @@ fn offered(offers: &Offers) -> Offered<'_> {
 impl AssistantPanel {
     // ---- What tests ask ----
 
-    /// The rows of the sheet, if it is open: `Planner · Opus 5.5 ·
+    /// The rows of the sheet, if it is open on the Norma side: `Planner · Opus 5.5 ·
     /// Sonnet 5.5`, a model not offered now marked `(not there)`, and no
     /// model `none`.
     pub fn orchestration_rows(&self) -> Option<Vec<String>> {
-        self.shown_orchestration()?;
+        if self.shown_orchestration()?.side != SheetSide::Norma {
+            return None;
+        }
         Some(
             Work::ALL
                 .iter()
@@ -355,6 +395,171 @@ impl AssistantPanel {
         self.change_setup(|setup| *setup = Setup::default(), cx);
     }
 
+    // ---- Claude Code's subagents ----
+
+    /// Lists the user's own subagents from `folder` (`~/.claude/agents`).
+    /// Only `main.rs` says where, so the UI test never reads the user's.
+    pub fn use_claude_agents(&mut self, folder: Option<PathBuf>) {
+        self.user_agents = folder;
+    }
+
+    /// Which side of the sheet is shown, if it is open.
+    pub fn orchestration_side(&self) -> Option<SheetSide> {
+        Some(self.shown_orchestration()?.side)
+    }
+
+    /// Norma's subagents as the setup has them now.
+    fn norma_agents(&self) -> Vec<NormaAgent> {
+        claude_agents::norma_agents(
+            &self.orchestration_kept.setup,
+            offered(&self.claude),
+            offered(&self.ollama),
+        )
+    }
+
+    /// What a conversation of Claude Code's is given as `--agents` as it
+    /// is started: Norma's subagents, where the setup says so.
+    pub(super) fn norma_agents_json(&self) -> Option<String> {
+        if !self.orchestration_kept.setup.claude_agents() {
+            return None;
+        }
+        claude_agents::agents_json(&self.norma_agents())
+    }
+
+    /// Norma's subagents as the sheet lists them, if it is open on the
+    /// Claude Code side: `norma-simple · Haiku 5.5 (fallback)`, and
+    /// `none` for one with no model of Claude Code's.
+    pub fn norma_agent_rows(&self) -> Option<Vec<String>> {
+        (self.orchestration_side()? == SheetSide::Claude).then(|| {
+            self.norma_agents()
+                .iter()
+                .map(|agent| format!("{} · {}", agent.name(), model_of(agent)))
+                .collect()
+        })
+    }
+
+    /// The subagents defined in files, as the sheet lists them, once
+    /// read, if it is open on the Claude Code side: `reviewer · sonnet ·
+    /// Read, Grep · folder`.
+    pub fn claude_agent_rows(&self) -> Option<Vec<String>> {
+        let sheet = self.shown_orchestration()?;
+        if sheet.side != SheetSide::Claude {
+            return None;
+        }
+        Some(
+            sheet
+                .agents
+                .as_ref()?
+                .iter()
+                .map(|agent| {
+                    format!(
+                        "{} · {} · {} · {}",
+                        agent.name,
+                        agent.model.as_deref().unwrap_or("inherit"),
+                        agent.tools.as_deref().unwrap_or("all tools"),
+                        match agent.scope {
+                            Scope::Folder => "folder",
+                            Scope::User => "user",
+                        }
+                    )
+                })
+                .collect(),
+        )
+    }
+
+    /// Why a new definition could not be made, if it could not.
+    pub fn claude_agents_failure(&self) -> Option<String> {
+        self.shown_orchestration()?.agents_failure.clone()
+    }
+
+    /// Shows `side` of the sheet; the Claude Code side reads the
+    /// subagents' files again.
+    pub fn show_orchestration_side(&mut self, side: SheetSide, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.orchestration else {
+            return;
+        };
+        sheet.choosing = None;
+        sheet.side = side;
+        if side == SheetSide::Claude {
+            self.read_claude_agents(cx);
+        }
+        cx.notify();
+    }
+
+    /// Reads the subagents of the open folder and the user's, on a
+    /// background thread.
+    fn read_claude_agents(&mut self, cx: &mut Context<Self>) {
+        let Some(sheet) = &mut self.orchestration else {
+            return;
+        };
+        sheet.reading += 1;
+        let reading = sheet.reading;
+        let folder = self.folder.clone();
+        let user = self.user_agents.clone();
+        cx.spawn(async move |this, cx| {
+            let found = cx
+                .background_spawn(
+                    async move { claude_agents::list(folder.as_deref(), user.as_deref()) },
+                )
+                .await;
+            this.update(cx, |this, cx| {
+                if let Some(sheet) = &mut this.orchestration
+                    && sheet.reading == reading
+                {
+                    sheet.agents = Some(found);
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Gives conversations of Claude Code's started from now on Norma's
+    /// subagents, or not.
+    pub fn set_claude_agents(&mut self, on: bool, cx: &mut Context<Self>) {
+        self.change_setup(|setup| setup.set_claude_agents(on), cx);
+    }
+
+    /// Makes a new subagent in the open folder's `.claude/agents/` from a
+    /// template, opens it in the editor, and lists it.
+    pub fn new_claude_agent(&mut self, cx: &mut Context<Self>) {
+        let Some(folder) = self.folder.clone() else {
+            return;
+        };
+        cx.spawn(async move |this, cx| {
+            let made = cx
+                .background_spawn(async move { claude_agents::new_file(&folder) })
+                .await;
+            this.update(cx, |this, cx| {
+                let failure = match made {
+                    Ok(path) => {
+                        this.open_claude_agent(&path, cx);
+                        None
+                    }
+                    Err(error) => Some(format!("The agent could not be made: {error}")),
+                };
+                if let Some(sheet) = &mut this.orchestration {
+                    sheet.agents_failure = failure;
+                }
+                this.read_claude_agents(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Opens the file of a subagent in the editor.
+    fn open_claude_agent(&mut self, path: &Path, cx: &mut Context<Self>) {
+        cx.emit(AssistantEvent::Follow(Target::File {
+            path: path.to_string_lossy().into_owned(),
+            line: None,
+            column: None,
+            end: None,
+        }));
+    }
+
     // ---- Opening, closing ----
 
     pub(super) fn shown_orchestration(&self) -> Option<&OrchestrationSheet> {
@@ -376,6 +581,10 @@ impl AssistantPanel {
             chat,
             choosing: None,
             focus_pending: true,
+            side: SheetSide::Norma,
+            agents: None,
+            reading: 0,
+            agents_failure: None,
         });
         self.ask_models(cx);
         cx.notify();
@@ -530,6 +739,42 @@ impl AssistantPanel {
             window.focus(&focus, cx);
         }
         let choosing = sheet.choosing;
+        let side = sheet.side;
+        let switch = div()
+            .flex()
+            .flex_none()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .children(
+                [
+                    (SheetSide::Norma, "Norma"),
+                    (SheetSide::Claude, "Claude Code"),
+                ]
+                .map(|(it, name)| {
+                    let shown = it == side;
+                    div()
+                        .id(SharedString::from(format!("orchestration-side-{name}")))
+                        .w(px(SIDE_SWITCH_WIDTH - 1.))
+                        .h(px(22.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .text_size(px(12.))
+                        .text_color(if shown { theme.text } else { theme.text_muted })
+                        .when(shown, |button| button.bg(theme.selected))
+                        .when(!shown, |button| {
+                            button
+                                .cursor_pointer()
+                                .hover(|style| style.bg(theme.hover))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.show_orchestration_side(it, cx);
+                                }))
+                        })
+                        .child(name)
+                }),
+            );
         let header = div()
             .h(px(ORCHESTRATION_HEAD_HEIGHT))
             .px(px(SIDE))
@@ -546,6 +791,7 @@ impl AssistantPanel {
                     .font_weight(FontWeight::BOLD)
                     .child("Orchestration"),
             )
+            .child(switch)
             .child(
                 div()
                     .id("orchestration-close")
@@ -570,7 +816,10 @@ impl AssistantPanel {
             .items_center()
             .text_size(px(12.))
             .text_color(theme.text_muted)
-            .child(div().min_w_0().truncate().child(INTRO));
+            .child(div().min_w_0().truncate().child(match side {
+                SheetSide::Norma => INTRO,
+                SheetSide::Claude => CLAUDE_INTRO,
+            }));
         let column = |name: &'static str| {
             div()
                 .w(px(WORK_BUTTON_WIDTH))
@@ -676,24 +925,29 @@ impl AssistantPanel {
                 .text_color(theme.error)
                 .child(SharedString::from(failure))
         });
-        let body = div()
-            .id("orchestration-body")
-            .flex_1()
-            .min_h_0()
-            .overflow_y_scroll()
-            .flex()
-            .flex_col()
-            .child(columns)
-            .children(rows)
-            .child(at_once_heading)
-            .children(at_once)
-            .child(context_heading)
-            .child(context)
-            .child(limit_heading)
-            .child(limit)
-            .child(reset)
-            .children(failure);
-        let menu = choosing.map(|choosing| self.render_models_menu(choosing, cx));
+        let body = match side {
+            SheetSide::Norma => div()
+                .id("orchestration-body")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .flex()
+                .flex_col()
+                .child(columns)
+                .children(rows)
+                .child(at_once_heading)
+                .children(at_once)
+                .child(context_heading)
+                .child(context)
+                .child(limit_heading)
+                .child(limit)
+                .child(reset)
+                .children(failure),
+            SheetSide::Claude => self.render_claude_side(cx).children(failure),
+        };
+        let menu = choosing
+            .filter(|_| side == SheetSide::Norma)
+            .map(|choosing| self.render_models_menu(choosing, cx));
         div()
             .flex_1()
             .min_h_0()
@@ -1011,6 +1265,299 @@ impl AssistantPanel {
             .child(step("+", context_above(context)))
     }
 
+    /// The Claude Code side: Norma's subagents, whether they are given,
+    /// on which models; then those defined in the folder's files and the
+    /// user's, each opened by a click.
+    fn render_claude_side(&self, cx: &mut Context<Self>) -> Stateful<Div> {
+        let theme = theme();
+        let on = self.orchestration_kept.setup.claude_agents();
+        let heading = |name: &'static str, place: Option<String>| {
+            div()
+                .h(px(AT_ONCE_HEADING_HEIGHT))
+                .px(px(SIDE))
+                .pt_3()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap_2()
+                .text_size(px(11.))
+                .child(
+                    div()
+                        .flex_none()
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(theme.text_muted)
+                        .child(name),
+                )
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_color(theme.text_muted)
+                        .child(SharedString::from(place.unwrap_or_default())),
+                )
+        };
+        let toggle = div()
+            .h(px(AT_ONCE_ROW_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .child(div().flex_none().child("Give them to Claude Code"))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child("in conversations started from now on"),
+            )
+            .child(
+                div()
+                    .id("orchestration-claude-agents")
+                    .w(px(AGENTS_TOGGLE_WIDTH))
+                    .h(px(24.))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .justify_center()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(if on { theme.accent } else { theme.border })
+                    .when(on, |button| {
+                        button.bg(theme.accent).text_color(theme.on_accent)
+                    })
+                    .cursor_pointer()
+                    .hover(|style| style.opacity(0.85))
+                    .text_size(px(12.))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.set_claude_agents(!on, cx);
+                    }))
+                    .child(if on { "On" } else { "Off" }),
+            );
+        let norma: Vec<_> = self
+            .norma_agents()
+            .into_iter()
+            .map(|agent| {
+                let model = model_of(&agent);
+                let given = on && agent.model.is_some();
+                div()
+                    .h(px(CLAUDE_AGENT_ROW_HEIGHT))
+                    .px(px(SIDE))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_2()
+                    .text_color(if given { theme.text } else { theme.text_muted })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(div().truncate().child(agent.name()))
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(11.))
+                                    .text_color(theme.text_muted)
+                                    .child(agent.work.name()),
+                            ),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(12.))
+                            .child(SharedString::from(model)),
+                    )
+            })
+            .collect();
+        let sheet = self.orchestration.as_ref();
+        let has_folder = self.folder.is_some();
+        let new_agent = div()
+            .id("orchestration-new-agent")
+            .h(px(22.))
+            .px_2()
+            .flex()
+            .flex_none()
+            .items_center()
+            .rounded_md()
+            .border_1()
+            .border_color(theme.border)
+            .text_size(px(11.))
+            .text_color(if has_folder {
+                theme.text
+            } else {
+                theme.text_muted
+            })
+            .when(has_folder, |button| {
+                button
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                        this.new_claude_agent(cx);
+                    }))
+            })
+            .child("New agent");
+        let folder_rows = if has_folder {
+            self.listed_agents(Scope::Folder, cx)
+        } else {
+            vec![
+                self.render_agents_note("No folder is open.")
+                    .into_any_element(),
+            ]
+        };
+        let failure = sheet
+            .and_then(|sheet| sheet.agents_failure.clone())
+            .map(|failure| {
+                div()
+                    .px(px(SIDE))
+                    .pt_2()
+                    .text_size(px(12.))
+                    .text_color(theme.error)
+                    .child(SharedString::from(failure))
+            });
+        let user_place = self
+            .user_agents
+            .as_ref()
+            .map(|_| "~/.claude/agents".to_string());
+        div()
+            .id("orchestration-claude-body")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scroll()
+            .flex()
+            .flex_col()
+            .child(heading(
+                "NORMA'S SUBAGENTS",
+                Some("on the models of the Norma side".to_string()),
+            ))
+            .child(toggle)
+            .children(norma)
+            .child(heading("THIS FOLDER", Some(".claude/agents".to_string())).child(new_agent))
+            .children(folder_rows)
+            .children(failure)
+            .child(heading("YOURS", user_place))
+            .children(if self.user_agents.is_some() {
+                self.listed_agents(Scope::User, cx)
+            } else {
+                vec![self.render_agents_note("Not looked at.").into_any_element()]
+            })
+            .child(
+                div()
+                    .px(px(SIDE))
+                    .pt_3()
+                    .text_size(px(11.))
+                    .text_color(theme.text_muted)
+                    .child(
+                        "Claude Code's own (Explore, Plan, general-purpose…) are always \
+                         there. Claude Code reads these as it starts.",
+                    ),
+            )
+    }
+
+    /// The rows of the subagents defined in files of `scope`, or a line
+    /// that says there are none, or that they are being read.
+    fn listed_agents(&self, scope: Scope, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let Some(read) = self
+            .orchestration
+            .as_ref()
+            .and_then(|sheet| sheet.agents.as_ref())
+        else {
+            return vec![self.render_agents_note("Reading…").into_any_element()];
+        };
+        let rows: Vec<_> = read
+            .iter()
+            .filter(|agent| agent.scope == scope)
+            .enumerate()
+            .map(|(index, agent)| self.render_claude_agent(index, agent, cx))
+            .collect();
+        if rows.is_empty() {
+            vec![self.render_agents_note("None.").into_any_element()]
+        } else {
+            rows
+        }
+    }
+
+    /// A line in place of a list of subagents.
+    fn render_agents_note(&self, note: &'static str) -> Div {
+        div()
+            .h(px(AT_ONCE_ROW_HEIGHT))
+            .px(px(SIDE))
+            .flex()
+            .flex_none()
+            .items_center()
+            .text_size(px(12.))
+            .text_color(theme().text_muted)
+            .child(note)
+    }
+
+    /// The row of a subagent defined in a file: its name and model, and
+    /// what it is for; a click opens its file.
+    fn render_claude_agent(
+        &self,
+        index: usize,
+        agent: &Definition,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let theme = theme();
+        let path = agent.path.clone();
+        let scope = match agent.scope {
+            Scope::Folder => "folder",
+            Scope::User => "user",
+        };
+        let detail = match &agent.tools {
+            Some(tools) => format!("{} · {tools}", agent.model.as_deref().unwrap_or("inherit")),
+            None => agent.model.clone().unwrap_or_else(|| "inherit".to_string()),
+        };
+        div()
+            .id(SharedString::from(format!("claude-agent-{scope}-{index}")))
+            .h(px(CLAUDE_AGENT_ROW_HEIGHT))
+            .mx_1()
+            .px(px(SIDE - 4.))
+            .flex()
+            .flex_none()
+            .items_center()
+            .gap_2()
+            .rounded_md()
+            .cursor_pointer()
+            .hover(|style| style.bg(theme.hover))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                this.open_claude_agent(&path, cx);
+            }))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .truncate()
+                            .child(SharedString::from(agent.name.clone())),
+                    )
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(11.))
+                            .text_color(theme.text_muted)
+                            .child(SharedString::from(agent.description.clone())),
+                    ),
+            )
+            .child(
+                div()
+                    .flex_none()
+                    .max_w(px(180.))
+                    .truncate()
+                    .text_size(px(12.))
+                    .text_color(theme.text_muted)
+                    .child(SharedString::from(detail)),
+            )
+            .into_any_element()
+    }
+
     /// The menu of models for a place, under where it was asked for.
     fn render_models_menu(&self, choosing: Choosing, cx: &mut Context<Self>) -> AnyElement {
         let theme = theme();
@@ -1086,5 +1633,16 @@ impl AssistantPanel {
         )
         .with_priority(1)
         .into_any_element()
+    }
+}
+
+/// The model one of Norma's subagents runs on, as the sheet says it:
+/// `Haiku 5.5`, `(fallback)` after one taken from the fallback of its
+/// kind, `none` with no model of Claude Code's.
+fn model_of(agent: &NormaAgent) -> String {
+    match &agent.model {
+        Some((pick, Which::Default)) => pick.name.clone(),
+        Some((pick, Which::Fallback)) => format!("{} (fallback)", pick.name),
+        None => "none".to_string(),
     }
 }

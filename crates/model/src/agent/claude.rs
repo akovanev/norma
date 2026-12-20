@@ -902,6 +902,9 @@ fn command(options: &Options) -> io::Result<Command> {
     if let Some(resume) = &options.resume {
         command.args(["--resume", resume]);
     }
+    if let Some(agents) = &options.agents {
+        command.args(["--agents", agents]);
+    }
     if let Some(folder) = &options.folder {
         command.current_dir(folder);
     }
@@ -1831,6 +1834,21 @@ mod tests {
         let arguments: Vec<_> = command.get_args().map(|it| it.to_string_lossy()).collect();
         let at = arguments.iter().position(|it| it == "--effort").unwrap();
         assert_eq!(arguments[at + 1], "xhigh");
+        assert!(!arguments.iter().any(|it| it == "--agents"));
+    }
+
+    #[test]
+    fn subagents_given_are_passed_whole() {
+        let mut options = Options::new(Provider::Claude);
+        options.program = Some(("claude".to_string(), Vec::new()));
+        options.agents = Some(r#"{"norma-look":{"description":"d","prompt":"p"}}"#.to_string());
+        let command = command(&options).unwrap();
+        let arguments: Vec<_> = command.get_args().map(|it| it.to_string_lossy()).collect();
+        let at = arguments.iter().position(|it| it == "--agents").unwrap();
+        assert_eq!(
+            arguments[at + 1],
+            r#"{"norma-look":{"description":"d","prompt":"p"}}"#
+        );
     }
 
     #[test]

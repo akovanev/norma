@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Writes the conversations of the model test (docs/model-test.md) out to
+"""Writes the conversations of the model test (docs/orchestration/model-test.md) out to
 `investigations/`, with their figures, read from disk: nothing is said in
 the runs' own conversations, so their numbers stay as they were.
 

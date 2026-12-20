@@ -306,6 +306,7 @@ impl AssistantPanel {
         };
         self.menu = None;
         self.orchestration = None;
+        self.search = None;
         self.servers = Some(ServersSheet {
             chat,
             provider: Provider::Claude,

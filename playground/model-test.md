@@ -8,7 +8,11 @@ How to use it: read section 1, then paste the block of section 4 into a
 Claude Code conversation in Norma, the block of section 5 into another, and
 the block of section 6 into a third, one after the other. After each run,
 export its conversation (`/model-test-export`, section 4 and 5) from
-anywhere but that run's own conversation.
+anywhere but that run's own conversation. Instead of pasting, a block can be
+run with `/model-test-run @playground/model-test.md N` (N: 1 = run 1, 2 =
+run 2, 3 = step 3, the blocks in this file's order); run 2's starts with
+`/orchestrate`, so that skill only copies it to the clipboard to paste into
+Norma.
 
 ## 1. Purpose
 
@@ -146,7 +150,8 @@ run 1 copies those in. Whatever a run cannot see is left as `(step 3)`.
 ## 4. Run 1: Opus with subagents
 
 In Norma, open a Claude Code conversation, set its model to Opus in the menu
-of models, and paste this:
+of models, and paste this (or, in a new conversation on Opus with nothing
+else said in it, type `/model-test-run @playground/model-test.md 1`):
 
 ````text
 You are run 1 of a test that compares two ways of making the same
@@ -259,7 +264,8 @@ the tasks it needs: the prompt below need not say so.
 
 Then open a conversation with the orchestrator (the first row of the menu of
 models, or paste the block below into any conversation; it starts with
-`/orchestrate `) and paste this:
+`/orchestrate `) and paste this (`/model-test-run @playground/model-test.md 2` copies it to the
+clipboard):
 
 ````text
 /orchestrate You are run 2 of a test that compares two ways of making the same investigation. Change no file except the report named at the end.
@@ -308,12 +314,13 @@ writes `investigations/<YYYY-MM-DD>-run2-chat.md` with the run's last
 ## 6. Step 3: numbers and comparison
 
 Done after both runs and both exports. Open a new Claude Code conversation
-in Norma, set the model to Opus, and paste this as it is: it finds what it
-needs in `investigations/` and asks for nothing.
+in Norma, set the model to Opus, and paste this as it is (or type
+`/model-test-run @playground/model-test.md 3`): it finds what it needs in
+`investigations/` and asks for nothing.
 
 ````text
 You are step 3 of a test that compares two runs of the same investigation
-(the rules of CLAUDE.md that the code may break; see docs/orchestration/model-test.md).
+(the rules of CLAUDE.md that the code may break; see playground/model-test.md).
 Change no file except those named below. Do not change any code.
 
 Find these four files in `investigations/` at the repository root, each the

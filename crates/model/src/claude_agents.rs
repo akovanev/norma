@@ -39,7 +39,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     agent::Provider,
-    orchestration::{Offered, Pick, Setup, Which, Work},
+    orchestration::{AGENT_KINDS, Offered, Pick, Setup, Work},
 };
 
 /// Where a subagent is defined.
@@ -231,17 +231,12 @@ pub fn new_file(project: &Path) -> io::Result<PathBuf> {
 
 // ---- Norma's ----
 
-/// The kinds of work Norma gives Claude Code a subagent for: the tasks of
-/// a plan. The conversation's own model plans and puts the work together.
-pub const NORMA_KINDS: [Work; 4] = [Work::Simple, Work::Look, Work::Medium, Work::Hard];
-
 /// One of Norma's subagents: for which kind of work, and the model of
-/// Claude Code's it runs on, with whether that is the fallback of its
-/// kind. None when neither model of the kind is Claude Code's.
+/// Claude Code's it runs on; none when it is not given.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct NormaAgent {
     pub work: Work,
-    pub model: Option<(Pick, Which)>,
+    pub model: Option<Pick>,
 }
 
 impl NormaAgent {
@@ -310,19 +305,16 @@ fn prompt_of(work: Work) -> &'static str {
 }
 
 /// Norma's subagents as the setup has them now: for each of
-/// [`NORMA_KINDS`] the first of its default and its fallback that is a
-/// model of Claude Code's.
-pub fn norma_agents(setup: &Setup, claude: Offered, ollama: Offered) -> Vec<NormaAgent> {
-    NORMA_KINDS
+/// [`AGENT_KINDS`] the model set for it (`Setup::resolve_agent`), apart
+/// from the places of a run.
+pub fn norma_agents(setup: &Setup, claude: Offered) -> Vec<NormaAgent> {
+    AGENT_KINDS
         .iter()
         .map(|work| NormaAgent {
             work: *work,
-            model: Which::BOTH.iter().find_map(|which| {
-                setup
-                    .resolve(*work, *which, claude, ollama)
-                    .filter(|pick| pick.provider == Provider::Claude)
-                    .map(|pick| (pick, *which))
-            }),
+            model: setup
+                .resolve_agent(*work, claude)
+                .filter(|pick| pick.provider == Provider::Claude),
         })
         .collect()
 }
@@ -332,7 +324,7 @@ pub fn norma_agents(setup: &Setup, claude: Offered, ollama: Offered) -> Vec<Norm
 pub fn agents_json(agents: &[NormaAgent]) -> Option<String> {
     let mut all = Map::new();
     for agent in agents {
-        let Some((pick, _)) = &agent.model else {
+        let Some(pick) = &agent.model else {
             continue;
         };
         // Claude Code's `default` is no model a subagent is given: as
@@ -358,7 +350,10 @@ pub fn agents_json(agents: &[NormaAgent]) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{agent::Model, orchestration::Slot};
+    use crate::{
+        agent::Model,
+        orchestration::{Slot, Which},
+    };
 
     fn temp(name: &str) -> PathBuf {
         let folder =
@@ -490,30 +485,28 @@ mod tests {
             model(Provider::Claude, "sonnet", "Sonnet 5.5"),
             model(Provider::Claude, "haiku", "Haiku 5.5"),
         ];
-        let ollama = vec![model(Provider::Ollama, "qwen3.6:latest", "qwen3.6")];
+        let ollama = model(Provider::Ollama, "qwen3.6:latest", "qwen3.6");
         let mut setup = Setup::default();
-        let agents = norma_agents(&setup, Offered::Known(&claude), Offered::Known(&ollama));
+        // The places of a run are not looked at: Ollama there is nothing
+        // to them.
+        setup.set(Work::Simple, Which::Default, Slot::Model(Pick::of(&ollama)));
+        let agents = norma_agents(&setup, Offered::Known(&claude));
         let shown: Vec<_> = agents
             .iter()
             .map(|agent| {
                 (
                     agent.name(),
-                    agent
-                        .model
-                        .as_ref()
-                        .map(|(pick, which)| (pick.id.clone(), *which)),
+                    agent.model.as_ref().map(|pick| pick.id.as_str()),
                 )
             })
             .collect();
-        // Simple tasks are Ollama's first as Norma starts: its fallback
-        // is taken.
         assert_eq!(
             shown,
             [
-                ("norma-simple", Some(("haiku".to_string(), Which::Fallback))),
-                ("norma-look", Some(("haiku".to_string(), Which::Default))),
-                ("norma-medium", Some(("sonnet".to_string(), Which::Default))),
-                ("norma-hard", Some(("opus".to_string(), Which::Default))),
+                ("norma-simple", Some("haiku")),
+                ("norma-look", Some("haiku")),
+                ("norma-medium", Some("sonnet")),
+                ("norma-hard", Some("opus")),
             ]
         );
         let json: Value = serde_json::from_str(&agents_json(&agents).unwrap()).unwrap();
@@ -527,13 +520,15 @@ mod tests {
                 .is_empty()
         );
 
-        // A kind with no model of Claude Code's is left out; none at all
-        // is no `--agents`.
-        setup.set(Work::Simple, Which::Fallback, Slot::Nothing);
-        let agents = norma_agents(&setup, Offered::Known(&claude), Offered::Known(&ollama));
+        // One chosen, one not given, which is left out; none at all is no
+        // `--agents`.
+        setup.set_agent_slot(Work::Look, Slot::Model(Pick::of(&claude[0])));
+        setup.set_agent_slot(Work::Simple, Slot::Nothing);
+        let agents = norma_agents(&setup, Offered::Known(&claude));
         assert_eq!(agents[0].model, None);
         let json: Value = serde_json::from_str(&agents_json(&agents).unwrap()).unwrap();
         assert!(json.get("norma-simple").is_none());
+        assert_eq!(json["norma-look"]["model"], "opus");
         let none: Vec<_> = agents
             .iter()
             .map(|agent| NormaAgent {
@@ -544,18 +539,12 @@ mod tests {
         assert_eq!(agents_json(&none), None);
 
         // Claude Code's Default is the conversation's model.
-        setup.set(
+        setup.set_agent_slot(
             Work::Hard,
-            Which::Default,
             Slot::Model(Pick::of(&model(Provider::Claude, "default", "Default"))),
         );
         let json: Value = serde_json::from_str(
-            &agents_json(&norma_agents(
-                &setup,
-                Offered::Known(&claude),
-                Offered::Known(&ollama),
-            ))
-            .unwrap(),
+            &agents_json(&norma_agents(&setup, Offered::Known(&claude))).unwrap(),
         )
         .unwrap();
         assert_eq!(json["norma-hard"]["model"], "inherit");

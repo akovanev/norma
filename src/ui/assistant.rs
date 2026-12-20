@@ -10,6 +10,7 @@
 //! first message, never by opening a folder or the panel.
 
 mod agents;
+mod attach;
 mod commands;
 mod composer;
 mod effort;
@@ -19,6 +20,7 @@ mod markdown;
 mod orchestration;
 mod pictures;
 mod plan;
+mod search;
 mod selection;
 mod servers;
 mod tab_menu;
@@ -67,6 +69,7 @@ use super::{
     icons::{self, ICON_SIZE, icon},
     layout::PANEL_HEADER_HEIGHT,
     resize::follow,
+    sidebar::DraggedFile,
     sides::{Sides, side_buttons},
     theme::theme,
     zoom::{WheelSteps, ZoomedList, at_factor, conversation_factor, scaled, wheel_zooms},
@@ -139,6 +142,10 @@ pub enum AssistantEvent {
     /// A file a run changed is to be compared, as it was and as the run
     /// made it.
     Compare(PathBuf, FileChange),
+    /// The file of a subagent is to be deleted as the tree deletes one:
+    /// asked first, then to the Trash, its tab closed; the workspace then
+    /// has the list read again (`AssistantPanel::claude_agents_changed`).
+    DeleteAgent(PathBuf),
 }
 
 /// What the orchestrator is called where a model is named: Norma's own,
@@ -342,6 +349,8 @@ struct Chat {
     message: TextArea,
     /// The pictures pasted into it, in the order they were.
     attached: Vec<Attached>,
+    /// The files, folders and lines attached to it (`attach.rs`).
+    files: Vec<crate::model::mention::Attachment>,
     /// Where the rows of the message were last drawn.
     layout: Rc<RefCell<Layout>>,
     /// The part of the message the system is still composing.
@@ -433,6 +442,8 @@ pub struct AssistantPanel {
     /// The conversation and the name the menu of commands was last drawn
     /// for, while it showed commands.
     command_seen: Option<(ChatId, String)>,
+    /// The menu of files typed after `@` (`attach.rs`).
+    mentions: attach::Mentions,
     /// The model chosen last, which new conversations start with, and
     /// how hard it was told to think.
     chosen: Option<Model>,
@@ -451,6 +462,12 @@ pub struct AssistantPanel {
     /// with the Claude Code it asks, and the keyboard focus of its filter.
     servers: Option<servers::ServersSheet>,
     servers_focus: FocusHandle,
+    /// The sheet that searches what was said (`search.rs`), its field's
+    /// keyboard, and a place found in a conversation being opened again,
+    /// to scroll to once it is shown.
+    search: Option<search::SearchSheet>,
+    search_focus: FocusHandle,
+    pending_reveal: Option<(String, usize)>,
     /// The sheet of the orchestrator's setup, open over the assistant
     /// (`orchestration.rs`), the keyboard focus it takes, and the setup
     /// with where it is kept.
@@ -539,6 +556,7 @@ impl AssistantPanel {
             commands: Offers::Unknown,
             command_scroll: UniformListScrollHandle::new(),
             command_seen: None,
+            mentions: attach::Mentions::default(),
             chosen: None,
             chosen_effort: None,
             agents_open: false,
@@ -548,6 +566,9 @@ impl AssistantPanel {
             focus: cx.focus_handle(),
             servers: None,
             servers_focus: cx.focus_handle(),
+            search: None,
+            search_focus: cx.focus_handle(),
+            pending_reveal: None,
             orchestration: None,
             orchestration_focus: cx.focus_handle(),
             orchestration_kept: orchestration::SetupKept::default(),
@@ -620,6 +641,7 @@ impl AssistantPanel {
             stopping: false,
             message: TextArea::default(),
             attached: Vec::new(),
+            files: Vec::new(),
             layout: Rc::default(),
             composing: None,
             refused: None,
@@ -1178,7 +1200,10 @@ impl AssistantPanel {
         // One turn at a time: what is typed meanwhile waits in the field.
         // And nothing is sent while a picture is still being read.
         let reading = chat.attached.iter().any(|one| one.picture.is_none());
-        if (text.is_empty() && chat.attached.is_empty()) || chat.busy || reading {
+        if (text.is_empty() && chat.attached.is_empty() && chat.files.is_empty())
+            || chat.busy
+            || reading
+        {
             return;
         }
         if let Some(why) = self.why_not(index) {
@@ -1193,12 +1218,15 @@ impl AssistantPanel {
         chat.composing = None;
         chat.refused = None;
         if chat.title.is_none() {
-            chat.title = Some(if text.is_empty() {
-                "Picture".into()
-            } else {
-                title_of(&text).into()
+            chat.title = Some(match chat.files.first() {
+                _ if !text.is_empty() => title_of(&text).into(),
+                Some(file) => file.short().into(),
+                None => "Picture".into(),
             });
         }
+        // What is attached is told after what was typed, and said so.
+        let files = std::mem::take(&mut chat.files);
+        let text = crate::model::mention::with_attached(&text, &files);
         // The pictures go to the provider whole; what stays to be shown
         // is the small copy of each.
         let mut pictures: Vec<Picture> = std::mem::take(&mut chat.attached)
@@ -2937,7 +2965,9 @@ impl AssistantPanel {
         let theme = theme();
         let focused = self.focus.is_focused(window);
         let reading = chat.attached.iter().any(|one| one.picture.is_none());
-        let nothing = chat.message.text().trim().is_empty() && chat.attached.is_empty();
+        let nothing = chat.message.text().trim().is_empty()
+            && chat.attached.is_empty()
+            && chat.files.is_empty();
         let can_send = !chat.busy && !nothing && !reading;
         // With no turn under way and nothing to send, the button stops
         // the agents left at work in the background.
@@ -3016,20 +3046,47 @@ impl AssistantPanel {
             .track_focus(&self.focus)
             // While the menu of commands shows some, the keys that move
             // through it and take from it are its own.
-            .key_context(if self.suggests() {
+            .key_context(if self.suggests() || self.mentions_shown() {
                 "AssistantInput CommandMenu"
             } else {
                 "AssistantInput"
             })
-            .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| this.move_suggestion(-1, cx)))
-            .on_action(cx.listener(|this, _: &NextCommand, _, cx| this.move_suggestion(1, cx)))
+            .on_action(cx.listener(|this, _: &PreviousCommand, _, cx| {
+                if this.mentions_shown() {
+                    this.move_mention(-1, cx)
+                } else {
+                    this.move_suggestion(-1, cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &NextCommand, _, cx| {
+                if this.mentions_shown() {
+                    this.move_mention(1, cx)
+                } else {
+                    this.move_suggestion(1, cx)
+                }
+            }))
             .on_action(cx.listener(|this, _: &AcceptCommand, window, cx| {
-                this.accept_suggestion(None, false, window, cx)
+                if this.mentions_shown() {
+                    this.accept_mention(None, window, cx)
+                } else {
+                    this.accept_suggestion(None, false, window, cx)
+                }
             }))
             .on_action(cx.listener(|this, _: &RunCommand, window, cx| {
-                this.accept_suggestion(None, true, window, cx)
+                // A file is put in, never sent: more is to be typed.
+                if this.mentions_shown() {
+                    this.accept_mention(None, window, cx)
+                } else {
+                    this.accept_suggestion(None, true, window, cx)
+                }
             }))
-            .on_action(cx.listener(|this, _: &CloseCommands, _, cx| this.close_suggestions(cx)))
+            .on_action(cx.listener(|this, _: &CloseCommands, _, cx| {
+                if this.mentions_shown() {
+                    this.close_mentions(cx)
+                } else {
+                    this.close_suggestions(cx)
+                }
+            }))
             .on_mouse_down(MouseButton::Left, cx.listener(Self::mouse_down))
             .on_scroll(cx.listener(|this, event: &ScrollEvent, _, cx| {
                 if let Some(chat) = this.shown() {
@@ -3233,6 +3290,8 @@ impl AssistantPanel {
             .flex()
             .flex_col()
             .children(self.render_commands(chat, cx))
+            .children(self.render_mentions(chat, cx))
+            .children(self.render_files(chat, cx))
             .children(attached)
             .child(field)
             .child(
@@ -3529,7 +3588,10 @@ impl Render for AssistantPanel {
         // Where the texts are is said again as this frame is painted.
         self.spots.borrow_mut().clear();
         self.refresh_commands(cx);
+        self.refresh_mentions(cx);
         self.drop_stale_servers(window, cx);
+        self.drop_stale_search();
+        self.apply_pending_reveal();
         self.drop_stale_orchestration(window, cx);
         self.drop_stale_agent_menu();
         let panel = div()
@@ -3539,6 +3601,11 @@ impl Render for AssistantPanel {
             .bg(theme.background)
             .border_r_1()
             .border_color(theme.border)
+            // A file or folder of the tree dropped here is attached.
+            .drag_over::<DraggedFile>(|style, _, _, _| style.bg(super::theme::theme().hover))
+            .on_drop(cx.listener(|this, dragged: &DraggedFile, window, cx| {
+                this.drop_file(dragged, window, cx);
+            }))
             .child(self.render_header(cx));
         if self.shown().is_none() {
             return panel;
@@ -3555,6 +3622,10 @@ impl Render for AssistantPanel {
         });
         // The sheet of MCP servers is over the conversation, in place of
         // what was said and of the message.
+        // So is the search of what was said.
+        if self.search_is_open() {
+            return panel.child(self.render_search(window, cx)).children(menu);
+        }
         if self.shown_servers().is_some() {
             return panel.child(self.render_servers(window, cx)).children(menu);
         }

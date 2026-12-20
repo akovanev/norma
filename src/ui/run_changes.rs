@@ -27,6 +27,41 @@ use crate::model::{
 };
 
 impl Workspace {
+    /// Asks whether to delete the file of a subagent (`path`), and if so
+    /// moves it to the Trash as the tree's Delete does, then has the
+    /// sheet list the subagents again. The question is the system's, so
+    /// a test calls [`Self::delete_agent`] instead.
+    pub fn confirm_delete_agent(
+        &mut self,
+        path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let assistant = self.assistant.clone();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.confirm_delete_then(
+                path,
+                move |cx| assistant.update(cx, |assistant, cx| assistant.claude_agents_changed(cx)),
+                window,
+                cx,
+            )
+        });
+    }
+
+    /// Deletes the file of a subagent without asking, as
+    /// [`Self::confirm_delete_agent`] does once the answer is yes.
+    pub fn delete_agent(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        let assistant = self.assistant.clone();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.delete_then(
+                path,
+                move |cx| assistant.update(cx, |assistant, cx| assistant.claude_agents_changed(cx)),
+                window,
+                cx,
+            )
+        });
+    }
+
     /// Shows `change`, a file of the repository at `top` a run changed,
     /// as it was and as the run made it, in the editor.
     pub(crate) fn compare_run_change(

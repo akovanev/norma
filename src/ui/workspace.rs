@@ -274,6 +274,9 @@ impl Workspace {
                 }
                 AssistantEvent::Apply(changes) => this.apply_run(changes.clone(), window, cx),
                 AssistantEvent::Compare(top, change) => this.compare_run_change(top, change, cx),
+                AssistantEvent::DeleteAgent(path) => {
+                    this.confirm_delete_agent(path.clone(), window, cx)
+                }
             },
         )
         .detach();

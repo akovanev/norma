@@ -8,7 +8,7 @@ use std::{
 };
 
 use gpui::{
-    AnyElement, ClickEvent, ClipboardItem, Context, Div, KeyDownEvent, MouseDownEvent, Pixels,
+    AnyElement, App, ClickEvent, ClipboardItem, Context, Div, KeyDownEvent, MouseDownEvent, Pixels,
     Point, PromptLevel, Window, anchored, deferred, div, prelude::*, px,
 };
 
@@ -451,6 +451,18 @@ impl Sidebar {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.confirm_delete_then(path, |_| {}, window, cx);
+    }
+
+    /// Asks whether to delete `path`, and does it if the answer is yes,
+    /// then calls `done` once it is gone.
+    pub(crate) fn confirm_delete_then(
+        &mut self,
+        path: PathBuf,
+        done: impl FnOnce(&mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         cx.spawn_in(window, async move |this, cx| {
             // The disk is asked what is there, but not on this thread: the
             // row may be of the git list, which does not know.
@@ -484,8 +496,10 @@ impl Sidebar {
                 return;
             };
             if answer.await == Ok(0) {
-                this.update_in(cx, |this, window, cx| this.delete(path, window, cx))
-                    .ok();
+                this.update_in(cx, |this, window, cx| {
+                    this.delete_then(path, done, window, cx)
+                })
+                .ok();
             }
         })
         .detach();
@@ -493,6 +507,18 @@ impl Sidebar {
 
     /// Moves the file or folder at `path` to the Trash, without asking.
     pub fn delete(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
+        self.delete_then(path, |_| {}, window, cx);
+    }
+
+    /// Moves the file or folder at `path` to the Trash, without asking,
+    /// then calls `done` if it is gone.
+    pub fn delete_then(
+        &mut self,
+        path: PathBuf,
+        done: impl FnOnce(&mut App) + 'static,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         let trash = self.trash;
         cx.spawn_in(window, async move |this, cx| {
             let result = cx
@@ -502,7 +528,10 @@ impl Sidebar {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| match result {
-                Ok(()) => this.deleted(&path, cx),
+                Ok(()) => {
+                    this.deleted(&path, cx);
+                    done(cx);
+                }
                 Err(error) => alert(
                     &format!("“{}” could not be deleted.", display_name(&path)),
                     &error.to_string(),

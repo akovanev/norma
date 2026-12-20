@@ -4,6 +4,7 @@
 pub mod agent;
 pub mod buffer;
 pub mod chat_export;
+pub mod chat_search;
 pub mod chats;
 pub mod claude_agents;
 pub mod code_link;
@@ -19,6 +20,7 @@ pub mod fuzzy;
 pub mod git;
 pub mod history;
 pub mod markdown;
+pub mod mention;
 pub mod mermaid;
 pub mod openapi;
 pub mod orchestration;

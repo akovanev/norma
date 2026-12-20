@@ -23,7 +23,8 @@
 //!   "at_once": { "claude": 3, "ollama": 1 },
 //!   "ollama_minutes": 20,
 //!   "ollama_context": 64,
-//!   "claude_agents": true
+//!   "claude_agents": true,
+//!   "agent_models": { "simple": { "provider": "claude", "id": "sonnet", "name": "Sonnet 5.5" } }
 //! }
 //! ```
 //!
@@ -325,6 +326,27 @@ pub struct Setup {
     /// Whether a conversation of Claude Code's is given Norma's
     /// subagents (`claude_agents`): off as Norma starts.
     claude_agents: bool,
+    /// The model of each of those, by [`AGENT_KINDS`]: their own, apart
+    /// from the places of a run; a model of Claude Code's only.
+    agent_slots: [Slot; 4],
+}
+
+/// The kinds of work Norma gives Claude Code a subagent for: the tasks of
+/// a plan. The conversation's own model plans and puts the work together.
+pub const AGENT_KINDS: [Work; 4] = [Work::Simple, Work::Look, Work::Medium, Work::Hard];
+
+/// What Norma starts the subagent of a kind on: Claude Code's own name
+/// for a model, which it takes whatever the model is now.
+fn starting_agent(work: Work) -> &'static str {
+    match work {
+        Work::Simple | Work::Look => HAIKU,
+        Work::Medium => SONNET,
+        Work::Planner | Work::Hard | Work::Integrator => OPUS,
+    }
+}
+
+fn agent_index(work: Work) -> Option<usize> {
+    AGENT_KINDS.iter().position(|it| *it == work)
 }
 
 impl Default for Setup {
@@ -336,6 +358,7 @@ impl Default for Setup {
             ollama_seconds: u64::from(STARTING_MINUTES) * 60,
             ollama_context: None,
             claude_agents: false,
+            agent_slots: Default::default(),
         }
     }
 }
@@ -432,6 +455,44 @@ impl Setup {
         self.claude_agents = on;
     }
 
+    /// What the subagent of `work` is set to run on (none for a kind
+    /// that has no subagent): as Norma starts it, not given, or a model.
+    pub fn agent_slot(&self, work: Work) -> &Slot {
+        const NONE: &Slot = &Slot::Nothing;
+        agent_index(work).map_or(NONE, |at| &self.agent_slots[at])
+    }
+
+    /// Sets what the subagent of `work` runs on. Only a model of Claude
+    /// Code's can be one's; another is taken as Norma starts it.
+    pub fn set_agent_slot(&mut self, work: Work, slot: Slot) {
+        let Some(at) = agent_index(work) else {
+            return;
+        };
+        self.agent_slots[at] = match slot {
+            Slot::Model(pick) if pick.provider != Provider::Claude => Slot::Start,
+            slot => slot,
+        };
+    }
+
+    /// The model the subagent of `work` runs on with the models Claude
+    /// Code offers, or none when it is not given.
+    pub fn resolve_agent(&self, work: Work, claude: Offered) -> Option<Pick> {
+        match self.agent_slot(work) {
+            Slot::Nothing => None,
+            Slot::Model(pick) => Some(pick.clone()),
+            Slot::Start => {
+                let id = starting_agent(work);
+                Some(match claude {
+                    Offered::Known(models) => models
+                        .iter()
+                        .find(|model| model.id == id)
+                        .map_or_else(|| claude_alias(id), Pick::of),
+                    Offered::Unknown | Offered::Absent => claude_alias(id),
+                })
+            }
+        }
+    }
+
     /// For the tests of a run, which can't wait minutes.
     #[cfg(test)]
     pub(crate) fn set_ollama_seconds(&mut self, seconds: u64) {
@@ -507,6 +568,21 @@ impl Setup {
         if self.claude_agents {
             kept["claude_agents"] = json!(true);
         }
+        let mut agents = Map::new();
+        for kind in AGENT_KINDS {
+            match self.agent_slot(kind) {
+                Slot::Start => {}
+                Slot::Nothing => {
+                    agents.insert(kind.key().to_string(), Value::Null);
+                }
+                Slot::Model(pick) => {
+                    agents.insert(kind.key().to_string(), pick.to_json());
+                }
+            }
+        }
+        if !agents.is_empty() {
+            kept["agent_models"] = Value::Object(agents);
+        }
         kept
     }
 
@@ -549,6 +625,16 @@ impl Setup {
         }
         if let Some(on) = value.get("claude_agents").and_then(Value::as_bool) {
             setup.set_claude_agents(on);
+        }
+        if let Some(agents) = value.get("agent_models").and_then(Value::as_object) {
+            for kind in AGENT_KINDS {
+                let slot = match agents.get(kind.key()) {
+                    None => Slot::Start,
+                    Some(Value::Null) => Slot::Nothing,
+                    Some(pick) => Pick::from_json(pick).map_or(Slot::Start, Slot::Model),
+                };
+                setup.set_agent_slot(kind, slot);
+            }
         }
         setup
     }
@@ -913,6 +999,59 @@ mod tests {
         // A file from before it, or one that says nonsense, reads off.
         let odd = json!({ "claude_agents": "yes" });
         assert!(!Setup::from_json(&odd).claude_agents());
+    }
+
+    #[test]
+    fn claude_codes_subagents_have_models_of_their_own() {
+        let claude = claude_models();
+        let ollama = ollama_models();
+        let mut setup = Setup::default();
+        let names = |setup: &Setup| -> Vec<String> {
+            AGENT_KINDS
+                .iter()
+                .map(|work| {
+                    setup
+                        .resolve_agent(*work, Offered::Known(&claude))
+                        .map_or("none".to_string(), |pick| pick.name)
+                })
+                .collect()
+        };
+        assert_eq!(
+            names(&setup),
+            ["Haiku 5.5", "Haiku 5.5", "Sonnet 5.5", "Opus 5.5"]
+        );
+        // Apart from the places of a run: Ollama there changes nothing.
+        setup.set(
+            Work::Simple,
+            Which::Default,
+            Slot::Model(Pick::of(&ollama[0])),
+        );
+        assert_eq!(names(&setup)[0], "Haiku 5.5");
+        // A model, not given, and never one of Ollama's.
+        setup.set_agent_slot(Work::Simple, Slot::Model(Pick::of(&claude[3])));
+        setup.set_agent_slot(Work::Hard, Slot::Nothing);
+        setup.set_agent_slot(Work::Look, Slot::Model(Pick::of(&ollama[0])));
+        assert_eq!(
+            names(&setup),
+            ["Sonnet 5.5", "Haiku 5.5", "Sonnet 5.5", "none"]
+        );
+        assert_eq!(*setup.agent_slot(Work::Look), Slot::Start);
+        // No subagent for the planner; setting one does nothing.
+        setup.set_agent_slot(Work::Planner, Slot::Model(Pick::of(&claude[1])));
+        assert_eq!(*setup.agent_slot(Work::Planner), Slot::Nothing);
+        // Kept and read back; a file from before them reads as started.
+        assert!(!setup.is_as_started());
+        assert_eq!(Setup::from_json(&setup.to_json()), setup);
+        assert!(Setup::from_json(&json!({})).agent_slot(Work::Simple) == &Slot::Start);
+        // Claude Code's names stand while its models are not known.
+        let fresh = Setup::default();
+        assert_eq!(
+            fresh
+                .resolve_agent(Work::Medium, Offered::Unknown)
+                .unwrap()
+                .name,
+            "Sonnet"
+        );
     }
 
     #[test]

@@ -62,6 +62,13 @@ pub(super) type PlanButtons = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>
 
 /// The most a card's list of tasks is tall before it scrolls.
 const TASKS_MOST: f32 = 200.;
+/// The note a conversation is given when it is switched to the
+/// orchestrator, or from it, after something was said in it.
+const SWITCHED: &str =
+    "Switched. What was said above is told to the new model with your next message.";
+/// Why the orchestrator is not turned off while what a run changed waits.
+const APPLY_FIRST: &str =
+    "Apply or discard what the run changed first, then switch to another model.";
 /// What `/orchestrate` is typed as.
 const ORCHESTRATE: &str = "/orchestrate";
 
@@ -202,11 +209,15 @@ impl AssistantPanel {
 
     // ---- Choosing, running, letting go ----
 
-    /// Has the conversation shown talk to the orchestrator: itself, if
-    /// nothing was said in it yet, or else a new one. Chosen in a
-    /// conversation with the orchestrator, it is turned off again: the
-    /// conversation, or a new one if something was said in it, is with
-    /// Claude Code, on the model that planned.
+    /// Has the conversation shown talk to the orchestrator, in place,
+    /// unless it or an agent of it is at work (then a new one does).
+    /// Chosen in a conversation with the orchestrator, it is turned off
+    /// again: the conversation is with Claude Code, on the model that
+    /// planned, in place; not while what a run changed waits to be
+    /// applied or let go (it says so), and while something is at work a
+    /// new one is, and the run's stays as it was. Switched after something was said, the
+    /// conversation says so, and what was said is told to the new
+    /// provider with the next message (`Chat::carries_earlier`).
     pub fn choose_orchestrator(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.menu = None;
         // Claude Code, or where it is not set up the first that is.
@@ -218,9 +229,22 @@ impl AssistantPanel {
         let Some(chat) = self.shown_mut() else {
             return;
         };
+        // Switched in place while nothing is at work: what was said stays,
+        // and is told to the new provider with the next message
+        // (`Chat::carries_earlier`).
+        let idle = !chat.active();
         if chat.provider == Provider::Orchestrator {
             let model = chat.model.clone();
-            if chat.parts.is_empty() && !chat.busy {
+            // What a run changed and nobody applied or let go is its
+            // session's: the switch waits for Apply or Discard.
+            let waiting = chat
+                .changes
+                .as_ref()
+                .is_some_and(|card| card.applying || !card.changes.files.is_empty());
+            if idle && waiting && chat.agent_of.is_none() {
+                chat.refused = Some(APPLY_FIRST.into());
+            } else if idle && chat.agent_of.is_none() {
+                let said = !chat.parts.is_empty();
                 chat.session = None;
                 chat._woken = None;
                 chat.resume = None;
@@ -229,9 +253,17 @@ impl AssistantPanel {
                 chat.refused = None;
                 chat.plan = None;
                 chat.changes = None;
+                if said {
+                    chat.effort = chat.effort.clone().filter(|effort| {
+                        model
+                            .as_ref()
+                            .is_none_or(|model| model.efforts.contains(effort))
+                    });
+                    chat.note(SWITCHED, false);
+                }
             } else {
-                // What a run did stays where it is, to be looked at and
-                // applied.
+                // At work: what it does stays where it is, and Claude
+                // Code has a conversation of its own.
                 let mut new = self.new_conversation();
                 new.provider = back;
                 // A level the model does not take is not asked of it.
@@ -244,7 +276,8 @@ impl AssistantPanel {
                 self.chats.push(new);
                 self.active = self.chats.len() - 1;
             }
-        } else if chat.parts.is_empty() && !chat.busy {
+        } else if idle && chat.agent_of.is_none() {
+            let said = !chat.parts.is_empty();
             chat.session = None;
             chat._woken = None;
             chat.resume = None;
@@ -254,9 +287,13 @@ impl AssistantPanel {
             chat.model = None;
             chat.refused = None;
             chat.plan = None;
+            if said {
+                chat.note(SWITCHED, false);
+            }
         } else {
             self.open_orchestrator(String::new());
         }
+        self.save(self.active, cx);
         window.focus(&self.focus, cx);
         cx.notify();
     }

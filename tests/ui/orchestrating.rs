@@ -433,8 +433,8 @@ pub fn one_task_given_on_and_stopped() {
     ui.screenshot("one-stopped");
 
     // The orchestrator chosen again in its own conversation is turned
-    // off: something was said here, so Claude Code gets a new one, and
-    // what the run did stays where it was.
+    // off, but not while what the run changed waits: that is applied or
+    // let go first. Then it is Claude Code's, in place.
     let choose_orchestrator = |ui: &mut Ui| {
         let model = place(ui, MODEL);
         ui.click(model.0, model.1);
@@ -451,19 +451,124 @@ pub fn one_task_given_on_and_stopped() {
         );
     };
     assert_eq!(label(&mut ui), "Orchestrator (Norma)");
-    choose_orchestrator(&mut ui);
-    assert_eq!(titles(&mut ui), ["Build it.", "Write a", "New chat"]);
-    assert_eq!(label(&mut ui), "Claude Code");
-    // Where nothing was said it is turned on and off in place.
+    assert!(changes_rows(&mut ui).is_some());
     choose_orchestrator(&mut ui);
     assert_eq!(label(&mut ui), "Orchestrator (Norma)");
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.refusal())
+            .as_deref(),
+        Some("Apply or discard what the run changed first, then switch to another model.")
+    );
+    assert!(changes_rows(&mut ui).is_some());
+    click_changes(&mut ui, "discard");
     choose_orchestrator(&mut ui);
     assert_eq!(label(&mut ui), "Claude Code");
-    assert_eq!(titles(&mut ui), ["Build it.", "Write a", "New chat"]);
-    // The conversation of the run is as it was left.
-    ui.click(FIRST_TAB.0, FIRST_TAB.1);
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
+    assert!(
+        transcript(&mut ui)
+            .last()
+            .is_some_and(|line| line.starts_with("note: Switched.")),
+    );
+    // And on again, in place.
+    choose_orchestrator(&mut ui);
     assert_eq!(label(&mut ui), "Orchestrator (Norma)");
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
     std::fs::remove_dir_all(&shared).ok();
+}
+
+/// Stands in for Claude Code that says whether it was told what was said
+/// before: planning, a task named `With what was said` or `Alone`; in a
+/// conversation, `I was told.` or `Hello.`.
+#[cfg(unix)]
+fn claude_told() -> String {
+    let plan = |title: &str| {
+        quoted(&format!(
+            r#"{{"type":"assistant","message":{{"id":"p1","content":[{{"type":"text","text":"```json\n{{\"summary\":\"One.\",\"tasks\":[{{\"id\":\"a\",\"title\":\"{title}\",\"task\":\"Do it.\",\"kind\":\"medium\"}}]}}\n```"}}]}}}}"#
+        ))
+    };
+    format!(
+        r#"
+say() {{ printf '%s\n' "{{\"type\":\"assistant\",\"message\":{{\"id\":\"$1\",\"content\":[{{\"type\":\"text\",\"text\":\"$2\"}}]}}}}"; }}
+done_turn() {{ echo '{{"type":"result","subtype":"success","is_error":false}}'; }}
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"norma-initialize","response":{{"commands":[],"models":[{{"value":"opus","displayName":"Opus 5.5"}},{{"value":"sonnet","displayName":"Sonnet 5.5"}},{{"value":"haiku","displayName":"Haiku 5.5"}}]}}}}}}' ;;
+    *'"type":"user"'*)
+      case "$line" in
+        *'<earlier>'*'Review it.'*'Split the request above into tasks'*) printf '%s\n' {told}; done_turn ;;
+        *'Split the request above into tasks'*) printf '%s\n' {alone}; done_turn ;;
+        *'<earlier>'*'Review it.'*'Add tasks.'*'Fix it.'*) say t "I was told."; done_turn ;;
+        *) say x "Hello."; done_turn ;;
+      esac ;;
+  esac
+done
+"#,
+        told = plan("With what was said"),
+        alone = plan("Alone"),
+    )
+}
+
+/// The orchestrator turned on and off in a conversation in which
+/// something was said: in place, each time told what was said before.
+#[cfg(unix)]
+pub fn switched_in_place() {
+    let mut ui = Ui::new("orchestrating-switched");
+    let root = ui.project();
+    let script = claude_told();
+    ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", &script]));
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    set_up_models(&mut ui);
+    let answered = |ui: &mut Ui| {
+        ui.wait_until("the answer", |ui| {
+            !is_busy(ui)
+                && transcript(ui)
+                    .last()
+                    .is_some_and(|line| line.starts_with("answer: "))
+        });
+        transcript(ui).last().cloned().unwrap()
+    };
+
+    // Said to Claude Code, which needs nothing of before.
+    ui.type_text("Review it.");
+    ui.key("enter");
+    assert_eq!(answered(&mut ui), "answer: Hello.");
+
+    // The orchestrator chosen: this conversation, not a new one, and its
+    // planner is told what was said.
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
+    assert_eq!(titles(&mut ui), ["Review it."]);
+    assert!(
+        transcript(&mut ui)
+            .last()
+            .is_some_and(|line| line.starts_with("note: Switched.")),
+        "{:?}",
+        transcript(&mut ui)
+    );
+    let plan = ask_for_plan(&mut ui, "Add tasks.");
+    assert_eq!(
+        plan,
+        ["1. With what was said · medium · Sonnet 5.5 → Opus 5.5"]
+    );
+    ui.screenshot("switched-on");
+
+    // Turned off with the plan waiting: Claude Code again, here, told
+    // all of it with the next message.
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    assert_eq!(label(&mut ui), "Claude Code");
+    assert_eq!(titles(&mut ui), ["Review it."]);
+    assert_eq!(plan_rows(&mut ui), None);
+    ui.type_text("Fix it.");
+    ui.key("enter");
+    assert_eq!(answered(&mut ui), "answer: I was told.");
+    // Once going, it keeps the conversation itself: told nothing again.
+    ui.type_text("More.");
+    ui.key("enter");
+    assert_eq!(answered(&mut ui), "answer: Hello.");
+    ui.screenshot("switched-off");
 }
 
 /// Stands in for Claude Code whose plan changes the project four ways:
@@ -502,6 +607,7 @@ while IFS= read -r line; do
           say r "Renamed it."; done_turn ;;
         *'Do TASK-NEW.'*) echo b > b.txt; say b "Made b."; done_turn ;;
         *'Do TASK-GONE.'*) rm -f tabs.go; say g "Deleted it."; done_turn ;;
+        *'<earlier>'*'Change things.'*'tasks done.'*'Fix it.'*) say t "Told of the run."; done_turn ;;
         *) say x "Hello."; done_turn ;;
       esac ;;
   esac
@@ -662,4 +768,25 @@ pub fn changes_applied_and_discarded() {
     assert!(rows[2].contains("Task late"), "{rows:#?}");
     ui.screenshot("integrated");
     click_changes(&mut ui, "discard");
+
+    // Turned off now that nothing waits: Claude Code, in this
+    // conversation, told what the runs said.
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.model_label()),
+        "Claude Code"
+    );
+    assert_eq!(titles(&mut ui).len(), 1, "{:?}", titles(&mut ui));
+    ui.type_text("Fix it.");
+    ui.key("enter");
+    ui.wait_until("the answer", |ui| {
+        !is_busy(ui)
+            && transcript(ui)
+                .last()
+                .is_some_and(|line| line.starts_with("answer: "))
+    });
+    assert_eq!(
+        transcript(&mut ui).last().map(String::as_str),
+        Some("answer: Told of the run.")
+    );
 }

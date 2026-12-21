@@ -481,6 +481,11 @@ fn main() {
         ),
         #[cfg(unix)]
         (
+            "assistant: the orchestrator turned on and off in place after something was said",
+            orchestrating::switched_in_place,
+        ),
+        #[cfg(unix)]
+        (
             "assistant: what the orchestrator's run changed, applied and discarded",
             orchestrating::changes_applied_and_discarded,
         ),

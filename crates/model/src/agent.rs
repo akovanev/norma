@@ -861,6 +861,59 @@ pub fn took(seconds: u64) -> String {
     }
 }
 
+/// The most of what was said before that `with_earlier` carries, in
+/// bytes: the oldest turns are left out past it.
+pub const EARLIER_MOST: usize = 60_000;
+
+/// `text` with what was said before it in the conversation (`earlier`:
+/// whether the user said it, and what) written over it, for a model that
+/// was not there: a conversation switched to another provider, or the
+/// orchestrator's planner, which starts afresh for each plan. With
+/// nothing earlier, `text` as it is. Of what was said, the newest turns
+/// up to `EARLIER_MOST` bytes; one turn longer than that keeps its end.
+pub fn with_earlier(earlier: &[(bool, String)], text: &str) -> String {
+    if earlier.is_empty() {
+        return text.to_string();
+    }
+    let turn = |(mine, said): &(bool, String)| {
+        format!(
+            "**{}:**\n{}",
+            if *mine { "User" } else { "Assistant" },
+            said.trim()
+        )
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut size = 0;
+    for said in earlier.iter().rev() {
+        let turn = turn(said);
+        if size + turn.len() > EARLIER_MOST {
+            if kept.is_empty() {
+                // The newest turn alone is too long: its end is kept.
+                let mut from = turn.len() - EARLIER_MOST;
+                while !turn.is_char_boundary(from) {
+                    from += 1;
+                }
+                kept.push(format!("…{}", &turn[from..]));
+            }
+            break;
+        }
+        size += turn.len() + 2;
+        kept.push(turn);
+    }
+    let left_out = kept.len() < earlier.len();
+    kept.reverse();
+    format!(
+        "This conversation went on before you were brought into it. What was said in it{}:\n\n<earlier>\n{}\n</earlier>\n\nGo on from it. The new message:\n\n{}",
+        if left_out {
+            " (its oldest turns left out)"
+        } else {
+            ""
+        },
+        kept.join("\n\n"),
+        text
+    )
+}
+
 /// A count of tokens as it is shown beside an agent: `950`, `12.3k`,
 /// `1.2M`.
 pub fn tokens(count: u64) -> String {
@@ -886,6 +939,44 @@ mod tests {
         assert_eq!(tokens(999_949), "999.9k");
         assert_eq!(tokens(999_950), "1.0M");
         assert_eq!(tokens(1_234_567), "1.2M");
+    }
+
+    #[test]
+    fn what_was_said_before_is_written_over_the_message() {
+        assert_eq!(with_earlier(&[], "Fix it."), "Fix it.");
+        let earlier = [
+            (true, "Review it.".to_string()),
+            (false, " Two problems. \n".to_string()),
+        ];
+        let text = with_earlier(&earlier, "Fix the first.");
+        assert!(
+            text.contains(
+                "<earlier>\n**User:**\nReview it.\n\n**Assistant:**\nTwo problems.\n</earlier>"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("The new message:\n\nFix the first."),
+            "{text}"
+        );
+        assert!(!text.contains("left out"), "{text}");
+    }
+
+    #[test]
+    fn the_oldest_turns_are_left_out_past_the_most() {
+        let long = "é".repeat(EARLIER_MOST / 4);
+        let earlier: Vec<(bool, String)> =
+            (0..4).map(|n| (n % 2 == 0, format!("{n}{long}"))).collect();
+        let text = with_earlier(&earlier, "Go on.");
+        assert!(text.contains("(its oldest turns left out)"), "{text}");
+        assert!(!text.contains("\n0é"));
+        assert!(text.contains("\n3é"));
+        // One turn longer than the most keeps its end, on a letter.
+        let one = [(false, format!("start{}end", "é".repeat(EARLIER_MOST)))];
+        let text = with_earlier(&one, "Go on.");
+        assert!(text.contains("end\n</earlier>"));
+        assert!(!text.contains("start"));
+        assert!(text.len() < EARLIER_MOST + 500);
     }
 
     #[test]

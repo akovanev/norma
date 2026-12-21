@@ -1825,12 +1825,21 @@ both (`default-members`).
   switched under a conversation that said something: Orchestrator
   (Norma), the first row of the menu of models (`MenuRow::Orchestrator`; the menu
   opens upwards, so the rows the tests click from the bottom stay put),
-  makes the conversation shown one if nothing was said in it, else
-  opens a new one; **chosen again in a conversation with the
-  orchestrator, it turns it off** (the row then says so): that
-  conversation is Claude Code's again if nothing was said in it, else
-  a new one is opened for Claude Code, on the model that planned, and
-  the run's conversation stays as it was; `/orchestrate …` typed to Claude Code or Ollama
+  makes the conversation shown one, in place, unless it or an agent of
+  it is at work (then a new one is opened); **chosen again in a
+  conversation with the orchestrator, it turns it off** (the row then
+  says so): that conversation is Claude Code's again, on the model that
+  planned, in place; not while what a run changed (a file or more)
+  waits to be applied or let go, which it says under the message
+  (`APPLY_FIRST`), and while something is at work a new one is opened
+  and the run's stays as it was. **Switched after something was said, it says so (a
+  note) and what was said goes with the next message**
+  (`Chat::carries_earlier`, `agent::with_earlier`: the turns written
+  over the message, the newest up to `EARLIER_MOST`, 60,000 bytes), to
+  Claude Code or Codex once, as they are started with no `resume` in a
+  conversation a model answered in, and to the orchestrator's planner
+  with every plan, since it starts afresh for each; Ollama is sent what
+  was said as always (`Options::history`); `/orchestrate …` typed to Claude Code or Ollama
   opens one and says the rest to it (taken in `send`, first). A model
   of Claude Code's chosen in it is its planner (`set_model`), and its
   label is `Orchestrator (Norma) · <model>` (`ORCHESTRATOR`, which the
@@ -2843,6 +2852,11 @@ The first click of a double click follows the link. The model chosen, the panel'
   A file git ignores is carried only if a task names it exactly, as a
   path from the open folder on: one written elsewhere, a folder or a
   pattern is left in the copy.
+  What a conversation switched to or from the orchestrator carries is
+  its words only (no tools, notes or pictures), written into the
+  message, not given as the provider's own history; the planner is sent
+  it again with every plan, which costs tokens each time. Only tried
+  against the stand-in, in the headless window.
 - Export: only what was asked and answered, with no date and no name
   of the model. Pictures are not exported (a message of pictures alone
   is "(a picture)"; pictures said with words are left out without a

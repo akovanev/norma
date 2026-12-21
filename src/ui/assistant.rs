@@ -1350,6 +1350,11 @@ impl AssistantPanel {
         // the request after it; what is shown and kept does not.
         let text = self.sent_text(index, text);
         let chat = &mut self.chats[index];
+        let text = if chat.carries_earlier() {
+            agent::with_earlier(&chat.said_before(), &text)
+        } else {
+            text
+        };
         chat.last_said = Some((text.clone(), images.clone()));
         chat.updated = chats::now();
         // What was just said is seen, wherever the list was scrolled to.
@@ -3959,6 +3964,28 @@ impl Chat {
     /// in one turn are one answer.
     fn said_before(&self) -> Vec<(bool, String)> {
         Self::said(&self.parts[..self.parts.len().saturating_sub(1)])
+    }
+
+    /// Whether what was said before is written over the message being
+    /// sent (`agent::with_earlier`), for a model that was not there: the
+    /// orchestrator's planner always (it starts afresh for each plan);
+    /// Claude Code or Codex when started with nothing of their own to go
+    /// on with (no `resume`) in a conversation a model already answered
+    /// in, as one switched to them from another provider. Never Ollama,
+    /// which is sent what was said as it is (`Options::history`).
+    fn carries_earlier(&self) -> bool {
+        let answered = |chat: &Chat| {
+            chat.parts[..chat.parts.len().saturating_sub(1)]
+                .iter()
+                .any(|part| matches!(part, Part::Answer { .. }))
+        };
+        match self.provider {
+            Provider::Orchestrator => answered(self),
+            Provider::Claude | Provider::Codex => {
+                self.session.is_none() && self.resume.is_none() && answered(self)
+            }
+            Provider::Ollama => false,
+        }
     }
 
     /// What was said in `parts`, a turn each: whether the user said it,

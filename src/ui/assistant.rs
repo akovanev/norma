@@ -27,6 +27,7 @@ mod selection;
 mod servers;
 mod subagents;
 mod tab_menu;
+mod usage;
 
 use std::{
     cell::RefCell,
@@ -82,7 +83,10 @@ use super::{
     sidebar::DraggedFile,
     sides::{Sides, side_buttons},
     theme::theme,
-    zoom::{WheelSteps, ZoomedList, at_factor, conversation_factor, scaled, wheel_zooms},
+    zoom::{
+        WheelSteps, ZoomedList, at_factor, conversation_factor, scaled, sheet_height, sheet_text,
+        wheel_zooms,
+    },
 };
 use crate::{
     app::actions::{
@@ -379,6 +383,10 @@ struct Chat {
     /// The row chosen in the menu of commands, and whether it was put
     /// away.
     suggesting: Suggesting,
+    /// The note `/status` wrote (`usage.rs`), by its part, while the
+    /// limits it says are still being asked for: written again when they
+    /// come.
+    status_at: Option<usize>,
     /// What is selected of what was said, to be copied. Never while
     /// something is selected in the message.
     selection: Option<Selection>,
@@ -510,6 +518,11 @@ pub struct AssistantPanel {
     accounts: crate::model::agent::account::Accounts,
     /// The programs are being asked whether they are signed in.
     asking_accounts: bool,
+    /// How much of their limits each provider says is used (`usage.rs`),
+    /// asked where `accounts` is, or said by a test; and the providers
+    /// being asked.
+    usages: crate::model::agent::usage::Usages,
+    asking_usage: Vec<Provider>,
     orchestration_kept: orchestration::SetupKept,
     /// Where the user's own subagents of Claude Code are
     /// (`~/.claude/agents`), listed on the sheet's Claude Code side. Only
@@ -616,6 +629,8 @@ impl AssistantPanel {
             profile_focus: cx.focus_handle(),
             accounts: Default::default(),
             asking_accounts: false,
+            usages: Default::default(),
+            asking_usage: Vec::new(),
             orchestration_kept: orchestration::SetupKept::default(),
             user_agents: None,
             selecting: false,
@@ -694,6 +709,7 @@ impl AssistantPanel {
             composing: None,
             refused: None,
             suggesting: Suggesting::default(),
+            status_at: None,
             selection: None,
             answered: Vec::new(),
         }
@@ -1084,6 +1100,14 @@ impl AssistantPanel {
     /// Shows a conversation in which nothing was said yet: the one being
     /// shown if it is such, or a new one in a tab of its own.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fresh_chat();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// What [`Self::new_chat`] does but give the message the keyboard:
+    /// for `/new`, typed where it already is.
+    fn fresh_chat(&mut self) {
         self.menu = None;
         let untouched =
             |chat: &Chat| chat.parts.is_empty() && !chat.busy && chat.agent_of.is_none();
@@ -1095,8 +1119,6 @@ impl AssistantPanel {
         self.open = true;
         self.selecting = false;
         self.selecting_text = false;
-        window.focus(&self.focus, cx);
-        cx.notify();
     }
 
     /// Shows the conversation at `index` and gives its message the
@@ -1263,6 +1285,11 @@ impl AssistantPanel {
                 return;
             }
             text = rest;
+        }
+        // Codex's commands are Norma's own, carried out here: during a
+        // turn too.
+        if self.local_command(index, &text, cx) {
+            return;
         }
         // The servers are listed here, not by Claude Code in words: during
         // a turn too.
@@ -2639,15 +2666,15 @@ impl AssistantPanel {
             .child(icon(icons::SPARKLE, theme.accent).size(px(28.)).mb_1())
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(sheet_text(15.))
                     .font_weight(FontWeight::MEDIUM)
                     .child("How can I help?"),
             )
             .child(
                 div()
-                    .max_w(px(300.))
+                    .max_w(px(sheet_height(300.)))
                     .text_color(theme.text_muted)
-                    .text_size(px(12.))
+                    .text_size(sheet_text(12.))
                     .line_height(relative(1.5))
                     .child(about),
             )
@@ -2658,10 +2685,9 @@ impl AssistantPanel {
         div()
             .flex_none()
             .px_3()
-            .flex()
-            .justify_center()
+            .text_center()
             .text_color(theme().text_muted)
-            .text_size(px(11.))
+            .text_size(sheet_text(11.))
             .child("Enter sends · Shift+Enter starts a line · Esc stops")
     }
 
@@ -3382,7 +3408,7 @@ impl AssistantPanel {
             .id("assistant-model")
             .h(px(24.))
             .min_w_0()
-            .max_w(px(220.))
+            .max_w(px(300.))
             .px_2()
             .flex()
             .items_center()
@@ -3768,7 +3794,7 @@ impl AssistantPanel {
                 });
         let list = div()
             .id("model-menu")
-            .w(px(320.))
+            .w(px(400.))
             // No taller than the window: a long list of models scrolls.
             .max_h(px(most))
             .overflow_y_scroll()

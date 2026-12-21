@@ -159,10 +159,16 @@ impl AssistantPanel {
     }
 
     /// The conversation at `index` as it is kept, if anything was said in
-    /// it. Nothing of the tab of an agent, which is not kept or listed.
+    /// it: by the user, so one holding only notes of the panel's (Codex's
+    /// `/status`) is not kept. Nothing of the tab of an agent, which is
+    /// not kept or listed.
     fn kept_form(&self, index: usize) -> Option<chats::Chat> {
         let chat = self.chats.get(index)?;
-        if chat.parts.is_empty() || chat.agent_of.is_some() {
+        let said = chat
+            .parts
+            .iter()
+            .any(|part| matches!(part, Part::Mine { .. }));
+        if !said || chat.agent_of.is_some() {
             return None;
         }
         let parts = chat

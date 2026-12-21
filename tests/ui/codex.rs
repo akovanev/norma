@@ -210,3 +210,157 @@ pub fn talking_to_codex() {
     assert_eq!(transcript(&mut ui).last().unwrap(), "note: Stopped.");
     ui.screenshot("stopped");
 }
+
+/// Codex's commands are Norma's own: typing `/` to Codex shows them,
+/// `/status` says the model, folder, account and limits with no turn and
+/// nothing said to Codex, written again when the limits come; `/mcp`
+/// opens the servers sheet on Codex without starting Claude Code; `/new`
+/// opens a new conversation.
+#[cfg(unix)]
+pub fn codex_commands() {
+    use norma::model::agent::account::{Account, Signed};
+    use norma::model::agent::usage::{Limit, Usage};
+
+    let mut ui = Ui::new("assistant-codex-commands");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    let marks = root.with_file_name("marks");
+    std::fs::create_dir_all(&marks).unwrap();
+    let codex_mark = marks.join("codex");
+    let claude_mark = marks.join("claude");
+    let codex = format!("touch '{}'\n{CODEX}", codex_mark.display());
+    let claude = format!("touch '{}'; sleep 5", claude_mark.display());
+    ui.assistant(|assistant, _, cx| {
+        assistant.set_codex_program("/bin/sh", &["-c", &codex]);
+        assistant.set_presence(Provider::Ollama, Presence::Missing, cx);
+        assistant.set_signed(
+            Provider::Codex,
+            Signed::In(Account {
+                how: Some("ChatGPT account".to_string()),
+                who: Some("zoë@example.com".to_string()),
+                plan: Some("plus".to_string()),
+            }),
+            cx,
+        );
+    });
+    // Its models are asked of a Codex of their own, ended at once.
+    open_menu(&mut ui);
+    let luna = last_rows(&mut ui, 0);
+    ui.click(luna.0, luna.1);
+    assert_eq!(label(&mut ui), "GPT-6-Luna");
+    std::fs::remove_file(&codex_mark).ok();
+    // A Claude Code that marks it was started, for /mcp.
+    ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", &claude]));
+
+    // The menu lists Norma's commands for Codex, known without asking.
+    ui.type_text("/");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.command_rows()),
+        Some((
+            vec![
+                "/mcp".to_string(),
+                "/new".to_string(),
+                "/status".to_string()
+            ],
+            Some(0)
+        ))
+    );
+    ui.screenshot("menu");
+    ui.type_text("st");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.command_rows()),
+        Some((vec!["/status".to_string()], Some(0)))
+    );
+
+    // Enter puts it in and carries it out: a note, no turn.
+    ui.key("enter");
+    let said = transcript(&mut ui);
+    assert_eq!(said.len(), 1, "{said:?}");
+    let status = &said[0];
+    assert!(status.starts_with("note: Codex status\n"), "{status}");
+    assert!(status.contains("\nModel: GPT-6-Luna\n"), "{status}");
+    assert!(
+        status.contains(&format!("\nFolder: {}\n", root.display())),
+        "{status}"
+    );
+    assert!(
+        status.contains("\nAccount: signed in · ChatGPT account · plus\n"),
+        "{status}"
+    );
+    assert!(!status.contains("zoë"), "whose it is is never said");
+    assert!(status.ends_with("\nLimits: not known"), "{status}");
+    assert!(!is_busy(&mut ui));
+    assert_eq!(ui.assistant(|assistant, _, _| assistant.message()), "");
+    // The limits come: the note is written again in place.
+    assert!(ui.assistant(|assistant, _, _| assistant.status_waiting()));
+    ui.assistant(|assistant, _, cx| {
+        assistant.set_usage(
+            Provider::Codex,
+            Usage::Known(vec![
+                Limit {
+                    label: "5h".to_string(),
+                    used_percent: 73,
+                    resets: Some("in 1h 48m".to_string()),
+                    resets_at: None,
+                },
+                Limit {
+                    label: "week".to_string(),
+                    used_percent: 11,
+                    resets: None,
+                    resets_at: None,
+                },
+            ]),
+            cx,
+        );
+    });
+    let said = transcript(&mut ui);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].ends_with("\nLimits:\n  5h: 73% used · resets in 1h 48m\n  week: 11% used"),
+        "{}",
+        said[0]
+    );
+    assert!(!ui.assistant(|assistant, _, _| assistant.status_waiting()));
+    ui.screenshot("status");
+    // Typed whole, as it is, it is carried out too.
+    ui.type_text("/status");
+    ui.key("escape");
+    ui.key("enter");
+    assert_eq!(transcript(&mut ui).len(), 2);
+    assert!(!is_busy(&mut ui));
+
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    ui.draw();
+    assert!(!codex_mark.exists(), "nothing was said to Codex");
+
+    // /mcp opens the servers sheet on Codex's, and no Claude Code.
+    ui.type_text("/mcp");
+    ui.key("escape");
+    ui.key("enter");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.servers_provider()),
+        Some(Provider::Codex)
+    );
+    ui.key("escape");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.servers_provider()),
+        None
+    );
+
+    // /new opens a conversation of its own.
+    let before = crate::assistant::titles(&mut ui).len();
+    ui.type_text("/new");
+    ui.key("escape");
+    ui.key("enter");
+    assert_eq!(crate::assistant::titles(&mut ui).len(), before + 1);
+    assert!(transcript(&mut ui).is_empty());
+
+    // Given time to start, had anything been started: no Codex was said
+    // anything, and no Claude Code was started for /mcp (the sheet's
+    // own Codex starts in it, so only Claude Code's mark is looked at
+    // past it; Codex's is looked at before).
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    ui.draw();
+    assert!(!claude_mark.exists(), "no Claude Code was started");
+}

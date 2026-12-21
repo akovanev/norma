@@ -23,6 +23,7 @@ pub(crate) mod http;
 pub mod ollama;
 pub mod presence;
 pub mod servers;
+pub mod usage;
 
 use std::{
     collections::HashSet,

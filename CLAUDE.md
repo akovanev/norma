@@ -150,6 +150,21 @@ both (`default-members`).
     the key). Run in the temp folder, given 10 s, no conversation
     started; what is not understood is Unknown. Ollama has no account.
     `look` asks both that are installed. Blocking.
+  - `agent/usage.rs` — how much of their limits the user has used with
+    a provider (`Limit`: a label, `used_percent`, `resets` in words and,
+    for Codex, `resets_at`; `Usage`: Unknown, Known, Unavailable with
+    why; `Usages`), as its own program says, run in the temp folder,
+    given 20 s, nothing spent: Claude Code's `/usage`, sent as a message
+    in its streaming JSON, which it answers itself (`read_claude_usage`:
+    the lines `Current …: N% used`, their label as written and what
+    follows `resets`; none is Unavailable with the first line), and
+    Codex's `account/rateLimits/read` of `app-server` after `initialize`
+    (`read_codex_limits`: the buckets of `rateLimitsByLimitId`, named
+    when there are several, else `rateLimits`; each `primary` and
+    `secondary` window named from its minutes by `window_label`, 300
+    `5h`, 10080 `week`, 28 to 31 days `month`, else hours or days;
+    `accountId` never read). No credentials read, no provider's API
+    called. `look_one`, and `look`, both at once. Blocking.
   - `orchestration.rs` — how the orchestrator hands out work (see
     `docs/orchestration/orchestrator-plan.md`; no conversation runs it yet): for each kind of
     work (`Work`: planner, simple, look, medium, hard, integrator) a
@@ -497,7 +512,10 @@ both (`default-members`).
     in the name after the slash), which of a provider's commands it
     could be, best first (`matching`: the name or an alias named so,
     then those it starts, then a part of a name, then letters in
-    order), and the message with the one chosen put in (`complete`).
+    order), and the message with the one chosen put in (`complete`);
+    and Codex's, which are Norma's own (`codex`: `/mcp`, `/new`,
+    `/status`, carried out by the panel, since Codex runs none it is
+    sent), found whole in a message by `command_in`.
   - `mention.rs` — files given to the assistant: a name typed after an
     `@` that starts a word (`typed`, the caret after the `@`), the files
     of the open folder it could be, best first (`matching`, at most 50),
@@ -621,7 +639,17 @@ both (`default-members`).
     `assistant/export.rs` is the menu of the button that exports and
     writing the conversation out as Markdown or as a PDF,
     `assistant/commands.rs` is the menu of Claude Code's commands over
-    the message while one is typed after a slash,
+    the message while one is typed after a slash (and of Codex's, which
+    are Norma's own), `assistant/usage.rs` is the limits as the panel
+    knows them (`usage`, `asking_usage`, `set_usage`; asked in
+    `use_installed` and `check_profile` only, a background task per
+    provider, one at a time, never where the panel may not start what is
+    installed) and Codex's commands carried out in `send` before anything
+    else (`local_command`: `/status` a note of the model, effort, folder,
+    account without whose it is, and the limits, asked if not known and
+    written again in place as they come, `status_at`; `/mcp` the servers
+    sheet on Codex's, `open_servers_on`, starting no Claude Code; `/new`
+    a new conversation, `fresh_chat`), with no turn and nothing sent,
     `assistant/attach.rs` is the menu of the folder's files over the
     message while one is typed after `@` (any provider; listed once for
     the folder and matched on background threads, the newest winning;
@@ -902,6 +930,21 @@ both (`default-members`).
   the one it wrapped at. At 13 everything is where it was, so the
   places the tests click stay put; a scenario that changes the size
   sets it back, and a new `Workspace` starts at its own (13 in tests).
+- **The sheets (ORCHESTRATION, MCP SERVERS, PROFILE) and the welcome
+  ("How can I help?", its text and the keys under the message) are drawn
+  at the conversation's own size**: the code font's, zoomed
+  (`zoom::sheet_text(size)`: `font_size()` plus how far `size` is from
+  13, so the main text is the conversation's and the smaller and larger
+  ones keep their distance, at least 6; the one place that works it out).
+  What holds that text goes through `zoom::sheet_height(size)`
+  (`size` times `conversation_factor()`, rounded), as `explorer_height`
+  does: the rows, buttons and the menus' widths of the sheets. At 13 and
+  100% both give the written size, so nothing clicked by position moves
+  and the constants the tests import stay the default. Not scaled: the
+  two columns of model buttons (`WORK_BUTTON_WIDTH`, or the two would
+  run off the panel), the bars of the heads, icons, and the sessions'
+  own rows (`sessions_text`). The chat's menu of models is 400 wide, the
+  sheet's menu of a place 340, the provider menu of the servers 200.
 - **The sizes of the sidebar's and the sessions' text are read as they
   are drawn**, as the code font's is (`settings::explorer_text`,
   `sessions_text`), and every row height there goes through
@@ -1276,7 +1319,13 @@ both (`default-members`).
   no provider set up, when it says so. Its rows are Claude Code, Codex
   and Ollama, always all three (`profile_rows`): not installed, signed
   out, signed in and how, or not known; Ollama running with how many
-  models, or not. Its key context `ProfileSheet` swallows what edits the
+  models, or not. Under Claude Code's and Codex's rows are their
+  limits (`ProfileRow::limits`, from `usage`, asked as the sheet opens
+  and by Check again): each window as its provider names it, the
+  percent used, a bar (warning from 75%, error from 90%) and when it
+  resets, stacked so a narrow panel cuts only the texts; or why there
+  are none (`limits_note`). The rows grow with them, so nothing under
+  a row is clicked by position. Its key context `ProfileSheet` swallows what edits the
   message or the file; Escape, × and the row put it away; another
   conversation shown and `leave` do too. **Whether a provider is signed
   in is kept apart from whether it is set up** (`accounts`, not
@@ -1290,6 +1339,13 @@ both (`default-members`).
   (`ask_models`), as the profile opens and by its Check again. The UI
   test never asks: both stay `Unknown`, taken as signed in, and only
   `set_signed` says otherwise. The email is drawn and written nowhere.
+  **The limits are asked the same way but less often**
+  (`look_for_usage`, `usage.rs`): as the profile opens, by Check
+  again and by `/status`, never as the menu of models
+  opens nor as the app starts, since each asking starts a Claude Code
+  (its `/usage`, no turn, no MCP servers, no tools, no session kept)
+  and a `codex app-server` in the temp folder. The UI test never asks:
+  only `set_usage` says them.
 - **A provider that is missing is not offered**: not in the menu of
   models, the menus of the orchestration sheet's places, its side
   (`orchestration_sides`), its row under RUNNING AT ONCE (Ollama's
@@ -1361,8 +1417,11 @@ both (`default-members`).
   (`suggestions`, through `slash::typed`), never kept open or shut by
   what happened: however the text changed, it follows. Only the row
   chosen and that Escape put it away (until the message changes,
-  `refresh_commands`) are kept, in the chat's `Suggesting`. The
-  commands are what Claude Code said (`Event::Commands`, from its
+  `refresh_commands`) are kept, in the chat's `Suggesting`. For Codex
+  the commands are Norma's own (`slash::codex`), known without asking,
+  and carried out by the panel in `send` before anything else, during a
+  turn too (`local_command`): nothing is sent, no turn begins. For
+  Claude Code the commands are what Claude Code said (`Event::Commands`, from its
   answer to `initialize` and `commands_changed`): a conversation's
   own, started in the folder, stands over what the probe in the temp
   folder said, which knows no folder's commands; leaving forgets them.
@@ -1601,7 +1660,9 @@ both (`default-members`).
   `sessions_height`, clicked from the bottom of the window in
   `tests/ui/servers.rs`), and `/mcp` typed to
   Claude Code (taken in `send`, before anything else, during a turn
-  too, never sent: `is_servers_command`) open a sheet over the
+  too, never sent: `is_servers_command`) or to Codex (`local_command`,
+  which opens it on Codex's, `open_servers_on`, so no Claude Code is
+  started) open a sheet over the
   assistant, in place of what was said and of the message
   (`render_servers`); the row puts it away again. Nothing in the row
   under the message opens it. It is put away once another conversation
@@ -2429,8 +2490,8 @@ platform behaviour.
   Whether a model sees is not asked beforehand; what the server answers
   is shown. Pasting was tried with the test's clipboard only, never
   the system's (a real screenshot, a TIFF from Preview, a bitmap on
-  Windows). Slash commands are only suggested for Claude Code (none for
-  Ollama), and before a conversation of Claude Code's has started in
+  Windows). Slash commands are suggested for Claude Code and, Norma's
+  own, for Codex (none for Ollama), and before a conversation of Claude Code's has started in
   the folder, only its own and the user's are listed, not the folder's
   (`.claude/commands`, its skills): those come once one has started.
   A command is sent as a message (but `/mcp`, which opens the sheet
@@ -2550,6 +2611,27 @@ The first click of a double click follows the link. The model chosen, the panel'
   Where a provider is missing and a default chosen by hand is the model
   Norma's fallback would be, the fallback goes on to another provider's
   model.
+- Limits (`agent/usage.rs`): not drawn in the profile yet. Claude
+  Code's are read from the text of its `/usage` (the real 2.1.353,
+  about 2 s), which may change between versions; Codex's from
+  `account/rateLimits/read` of the real Codex app's codex-cli (two
+  windows, 5h and week, about 2 s), as `the_real_limits_are_asked`
+  (ignored) shows; several buckets, a window of no length, an error
+  and a Codex that says nothing only against stand-ins. Codex's reset
+  is said as a time from when it was read, not a date. The asking from
+  `main.rs` was only compiled, and `/status` only seen in the headless
+  window, with `set_usage` and `set_signed`. `/status` is a note of the
+  panel's, kept with the chat as notes are; a chat of nothing else is
+  not empty, so its message goes to the bottom. Codex's commands are
+  three: no `/model` (the menu of models opens at a click's place),
+  nothing of Codex's own TUI commands, and anything else typed after a
+  slash is sent to Codex as before.
+- Profile's limits: only seen in the headless window, in the dark
+  colours, fed by `set_usage`; asking from the sheet (open, Check again)
+  was only compiled. Claude Code's reset is its own text, as read;
+  Codex's is counted from `resets_at` as drawn, but the sheet is drawn
+  again only when something else changes, so it can lag by minutes.
+  The percent is not asked again while the sheet stays open.
 - Profile: it only says how each provider is; there is no Sign in or
   Sign out yet. Claude Code's answer was read from the real 2.1.348
   signed in, and Codex's from the real 0.179 signed out ("Not logged
@@ -2590,8 +2672,8 @@ The first click of a double click follows the link. The model chosen, the panel'
   reloads all of them; Cancel and the time limit stop only the sheet's
   wait, not Codex's sign-in, which still reloads if it ends later, and
   closing the sheet ends the Codex that waits for the page; a status
-  Codex does not say is shown as Connecting…; `/mcp` typed to Codex is
-  sent as a message. Tried against the real 0.179 only from a probe
+  Codex does not say is shown as Connecting…; `/mcp` typed to Codex
+  opens the sheet on Codex's. Tried against the real 0.179 only from a probe
   (the list in an ephemeral thread, a reload); a sign-in, a reload
   from the sheet and telling a conversation only against a stand-in.
   The rest of this is of Claude Code's: Ollama is in the sheet's menu of
@@ -2840,6 +2922,11 @@ The first click of a double click follows the link. The model chosen, the panel'
   missing when it was opened is not watched once it appears. If the
   system refuses to watch, nothing says so. Every save of the editor's
   own makes one more reading of that folder.
+- Sheets' text size: a model's name in the two columns of the setup is
+  cut at the button's width (132) whatever the size; a note under a row's
+  name is cut to one line, so at large sizes it shows less. The welcome
+  keeps its share of the panel's height, so at very large sizes its top
+  line is cut. Seen only in the headless window (`profile::sheets_follow_the_font_size`).
 - Font size: whole sizes from 8 to 32, one for files, comparisons,
   terminals and the assistant's conversation together (no size of the
   terminal's own) and no font family; 8 to 20 for the sidebar and for

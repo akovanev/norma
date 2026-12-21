@@ -282,6 +282,11 @@ fn main() {
         ),
         #[cfg(unix)]
         (
+            "assistant: Codex's commands, carried out by Norma with no turn",
+            codex::codex_commands,
+        ),
+        #[cfg(unix)]
+        (
             "providers: one not set up is not offered, and every place starts with none",
             providers::one_not_set_up_is_not_offered,
         ),
@@ -293,6 +298,10 @@ fn main() {
         (
             "profile: the row under Agents opens a sheet that says how each provider is",
             profile::profile_sheet,
+        ),
+        (
+            "profile: the sheets and the welcome follow the size of the code font",
+            profile::sheets_follow_the_font_size,
         ),
         #[cfg(unix)]
         (

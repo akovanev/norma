@@ -54,6 +54,7 @@ use crate::{
         icons::{self, icon},
         settings::{sessions_height, sessions_text},
         theme::theme,
+        zoom::{sheet_height, sheet_text},
     },
 };
 
@@ -326,16 +327,25 @@ impl AssistantPanel {
     /// Opens the sheet over the assistant, with the keyboard in its
     /// filter, and starts a Claude Code of its own to ask.
     pub fn open_servers(&mut self, cx: &mut Context<Self>) {
+        self.open_servers_on(None, cx);
+    }
+
+    /// Opens the sheet on `provider`'s servers where it is listed
+    /// (`/mcp` typed to Codex), else as [`Self::open_servers`] does.
+    pub(super) fn open_servers_on(&mut self, provider: Option<Provider>, cx: &mut Context<Self>) {
         if self.no_provider() {
             return;
         }
         let Some(chat) = self.shown().map(|chat| chat.id) else {
             return;
         };
+        let asked = provider.filter(|provider| self.servers_providers().contains(provider));
         // Claude Code's, unless it is not set up: then Codex's, where it
         // may be asked, else Ollama's, which runs none, and nothing is
         // started.
-        let provider = if !self.is_missing(Provider::Claude) {
+        let provider = if let Some(asked) = asked {
+            asked
+        } else if !self.is_missing(Provider::Claude) {
             Provider::Claude
         } else if self.codex_listed() {
             Provider::Codex
@@ -993,7 +1003,7 @@ impl AssistantPanel {
         let failed = sheet.failure.is_some();
         let provider = div()
             .id("servers-provider")
-            .h(px(24.))
+            .h(px(sheet_height(24.)))
             .px_2()
             .flex()
             .flex_none()
@@ -1003,7 +1013,7 @@ impl AssistantPanel {
             .border_1()
             .border_color(theme.border)
             .cursor_pointer()
-            .text_size(px(12.))
+            .text_size(sheet_text(12.))
             .hover(|style| style.bg(theme.hover))
             .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
                 if let Some(sheet) = &mut this.servers {
@@ -1028,7 +1038,7 @@ impl AssistantPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(15.))
+                    .text_size(sheet_text(15.))
                     .font_weight(gpui::FontWeight::BOLD)
                     .child("MCP servers"),
             )
@@ -1054,7 +1064,7 @@ impl AssistantPanel {
         let field = div()
             .id("servers-filter")
             .mx_3()
-            .h(px(30.))
+            .h(px(sheet_height(30.)))
             .px_2()
             .flex()
             .flex_none()
@@ -1097,7 +1107,7 @@ impl AssistantPanel {
                 .px_3()
                 .pt_2()
                 .flex_none()
-                .text_size(px(12.))
+                .text_size(sheet_text(12.))
                 .text_color(if failed {
                     theme.error
                 } else {
@@ -1123,7 +1133,7 @@ impl AssistantPanel {
             .flex()
             .flex_col()
             .pb_2()
-            .text_size(px(13.))
+            .text_size(sheet_text(13.))
             .text_color(theme.text)
             .track_focus(&focus)
             .key_context("ServersFilter")
@@ -1180,7 +1190,7 @@ impl AssistantPanel {
             .map(|(index, provider)| {
                 div()
                     .id(("servers-provider-row", index))
-                    .h(px(MENU_ROW_HEIGHT))
+                    .h(px(sheet_height(MENU_ROW_HEIGHT)))
                     .px_3()
                     .flex()
                     .items_center()
@@ -1202,13 +1212,13 @@ impl AssistantPanel {
                     .child(provider.name())
             });
         let list = div()
-            .w(px(160.))
+            .w(px(sheet_height(200.)))
             .py_1()
             .flex()
             .flex_col()
             .bg(theme.sidebar)
             .text_color(theme.text)
-            .text_size(px(13.))
+            .text_size(sheet_text(13.))
             .border_1()
             .border_color(theme.border)
             .rounded_md()
@@ -1237,8 +1247,8 @@ impl AssistantPanel {
         let range = range.start.min(rows.len())..range.end.min(rows.len());
         let button = |label: &'static str, live: bool| {
             div()
-                .w(px(SERVER_BUTTON_WIDTH))
-                .h(px(22.))
+                .w(px(sheet_height(SERVER_BUTTON_WIDTH)))
+                .h(px(sheet_height(22.)))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1246,7 +1256,7 @@ impl AssistantPanel {
                 .rounded_md()
                 .border_1()
                 .border_color(theme.border)
-                .text_size(px(12.))
+                .text_size(sheet_text(12.))
                 .text_color(if live { theme.text } else { theme.text_muted })
                 .child(label)
         };
@@ -1254,7 +1264,7 @@ impl AssistantPanel {
             .iter()
             .map(|row| match row {
                 Row::Heading(heading, count) => div()
-                    .h(px(SERVER_ROW_HEIGHT))
+                    .h(px(sheet_height(SERVER_ROW_HEIGHT)))
                     .px_3()
                     .pt_2()
                     .flex()
@@ -1286,7 +1296,12 @@ impl AssistantPanel {
                             Health::Failed => theme.error,
                             _ => theme.text_muted,
                         })
-                        .child(div().text_size(px(10.)).text_color(colour).child(mark))
+                        .child(
+                            div()
+                                .text_size(sheet_text(10.))
+                                .text_color(colour)
+                                .child(mark),
+                        )
                         .child(SharedString::from(sheet.status_of(server)));
                     let buttons: Vec<Stateful<Div>> = if !can_change {
                         Vec::new()
@@ -1323,7 +1338,7 @@ impl AssistantPanel {
                     };
                     div()
                         .w_full()
-                        .h(px(SERVER_ROW_HEIGHT))
+                        .h(px(sheet_height(SERVER_ROW_HEIGHT)))
                         .px_3()
                         .flex()
                         .items_center()
@@ -1338,7 +1353,7 @@ impl AssistantPanel {
                         .children(tools(server).map(|tools| {
                             div()
                                 .flex_none()
-                                .text_size(px(11.))
+                                .text_size(sheet_text(11.))
                                 .text_color(theme.text_muted)
                                 .child(SharedString::from(tools))
                         }))

@@ -49,6 +49,7 @@ use crate::{
         icons::{self, icon},
         settings::{sessions_height, sessions_text},
         theme::theme,
+        zoom::{sheet_height, sheet_text},
     },
 };
 
@@ -66,7 +67,7 @@ impl Render for ModelHint {
             .border_color(theme.border)
             .rounded_sm()
             .text_color(theme.text)
-            .text_size(px(12.))
+            .text_size(sheet_text(12.))
             .child(self.0.clone())
     }
 }
@@ -971,13 +972,13 @@ impl AssistantPanel {
                         let shown = it == side;
                         div()
                             .id(SharedString::from(format!("orchestration-side-{name}")))
-                            .w(px(SIDE_SWITCH_WIDTH - 1.))
-                            .h(px(22.))
+                            .w(px(sheet_height(SIDE_SWITCH_WIDTH) - 1.))
+                            .h(px(sheet_height(22.)))
                             .flex()
                             .items_center()
                             .justify_center()
                             .rounded_md()
-                            .text_size(px(12.))
+                            .text_size(sheet_text(12.))
                             .text_color(if shown { theme.text } else { theme.text_muted })
                             .when(shown, |button| button.bg(theme.selected))
                             .when(!shown, |button| {
@@ -1003,7 +1004,7 @@ impl AssistantPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(15.))
+                    .text_size(sheet_text(15.))
                     .font_weight(FontWeight::BOLD)
                     .child("Orchestration"),
             )
@@ -1025,12 +1026,12 @@ impl AssistantPanel {
                     .child(icon(icons::CROSS, theme.text_muted).size(px(14.))),
             );
         let intro = div()
-            .h(px(ORCHESTRATION_INTRO_HEIGHT))
+            .h(px(sheet_height(ORCHESTRATION_INTRO_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
             .items_center()
-            .text_size(px(12.))
+            .text_size(sheet_text(12.))
             .text_color(theme.text_muted)
             .gap_2()
             .child(div().min_w_0().truncate().child(match side {
@@ -1071,13 +1072,13 @@ impl AssistantPanel {
                 .child(name)
         };
         let columns = div()
-            .h(px(ORCHESTRATION_COLUMNS_HEIGHT))
+            .h(px(sheet_height(ORCHESTRATION_COLUMNS_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
             .items_center()
             .gap(px(WORK_BUTTON_GAP))
-            .text_size(px(11.))
+            .text_size(sheet_text(11.))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
             .child(div().flex_1())
@@ -1088,13 +1089,13 @@ impl AssistantPanel {
             .map(|work| self.render_work_row(*work, cx))
             .collect();
         let at_once_heading = div()
-            .h(px(AT_ONCE_HEADING_HEIGHT))
+            .h(px(sheet_height(AT_ONCE_HEADING_HEIGHT)))
             .px(px(SIDE))
             .pt_3()
             .flex()
             .flex_none()
             .items_center()
-            .text_size(px(11.))
+            .text_size(sheet_text(11.))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
             .child("RUNNING AT ONCE");
@@ -1106,32 +1107,32 @@ impl AssistantPanel {
         // What is Ollama's alone is not there without it.
         let ollama = !self.is_missing(Provider::Ollama);
         let context_heading = div()
-            .h(px(AT_ONCE_HEADING_HEIGHT))
+            .h(px(sheet_height(AT_ONCE_HEADING_HEIGHT)))
             .px(px(SIDE))
             .pt_3()
             .flex()
             .flex_none()
             .items_center()
-            .text_size(px(11.))
+            .text_size(sheet_text(11.))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
             .child("CONTEXT");
         let context = self.render_context_row(cx);
         let limit_heading = div()
-            .h(px(AT_ONCE_HEADING_HEIGHT))
+            .h(px(sheet_height(AT_ONCE_HEADING_HEIGHT)))
             .px(px(SIDE))
             .pt_3()
             .flex()
             .flex_none()
             .items_center()
-            .text_size(px(11.))
+            .text_size(sheet_text(11.))
             .font_weight(FontWeight::BOLD)
             .text_color(theme.text_muted)
             .child("TIME LIMIT");
         let limit = self.render_limit_row(cx);
         let as_started = self.orchestration_kept.setup.is_as_started();
         let reset = div()
-            .h(px(RESET_ROW_HEIGHT))
+            .h(px(sheet_height(RESET_ROW_HEIGHT)))
             .px(px(SIDE))
             .pt_3()
             .flex()
@@ -1140,14 +1141,14 @@ impl AssistantPanel {
             .child(
                 div()
                     .id("orchestration-reset")
-                    .h(px(26.))
+                    .h(px(sheet_height(26.)))
                     .px_3()
                     .flex()
                     .items_center()
                     .rounded_md()
                     .border_1()
                     .border_color(theme.border)
-                    .text_size(px(12.))
+                    .text_size(sheet_text(12.))
                     .text_color(if as_started {
                         theme.text_muted
                     } else {
@@ -1167,7 +1168,7 @@ impl AssistantPanel {
             div()
                 .px(px(SIDE))
                 .pt_2()
-                .text_size(px(12.))
+                .text_size(sheet_text(12.))
                 .text_color(theme.error)
                 .child(SharedString::from(failure))
         });
@@ -1201,7 +1202,7 @@ impl AssistantPanel {
             .flex()
             .flex_col()
             .pb_2()
-            .text_size(px(13.))
+            .text_size(sheet_text(13.))
             .text_color(theme.text)
             .track_focus(&focus)
             .key_context("OrchestrationSheet")
@@ -1266,7 +1267,7 @@ impl AssistantPanel {
                     which.name()
                 )))
                 .w(px(WORK_BUTTON_WIDTH))
-                .h(px(26.))
+                .h(px(sheet_height(26.)))
                 .px_2()
                 .flex()
                 .flex_none()
@@ -1277,7 +1278,7 @@ impl AssistantPanel {
                 .border_color(if open { theme.accent } else { theme.border })
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.hover))
-                .text_size(px(12.))
+                .text_size(sheet_text(12.))
                 .text_color(if there && !none {
                     theme.text
                 } else {
@@ -1314,7 +1315,7 @@ impl AssistantPanel {
         });
         let [default, fallback] = buttons;
         div()
-            .h(px(WORK_ROW_HEIGHT))
+            .h(px(sheet_height(WORK_ROW_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
@@ -1330,7 +1331,7 @@ impl AssistantPanel {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(sheet_text(11.))
                             .text_color(theme.text_muted)
                             .child(work.note()),
                     ),
@@ -1349,8 +1350,8 @@ impl AssistantPanel {
                     "orchestration-at-once-{}-{label}",
                     provider.name()
                 )))
-                .w(px(AT_ONCE_BUTTON_WIDTH))
-                .h(px(24.))
+                .w(px(sheet_height(AT_ONCE_BUTTON_WIDTH)))
+                .h(px(sheet_height(24.)))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1370,7 +1371,7 @@ impl AssistantPanel {
                 .child(label)
         };
         div()
-            .h(px(AT_ONCE_ROW_HEIGHT))
+            .h(px(sheet_height(AT_ONCE_ROW_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
@@ -1385,7 +1386,7 @@ impl AssistantPanel {
             .child(step("−", count.saturating_sub(1), count > FEWEST_AT_ONCE))
             .child(
                 div()
-                    .w(px(AT_ONCE_COUNT_WIDTH))
+                    .w(px(sheet_height(AT_ONCE_COUNT_WIDTH)))
                     .flex()
                     .flex_none()
                     .justify_center()
@@ -1403,8 +1404,8 @@ impl AssistantPanel {
         let step = |label: &'static str, to: u32, live: bool| {
             div()
                 .id(SharedString::from(format!("orchestration-minutes-{label}")))
-                .w(px(AT_ONCE_BUTTON_WIDTH))
-                .h(px(24.))
+                .w(px(sheet_height(AT_ONCE_BUTTON_WIDTH)))
+                .h(px(sheet_height(24.)))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1424,7 +1425,7 @@ impl AssistantPanel {
                 .child(label)
         };
         div()
-            .h(px(AT_ONCE_ROW_HEIGHT))
+            .h(px(sheet_height(AT_ONCE_ROW_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
@@ -1435,7 +1436,7 @@ impl AssistantPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(sheet_text(11.))
                     .text_color(theme.text_muted)
                     .child("then it goes to the fallback"),
             )
@@ -1446,7 +1447,7 @@ impl AssistantPanel {
             ))
             .child(
                 div()
-                    .w(px(MINUTES_WIDTH))
+                    .w(px(sheet_height(MINUTES_WIDTH)))
                     .flex()
                     .flex_none()
                     .justify_center()
@@ -1466,8 +1467,8 @@ impl AssistantPanel {
             let live = to != context;
             div()
                 .id(SharedString::from(format!("orchestration-context-{label}")))
-                .w(px(AT_ONCE_BUTTON_WIDTH))
-                .h(px(24.))
+                .w(px(sheet_height(AT_ONCE_BUTTON_WIDTH)))
+                .h(px(sheet_height(24.)))
                 .flex()
                 .flex_none()
                 .items_center()
@@ -1492,7 +1493,7 @@ impl AssistantPanel {
             None => "auto".to_string(),
         };
         div()
-            .h(px(AT_ONCE_ROW_HEIGHT))
+            .h(px(sheet_height(AT_ONCE_ROW_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
@@ -1503,14 +1504,14 @@ impl AssistantPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(sheet_text(11.))
                     .text_color(theme.text_muted)
                     .child("more takes more memory"),
             )
             .child(step("−", context_below(context)))
             .child(
                 div()
-                    .w(px(MINUTES_WIDTH))
+                    .w(px(sheet_height(MINUTES_WIDTH)))
                     .flex()
                     .flex_none()
                     .justify_center()
@@ -1528,7 +1529,7 @@ impl AssistantPanel {
             setup.claude_agents()
         };
         let toggle = div()
-            .h(px(AT_ONCE_ROW_HEIGHT))
+            .h(px(sheet_height(AT_ONCE_ROW_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
@@ -1544,7 +1545,7 @@ impl AssistantPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(11.))
+                    .text_size(sheet_text(11.))
                     .text_color(theme.text_muted)
                     .child("in conversations started from now on"),
             )
@@ -1555,8 +1556,8 @@ impl AssistantPanel {
                     } else {
                         "orchestration-claude-agents"
                     })
-                    .w(px(AGENTS_TOGGLE_WIDTH))
-                    .h(px(24.))
+                    .w(px(sheet_height(AGENTS_TOGGLE_WIDTH)))
+                    .h(px(sheet_height(24.)))
                     .flex()
                     .flex_none()
                     .items_center()
@@ -1569,7 +1570,7 @@ impl AssistantPanel {
                     })
                     .cursor_pointer()
                     .hover(|style| style.opacity(0.85))
-                    .text_size(px(12.))
+                    .text_size(sheet_text(12.))
                     .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                         if codex {
                             this.change_setup(|setup| setup.set_codex_agents(!on), cx);
@@ -1591,7 +1592,7 @@ impl AssistantPanel {
                     Slot::Nothing
                 );
             div()
-                .h(px(CLAUDE_AGENT_ROW_HEIGHT))
+                .h(px(sheet_height(CLAUDE_AGENT_ROW_HEIGHT)))
                 .px(px(SIDE))
                 .flex()
                 .flex_none()
@@ -1608,7 +1609,7 @@ impl AssistantPanel {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(11.))
+                                .text_size(sheet_text(11.))
                                 .text_color(theme.text_muted)
                                 .child(work.name()),
                         ),
@@ -1630,14 +1631,14 @@ impl AssistantPanel {
         let theme = theme();
         let heading = |name: &'static str, place: Option<String>| {
             div()
-                .h(px(AT_ONCE_HEADING_HEIGHT))
+                .h(px(sheet_height(AT_ONCE_HEADING_HEIGHT)))
                 .px(px(SIDE))
                 .pt_3()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap_2()
-                .text_size(px(11.))
+                .text_size(sheet_text(11.))
                 .child(
                     div()
                         .flex_none()
@@ -1659,7 +1660,7 @@ impl AssistantPanel {
         let has_folder = self.folder.is_some();
         let new_agent = div()
             .id("orchestration-new-agent")
-            .h(px(22.))
+            .h(px(sheet_height(22.)))
             .px_2()
             .flex()
             .flex_none()
@@ -1667,7 +1668,7 @@ impl AssistantPanel {
             .rounded_md()
             .border_1()
             .border_color(theme.border)
-            .text_size(px(11.))
+            .text_size(sheet_text(11.))
             .text_color(if has_folder {
                 theme.text
             } else {
@@ -1696,7 +1697,7 @@ impl AssistantPanel {
                 div()
                     .px(px(SIDE))
                     .pt_2()
-                    .text_size(px(12.))
+                    .text_size(sheet_text(12.))
                     .text_color(theme.error)
                     .child(SharedString::from(failure))
             });
@@ -1720,7 +1721,7 @@ impl AssistantPanel {
                         .flex()
                         .flex_col()
                         .gap_1()
-                        .text_size(px(12.))
+                        .text_size(sheet_text(12.))
                         .text_color(theme.text_muted)
                         .border_b_1()
                         .border_color(theme.border)
@@ -1750,7 +1751,7 @@ impl AssistantPanel {
                 div()
                     .px(px(SIDE))
                     .pt_3()
-                    .text_size(px(11.))
+                    .text_size(sheet_text(11.))
                     .text_color(theme.text_muted)
                     .child(
                         "Claude Code's own (Explore, Plan, general-purpose…) are always \
@@ -1786,14 +1787,14 @@ impl AssistantPanel {
         let theme = theme();
         let heading = |name: &'static str, place: &'static str| {
             div()
-                .h(px(AT_ONCE_HEADING_HEIGHT))
+                .h(px(sheet_height(AT_ONCE_HEADING_HEIGHT)))
                 .px(px(SIDE))
                 .pt_3()
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap_2()
-                .text_size(px(11.))
+                .text_size(sheet_text(11.))
                 .child(
                     div()
                         .flex_none()
@@ -1823,7 +1824,7 @@ impl AssistantPanel {
             .child(heading("CODEX", ""))
             .child(
                 div()
-                    .h(px(AT_ONCE_ROW_HEIGHT))
+                    .h(px(sheet_height(AT_ONCE_ROW_HEIGHT)))
                     .px(px(SIDE))
                     .flex()
                     .flex_none()
@@ -1842,7 +1843,7 @@ impl AssistantPanel {
                 div()
                     .px(px(SIDE))
                     .pt_3()
-                    .text_size(px(11.))
+                    .text_size(sheet_text(11.))
                     .text_color(theme.text_muted)
                     .child(CODEX_NOTE),
             )
@@ -1870,7 +1871,7 @@ impl AssistantPanel {
             .into_iter()
             .map(|model| {
                 div()
-                    .h(px(CLAUDE_AGENT_ROW_HEIGHT))
+                    .h(px(sheet_height(CLAUDE_AGENT_ROW_HEIGHT)))
                     .px(px(SIDE))
                     .flex()
                     .flex_none()
@@ -1890,7 +1891,7 @@ impl AssistantPanel {
                             .child(
                                 div()
                                     .truncate()
-                                    .text_size(px(11.))
+                                    .text_size(sheet_text(11.))
                                     .text_color(theme.text_muted)
                                     .child(SharedString::from(model.note.clone())),
                             ),
@@ -1946,7 +1947,7 @@ impl AssistantPanel {
                 work.key()
             )))
             .w(px(WORK_BUTTON_WIDTH))
-            .h(px(26.))
+            .h(px(sheet_height(26.)))
             .px_2()
             .flex()
             .flex_none()
@@ -1957,7 +1958,7 @@ impl AssistantPanel {
             .border_color(if open { theme.accent } else { theme.border })
             .cursor_pointer()
             .hover(|style| style.bg(theme.hover))
-            .text_size(px(12.))
+            .text_size(sheet_text(12.))
             .text_color(if given { theme.text } else { theme.text_muted })
             .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                 if let Some(sheet) = &mut this.orchestration {
@@ -1988,12 +1989,12 @@ impl AssistantPanel {
     /// A line in place of a list of subagents.
     fn render_agents_note(&self, note: &'static str) -> Div {
         div()
-            .h(px(AT_ONCE_ROW_HEIGHT))
+            .h(px(sheet_height(AT_ONCE_ROW_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
             .items_center()
-            .text_size(px(12.))
+            .text_size(sheet_text(12.))
             .text_color(theme().text_muted)
             .child(note)
     }
@@ -2042,7 +2043,7 @@ impl AssistantPanel {
         div()
             .id(group.clone())
             .group(group)
-            .h(px(CLAUDE_AGENT_ROW_HEIGHT))
+            .h(px(sheet_height(CLAUDE_AGENT_ROW_HEIGHT)))
             .mx_1()
             .px(px(SIDE - 4.))
             .flex()
@@ -2069,7 +2070,7 @@ impl AssistantPanel {
                     .child(
                         div()
                             .truncate()
-                            .text_size(px(11.))
+                            .text_size(sheet_text(11.))
                             .text_color(theme.text_muted)
                             .child(SharedString::from(agent.description.clone())),
                     ),
@@ -2077,9 +2078,9 @@ impl AssistantPanel {
             .child(
                 div()
                     .flex_none()
-                    .max_w(px(230.))
+                    .max_w(px(sheet_height(300.)))
                     .truncate()
-                    .text_size(px(12.))
+                    .text_size(sheet_text(12.))
                     .text_color(theme.text_muted)
                     .child(SharedString::from(detail)),
             )
@@ -2107,7 +2108,7 @@ impl AssistantPanel {
             .map(|(index, row)| {
                 let base = div()
                     .id(("orchestration-model", index))
-                    .h(px(MENU_ROW_HEIGHT))
+                    .h(px(sheet_height(MENU_ROW_HEIGHT)))
                     .px_3()
                     .flex()
                     .flex_none()
@@ -2117,7 +2118,7 @@ impl AssistantPanel {
                 match row.slot() {
                     None => {
                         let heading = matches!(row, MenuRow::Heading(_) | MenuRow::Title(_));
-                        base.text_size(px(if heading { 11. } else { 12. }))
+                        base.text_size(sheet_text(if heading { 11. } else { 12. }))
                             .text_color(theme.text_muted)
                             .when(heading, |row| row.font_weight(FontWeight::BOLD))
                             // Not chosen, and not a press on the sheet
@@ -2169,7 +2170,7 @@ impl AssistantPanel {
             });
         let list = div()
             .id("orchestration-models")
-            .w(px(240.))
+            .w(px(sheet_height(340.)))
             .max_h(px(MENU_MOST))
             .overflow_y_scroll()
             .py_1()
@@ -2177,7 +2178,7 @@ impl AssistantPanel {
             .flex_col()
             .bg(theme.sidebar)
             .text_color(theme.text)
-            .text_size(px(13.))
+            .text_size(sheet_text(13.))
             .border_1()
             .border_color(theme.border)
             .rounded_md()

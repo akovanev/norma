@@ -29,11 +29,13 @@ use crate::{
         Provider,
         account::{self, Accounts, Signed},
         presence::Presence,
+        usage::{self, Limit, Usage},
     },
     ui::{
         icons::{self, icon},
         settings::{sessions_height, sessions_text},
         theme::theme,
+        zoom::{sheet_height, sheet_text},
     },
 };
 
@@ -81,7 +83,20 @@ pub struct ProfileRow {
     pub standing: Standing,
     /// What is said under its name.
     pub status: String,
+    /// Its limits, each window as the provider says it (Claude Code's
+    /// session and weeks, Codex's 5h and week…), under the status.
+    pub limits: Vec<Limit>,
+    /// Why there are none, or that they are being asked; `None` where
+    /// there is nothing to say (Ollama, not installed, not asked).
+    pub limits_note: Option<String>,
 }
+
+/// How full a limit's bar is drawn as warning, then as an error.
+const LIMIT_WARNING: u32 = 75;
+const LIMIT_ERROR: u32 = 90;
+/// How tall the line that says why there are no limits is, at the
+/// default size.
+pub const PROFILE_LIMIT_HEIGHT: f32 = 20.;
 
 impl AssistantPanel {
     // ---- What tests and the workspace ask ----
@@ -110,10 +125,13 @@ impl AssistantPanel {
             .into_iter()
             .map(|provider| {
                 let (standing, status) = self.standing_of(provider);
+                let (limits, limits_note) = self.limits_of(provider, standing);
                 ProfileRow {
                     provider,
                     standing,
                     status,
+                    limits,
+                    limits_note,
                 }
             })
             .collect()
@@ -145,6 +163,22 @@ impl AssistantPanel {
                 "Installed · sign-in not known".to_string(),
             ),
             Signed::Unknown => (Standing::Unknown, "Sign-in not known".to_string()),
+        }
+    }
+
+    /// The limits of `provider` as its row shows them: none for Ollama or
+    /// one not installed; what is known, else that they are being asked,
+    /// else why there are none.
+    fn limits_of(&self, provider: Provider, standing: Standing) -> (Vec<Limit>, Option<String>) {
+        if !usage::has_limits(provider) || standing == Standing::Missing {
+            return (Vec::new(), None);
+        }
+        match self.usage(provider) {
+            Usage::Known(limits) if !limits.is_empty() => (limits.clone(), None),
+            _ if self.asking_usage(provider) => (Vec::new(), Some("Checking limits…".to_string())),
+            Usage::Known(_) => (Vec::new(), Some("No limits said".to_string())),
+            Usage::Unavailable(why) => (Vec::new(), Some(format!("Limits: {why}"))),
+            Usage::Unknown => (Vec::new(), None),
         }
     }
 
@@ -199,6 +233,7 @@ impl AssistantPanel {
     pub fn check_profile(&mut self, cx: &mut Context<Self>) {
         self.look_for_providers(cx);
         self.look_for_accounts(cx);
+        self.look_for_usage(&[Provider::Claude, Provider::Codex], cx);
         cx.notify();
     }
 
@@ -322,14 +357,14 @@ impl AssistantPanel {
                     .flex_1()
                     .min_w_0()
                     .truncate()
-                    .text_size(px(15.))
+                    .text_size(sheet_text(15.))
                     .font_weight(FontWeight::BOLD)
                     .child("Profile"),
             )
             .child(
                 div()
                     .id("profile-check")
-                    .h(px(24.))
+                    .h(px(sheet_height(24.)))
                     .px_2()
                     .flex()
                     .flex_none()
@@ -338,7 +373,7 @@ impl AssistantPanel {
                     .border_1()
                     .border_color(theme.border)
                     .cursor_pointer()
-                    .text_size(px(12.))
+                    .text_size(sheet_text(12.))
                     .hover(|style| style.bg(theme.hover))
                     .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
                         this.check_profile(cx);
@@ -362,12 +397,12 @@ impl AssistantPanel {
                     .child(icon(icons::CROSS, theme.text_muted).size(px(14.))),
             );
         let intro = div()
-            .h(px(PROFILE_INTRO_HEIGHT))
+            .h(px(sheet_height(PROFILE_INTRO_HEIGHT)))
             .px(px(SIDE))
             .flex()
             .flex_none()
             .items_center()
-            .text_size(px(12.))
+            .text_size(sheet_text(12.))
             .text_color(theme.text_muted)
             .child(div().min_w_0().truncate().child(INTRO));
         let rows = self.profile_rows().into_iter().map(|row| {
@@ -377,20 +412,17 @@ impl AssistantPanel {
                 Standing::Missing => ("✕", theme.error),
                 Standing::Unknown => ("○", theme.idle),
             };
-            div()
-                .h(px(PROFILE_ROW_HEIGHT))
-                .px(px(SIDE))
+            let head = div()
+                .h(px(sheet_height(PROFILE_ROW_HEIGHT)))
                 .flex()
                 .flex_none()
                 .items_center()
                 .gap_2()
-                .border_t_1()
-                .border_color(theme.border)
                 .child(
                     div()
                         .w(px(14.))
                         .flex_none()
-                        .text_size(px(11.))
+                        .text_size(sheet_text(11.))
                         .text_color(color)
                         .child(mark),
                 )
@@ -404,14 +436,37 @@ impl AssistantPanel {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(12.))
+                                .text_size(sheet_text(12.))
                                 .text_color(match row.standing {
                                     Standing::Out => theme.warning,
                                     _ => theme.text_muted,
                                 })
                                 .child(SharedString::from(row.status)),
                         ),
-                )
+                );
+            let limits = row.limits.iter().map(|limit| render_limit(limit, theme));
+            let note = row.limits_note.map(|note| {
+                div()
+                    .h(px(sheet_height(PROFILE_LIMIT_HEIGHT)))
+                    .pl(px(LIMIT_INDENT))
+                    .flex()
+                    .items_center()
+                    .text_size(sheet_text(11.))
+                    .text_color(theme.text_muted)
+                    .child(div().min_w_0().truncate().child(SharedString::from(note)))
+            });
+            let more = !row.limits.is_empty() || note.is_some();
+            div()
+                .px(px(SIDE))
+                .flex()
+                .flex_col()
+                .flex_none()
+                .border_t_1()
+                .border_color(theme.border)
+                .when(more, |row| row.pb_2())
+                .child(head)
+                .children(limits)
+                .children(note)
         });
         div()
             .flex_1()
@@ -419,7 +474,7 @@ impl AssistantPanel {
             .flex()
             .flex_col()
             .pb_2()
-            .text_size(px(13.))
+            .text_size(sheet_text(13.))
             .text_color(theme.text)
             .track_focus(&focus)
             .key_context("ProfileSheet")
@@ -464,4 +519,68 @@ impl AssistantPanel {
                     .children(rows),
             )
     }
+}
+
+/// Where a limit's line starts: under the provider's name, past its mark.
+const LIMIT_INDENT: f32 = 22.;
+
+/// One limit: its label and the percent used, a bar of it under them,
+/// and when it resets under that. Stacked, so a narrow panel cuts only
+/// the texts, never the percent.
+fn render_limit(limit: &Limit, theme: &crate::ui::theme::Theme) -> Div {
+    let used = limit.used_percent.min(100);
+    let color = if used >= LIMIT_ERROR {
+        theme.error
+    } else if used >= LIMIT_WARNING {
+        theme.warning
+    } else {
+        theme.accent
+    };
+    let head = div()
+        .flex()
+        .items_center()
+        .gap_2()
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .child(SharedString::from(limit.label.clone())),
+        )
+        .child(
+            div()
+                .flex_none()
+                .text_color(theme.text)
+                .child(SharedString::from(format!("{used}%"))),
+        );
+    let bar = div()
+        .mt(px(3.))
+        .w_full()
+        .h(px(5.))
+        .rounded_sm()
+        .bg(theme.border)
+        .child(
+            div()
+                .h_full()
+                .w(gpui::relative(used as f32 / 100.))
+                .rounded_sm()
+                .bg(color),
+        );
+    div()
+        .pt(px(6.))
+        .pl(px(LIMIT_INDENT))
+        .flex()
+        .flex_col()
+        .text_size(sheet_text(11.))
+        .text_color(theme.text_muted)
+        .child(head)
+        .child(bar)
+        .children(limit.resets_now().map(|resets| {
+            div()
+                .mt(px(2.))
+                .min_w_0()
+                .truncate()
+                .text_size(sheet_text(10.))
+                .child(SharedString::from(format!("Resets {resets}")))
+        }))
 }

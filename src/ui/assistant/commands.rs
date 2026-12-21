@@ -14,7 +14,10 @@
 //! The commands are those Claude Code said: a conversation's own once it
 //! was started in the folder (which has the folder's commands), and before
 //! that those one started away from any folder says, asked as the menu of
-//! models asks its models. Ollama takes no commands: no menu there.
+//! models asks its models. Codex runs no command it is sent, so its menu
+//! is of Norma's own (`slash::codex`: `/status`, `/mcp`, `/new`), which
+//! the panel carries out as they are sent (`local_command`), with no turn
+//! and nothing said to Codex. Ollama takes no commands: no menu there.
 
 use std::ops::Range;
 
@@ -63,7 +66,7 @@ impl AssistantPanel {
     /// What the menu of commands shows over the message of `chat`, if it
     /// is open.
     pub(super) fn suggestions(&self, chat: &Chat) -> Option<Suggestions> {
-        if chat.provider != Provider::Claude {
+        if !matches!(chat.provider, Provider::Claude | Provider::Codex) {
             return None;
         }
         let message = &chat.message;
@@ -74,12 +77,18 @@ impl AssistantPanel {
         if chat.suggesting.dismissed.as_deref() == Some(message.text()) {
             return None;
         }
-        let commands = match &self.commands {
-            Offers::Known(commands) => commands,
-            Offers::Unknown | Offers::Asking => {
+        // Codex's are Norma's own, known without asking.
+        let codex;
+        let commands = match (&self.commands, chat.provider) {
+            (_, Provider::Codex) => {
+                codex = slash::codex();
+                &codex
+            }
+            (Offers::Known(commands), _) => commands,
+            (Offers::Unknown | Offers::Asking, _) => {
                 return Some(Suggestions::Note("Asking Claude Code…".into()));
             }
-            Offers::Failed(why) => return Some(Suggestions::Note(why.clone().into())),
+            (Offers::Failed(why), _) => return Some(Suggestions::Note(why.clone().into())),
         };
         let found: Vec<Command> = slash::matching(commands, typed)
             .into_iter()

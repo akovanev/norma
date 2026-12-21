@@ -408,7 +408,11 @@ both (`default-members`).
     change nothing and reach nothing outside it; a file is read from
     a line on (`from_line`, from 1; the start without), at most
     100,000 bytes and whole lines of it, and what is cut ends by
-    saying which lines those were and which to read on from; and, only with
+    saying which lines those were and which to read on from; only so
+    many lines with `lines`, and a search shows up to 5 lines around
+    each line found with `context` (`name-12- …` beside `name:13: …`,
+    fewer found then), so a place is looked at without reading its
+    file; and, only with
     `Options::writes` (a task of a run, in a copy of the folder; never
     a conversation), three that change files: `edit_file` (one text
     that is there exactly once put in place of another, the rest byte
@@ -1252,9 +1256,9 @@ both (`default-members`).
 - **Codex is a third provider, `Provider::Codex`**, a conversation's
   (`Provider::CHAT`) and, only where the user chose one of its models
   for a place of the setup, a run's worker. `Provider::ALL` stays the
-  two; the Norma side's RUNNING AT ONCE lists Codex's row after them
-  (`orchestration_at_once_rows`: Claude Code, Ollama, then "Codex
-  tasks" where `codex_listed`), the only limit Norma puts on Codex:
+  two; the Norma side's RUNNING AT ONCE lists the rows by name
+  (`orchestration_at_once_rows`: Claude Code, "Codex tasks" where
+  `codex_listed`, then Ollama), Codex's the only limit Norma puts on Codex:
   its own conversations are not limited. The servers' menu of
   providers is in the order of the names, Claude Code, Codex (only
   where `codex_listed`), Ollama. A Codex worker is started by the
@@ -2273,7 +2277,10 @@ platform behaviour.
   but is told by its name alone: a key pasted into a file called
   anything else is read like any other, and a source file with
   "secret" in its name is asked about each time and passed over by a
-  search of its folder. A search is of the text as it is (no regular expression), a
+  search of its folder. A search is of the text as it is (no regular expression; whether a
+  model asks for the lines around, or for a part of a file by its
+  lines, in place of reading all of it was never tried with a real
+  one, nor what time it saves a run), a
   file is read 100,000 bytes at a time (the model has to ask for the
   next part by its line; a line longer than that is cut and its rest
   can't be read), and one over 2 MB or not

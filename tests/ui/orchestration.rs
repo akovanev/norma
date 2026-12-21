@@ -103,7 +103,7 @@ fn choose(ui: &mut Ui, work: Work, which: Which, index: usize) {
 /// The − or the + of how many tasks of `provider` run at once.
 #[cfg(unix)]
 fn step(provider: Provider, more: bool) -> (f32, f32) {
-    let row = [Provider::Claude, Provider::Ollama, Provider::Codex]
+    let row = [Provider::Claude, Provider::Codex, Provider::Ollama]
         .iter()
         .position(|it| *it == provider)
         .unwrap();
@@ -759,12 +759,12 @@ pub fn codex_side() {
     );
     ui.screenshot("codex-side");
     // Its side has no count of tasks at once: that is on the Norma side,
-    // a third row under RUNNING AT ONCE.
+    // a row under RUNNING AT ONCE, between Claude Code's and Ollama's.
     let (x, y) = side_button(SheetSide::Norma);
     ui.click(x, y);
     assert_eq!(
         ui.assistant(|assistant, _, _| assistant.orchestration_at_once_rows()),
-        [Provider::Claude, Provider::Ollama, Provider::Codex]
+        [Provider::Claude, Provider::Codex, Provider::Ollama]
     );
     let (plus, y) = step(Provider::Codex, true);
     let count = |ui: &mut Ui| {

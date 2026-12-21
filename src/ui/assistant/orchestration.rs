@@ -305,13 +305,16 @@ impl AssistantPanel {
     }
 
     /// The providers with a row under RUNNING AT ONCE on the Norma side:
-    /// those set up, and Codex last where it may be asked. Ollama's
-    /// CONTEXT and TIME LIMIT are there with its.
+    /// those set up, by name (Claude Code, Codex, Ollama), Codex only
+    /// where it may be asked. Ollama's CONTEXT and TIME LIMIT are there
+    /// with its.
     pub fn orchestration_at_once_rows(&self) -> Vec<Provider> {
-        Provider::ALL
+        [Provider::Claude, Provider::Codex, Provider::Ollama]
             .into_iter()
-            .filter(|provider| !self.is_missing(*provider))
-            .chain(self.codex_listed().then_some(Provider::Codex))
+            .filter(|provider| match provider {
+                Provider::Codex => self.codex_listed(),
+                other => !self.is_missing(*other),
+            })
             .collect()
     }
 

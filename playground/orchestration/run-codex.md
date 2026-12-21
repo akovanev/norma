@@ -39,8 +39,11 @@ that are easy to break") and find the places where the code may break three
 of CLAUDE.md's rules.
 
 Rule (a), "Never block the UI thread on disk": `std::fs`, `File::open`,
-`read_dir`, `read_to_string`, `metadata`, `canonicalize`, or any blocking
-`norma_model` function documented as "Blocking", called from `src/ui/` or
+`read_dir`, `read_to_string`, `metadata`, `canonicalize`, `Path::is_dir`,
+`is_file` or `exists`, or any blocking `norma_model` function documented as
+"Blocking" (CLAUDE.md's Layout and the doc comments in `crates/model/src/`
+say which: search for the word Blocking itself, with no quotes in the
+pattern, and list those functions first), called from `src/ui/` or
 `src/app/` outside `cx.background_spawn` or background executor closures.
 
 Rule (b), "No colour is written where it is used": `rgb(`, `rgba(`, `hsla(`
@@ -53,6 +56,10 @@ outside `display.rs` and `settings.rs`.
 For each finding give: `path:line`, the rule (a, b or c), a one-line quote of
 the code, why it may break the rule, and confidence (high, medium or low).
 Also say which candidates were checked and found fine, and why.
+
+A search for text is not enough. In your area, also read every function that
+handles a menu item, a click, a key, opening, saving or closing something,
+and say in the answer how many files you read.
 
 Split the work by area:
 1. `src/ui/editor/`
@@ -69,8 +76,8 @@ HOW TO DO IT
    no other), the three rules exactly as written above, that it changes
    nothing, and that it is to answer with its findings only: for each finding
    the five items above, then the candidates it checked and found fine. Tell
-   it to read CLAUDE.md first. If you cannot start subagents, or one will not
-   start, do the area (or all four) yourself, one after another, in the order
+   it to read CLAUDE.md first. Start exactly four, not fewer. If you cannot start
+   subagents, or one will not start, do the area (or all four) yourself, one after another, in the order
    above, and say so in Method.
 2. When all four areas are done, gather the findings. Check every
    high-confidence finding yourself by reading the line it names, and say in

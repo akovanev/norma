@@ -95,7 +95,7 @@ block() { python3 -I "$SKILLS/model-test-run/block.py" "$1"; }
 # refused, there being nobody to ask): reading, its subagents, and writing
 # under investigations/.
 READ_TOOLS="Read,Glob,Grep,Agent,Task,TodoWrite,Bash(ls:*),Bash(grep:*),Bash(rg:*),Bash(wc:*),Bash(date:*),Bash(mkdir -p investigations:*)"
-WRITE_REPORTS="Edit(investigations/**),Write(investigations/**)"
+WRITE_REPORTS="Edit(/$ROOT/investigations/**)"
 
 # claude -p on Opus with the block of $1 as its prompt; more tools in $3.
 claude_step() {
@@ -244,7 +244,7 @@ run_compare() {
 run_result() {
   say "Step 4: the short result ($TEST/result.md)"
   claude_step "$TEST/result.md" "$WORK/$DATE-result.log" \
-    "$READ_TOOLS,Edit($TEST/model-test-experiment-result.md),Write($TEST/model-test-experiment-result.md)"
+    "$READ_TOOLS,Edit(/$ROOT/$TEST/model-test-experiment-result.md)"
 }
 
 say "Environment"

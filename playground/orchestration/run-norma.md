@@ -58,13 +58,15 @@ THE INVESTIGATION
 
 Read the repository from its root (start with CLAUDE.md, especially "Rules that are easy to break") and find the places where the code may break three of CLAUDE.md's rules.
 
-Rule (a), "Never block the UI thread on disk": `std::fs`, `File::open`, `read_dir`, `read_to_string`, `metadata`, `canonicalize`, or any blocking `norma_model` function documented as "Blocking", called from `src/ui/` or `src/app/` outside `cx.background_spawn` or background executor closures.
+Rule (a), "Never block the UI thread on disk": `std::fs`, `File::open`, `read_dir`, `read_to_string`, `metadata`, `canonicalize`, `Path::is_dir`, `is_file` or `exists`, or any blocking `norma_model` function documented as "Blocking" (CLAUDE.md's Layout and the doc comments in `crates/model/src/` say which: search for the word Blocking itself, with no quotes in the pattern, and list those functions first), called from `src/ui/` or `src/app/` outside `cx.background_spawn` or background executor closures.
 
 Rule (b), "No colour is written where it is used": `rgb(`, `rgba(`, `hsla(` or colour literals in `src/ui/` outside `theme.rs`.
 
 Rule (c), "The size of the code font is read as it is drawn": the numbers `13.`, `20.` or `8.` used as a font size, a line height or a character width outside `display.rs` and `settings.rs`.
 
 For each finding give: `path:line`, the rule (a, b or c), a one-line quote of the code, why it may break the rule, and confidence (high, medium or low). Also say which candidates were checked and found fine, and why.
+
+A search for text is not enough. In your area, also read every function that handles a menu item, a click, a key, opening, saving or closing something, and say in the answer how many files you read.
 
 Split the work by area:
 1. `src/ui/editor/`

@@ -383,14 +383,24 @@ fn render(
                     cells.push(cell(words, false, ids, cx));
                 }
             }
+            // As wide as its columns need and no narrower than the answer;
+            // wider than that it moves sideways, by a sideways movement only.
             div()
-                .grid()
-                .grid_cols(columns)
-                .border_t_1()
-                .border_l_1()
-                .border_color(theme.border)
-                .rounded_sm()
-                .children(cells)
+                .id(("table", next(ids)))
+                .flex()
+                .overflow_x_scroll()
+                .restrict_scroll_to_axis()
+                .child(
+                    div()
+                        .flex_1()
+                        .grid()
+                        .grid_cols_min_content(columns)
+                        .border_t_1()
+                        .border_l_1()
+                        .border_color(theme.border)
+                        .rounded_sm()
+                        .children(cells),
+                )
                 .into_any_element()
         }
     }
@@ -521,6 +531,10 @@ fn code(
         .child(
             div()
                 .id(("code", next(ids)))
+                // A flex row, the text in a child that is not shrunk: laid
+                // out as a block, the text is cut to the width and there
+                // would be nothing to scroll.
+                .flex()
                 .overflow_x_scroll()
                 // Sideways only by a sideways movement: the wheel is the
                 // conversation's.
@@ -532,7 +546,11 @@ fn code(
                 .line_height(relative(1.5))
                 .whitespace_nowrap()
                 .text_color(theme.text)
-                .child(marker.plain(piece, text, highlights.collect())),
+                .child(
+                    div()
+                        .flex_none()
+                        .child(marker.plain(piece, text, highlights.collect())),
+                ),
         )
         .into_any_element()
 }

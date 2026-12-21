@@ -54,8 +54,10 @@ pub struct Chat {
     /// when on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub subagents: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub review: bool,
     /// What the provider goes on with the conversation by, for one that
-    /// keeps it (Claude Code's session).
+    /// keeps it (Claude Code's session, Codex's thread).
     #[serde(default)]
     pub resume: Option<String>,
     /// When it began, and when something was last said, in milliseconds
@@ -342,6 +344,7 @@ mod tests {
             }),
             effort: Some("high".to_string()),
             subagents: true,
+            review: false,
             resume: Some("session-1".to_string()),
             created: updated,
             updated,
@@ -397,6 +400,30 @@ mod tests {
             .collect();
         assert_eq!(listed, ["second", "first"]);
         assert_eq!(store.list(&work)[0].model.as_deref(), Some("Haiku 5.5"));
+    }
+
+    #[test]
+    fn a_conversation_with_codex_is_kept_by_its_thread() {
+        let store = Store::new(temp_folder("codex"));
+        let work = key("/work/app");
+        let mut kept = chat("codex", 100);
+        kept.provider = Provider::Codex;
+        if let Some(model) = &mut kept.model {
+            model.provider = Provider::Codex;
+            model.id = "gpt-6-luna".to_string();
+        }
+        kept.resume = Some("01a2940e-thread".to_string());
+        store.save(1, &work, &kept).unwrap();
+        assert_eq!(store.load(&work, &kept.id).unwrap(), kept);
+        assert_eq!(store.list(&work)[0].provider, Provider::Codex);
+        // Written by the provider's name, as the others are.
+        let written = serde_json::to_value(&kept).unwrap();
+        assert_eq!(written["provider"], "codex");
+        assert_eq!(written["model"]["provider"], "codex");
+        // A file written before Codex was a provider reads as it did.
+        let older = serde_json::to_value(chat("older", 50)).unwrap();
+        let read: Chat = serde_json::from_value(older).unwrap();
+        assert_eq!(read.provider, Provider::Claude);
     }
 
     #[test]

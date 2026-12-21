@@ -15,6 +15,7 @@ mod assistant;
 mod attaching;
 mod changes;
 mod chat_search;
+mod codex;
 mod context_menu;
 mod editing;
 mod exporting;
@@ -28,6 +29,8 @@ mod orchestrating;
 mod orchestration;
 mod preview_scroll;
 mod previewing;
+mod profile;
+mod providers;
 mod readme;
 mod recent;
 mod reopening;
@@ -196,6 +199,14 @@ fn main() {
             source_control::committing,
         ),
         (
+            "source control: Stage All and Unstage All",
+            source_control::staging_all,
+        ),
+        (
+            "source control: pull, with an open file",
+            source_control::pulling,
+        ),
+        (
             "changes: marks beside the lines that differ from git's",
             changes::gutter_marks,
         ),
@@ -243,6 +254,10 @@ fn main() {
             assistant::drawing,
         ),
         (
+            "assistant: wide code and tables move sideways",
+            assistant::wide_blocks,
+        ),
+        (
             "assistant: a message of several lines, typed and selected",
             assistant::typing,
         ),
@@ -259,6 +274,34 @@ fn main() {
         (
             "assistant: the menu of models, Claude Code's and Ollama's",
             assistant::models,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: Codex's models in the menu, and a conversation with a stand-in",
+            codex::talking_to_codex,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: Codex's commands, carried out by Norma with no turn",
+            codex::codex_commands,
+        ),
+        #[cfg(unix)]
+        (
+            "providers: one not set up is not offered, and every place starts with none",
+            providers::one_not_set_up_is_not_offered,
+        ),
+        #[cfg(unix)]
+        (
+            "providers: with none set up the panel says what to install",
+            providers::none_set_up,
+        ),
+        (
+            "profile: the row under Agents opens a sheet that says how each provider is",
+            profile::profile_sheet,
+        ),
+        (
+            "profile: the sheets and the welcome follow the size of the code font",
+            profile::sheets_follow_the_font_size,
         ),
         #[cfg(unix)]
         (
@@ -337,6 +380,18 @@ fn main() {
         ("previewing: Markdown beside its text", previewing::markdown),
         ("previewing: the Open Preview button", previewing::button),
         (
+            "previewing: dragged back onto its file",
+            previewing::preview_dragged_back,
+        ),
+        (
+            "previewing: wide blocks move sideways",
+            previewing::wide_blocks,
+        ),
+        (
+            "previewing: text selected with the mouse and copied",
+            previewing::selecting,
+        ),
+        (
             "previewing: Mermaid diagrams in Markdown",
             previewing::diagrams,
         ),
@@ -391,6 +446,16 @@ fn main() {
         ),
         #[cfg(unix)]
         (
+            "assistant: Codex's MCP servers, listed, reloaded and signed in to",
+            servers::codex,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: an MCP server added by the sheet's form and removed, of servers",
+            servers::configured,
+        ),
+        #[cfg(unix)]
+        (
             "assistant: the orchestration's models, chosen and kept",
             orchestration::set_up,
         ),
@@ -398,6 +463,16 @@ fn main() {
         (
             "assistant: Claude Code's subagents, listed, made, and Norma's given",
             orchestration::claude_side,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: Codex's models for the places, and its own side",
+            orchestration::codex_side,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: a model's effort for a place and a subagent",
+            orchestration::efforts,
         ),
         #[cfg(unix)]
         (
@@ -411,8 +486,28 @@ fn main() {
         ),
         #[cfg(unix)]
         (
+            "assistant: the orchestrator turned on and off in place after something was said",
+            orchestrating::switched_in_place,
+        ),
+        #[cfg(unix)]
+        (
             "assistant: what the orchestrator's run changed, applied and discarded",
             orchestrating::changes_applied_and_discarded,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: a task's model chosen on the orchestrator's plan card (orchestrating)",
+            orchestrating::a_tasks_model_edited,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: every provider's models on the plan card, and a plan discarded only when asked twice (orchestrating)",
+            orchestrating::every_providers_models_and_a_safe_discard,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: the Review switch in a conversation with the orchestrator (orchestrating)",
+            orchestrating::review_switch,
         ),
         (
             "assistant: links to files, lines and names in the code",

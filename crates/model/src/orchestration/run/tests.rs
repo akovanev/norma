@@ -59,7 +59,8 @@ fn plan_answer(tasks: &[(&str, &str, &str, &[&str])]) -> String {
 /// `worker` it does what the word in its task says; `fixer` makes a
 /// file whatever it is told; `dies` ends at once; `slow` waits a minute,
 /// having left its number in the shared folder. Each start is logged
-/// there with its model, tools and folder.
+/// there with its model, tools and folder, and the effort it was given
+/// (`--effort`), if any, apart.
 fn claude(shared: &Path, plan: &str) -> String {
     let shared = shared.to_string_lossy();
     let plan = quoted(&said_line("plan-1", plan));
@@ -70,14 +71,16 @@ fn claude(shared: &Path, plan: &str) -> String {
     );
     format!(
         r#"
-model=""; tools="-"; prev=""
+model=""; tools="-"; effort=""; prev=""
 for a in "$0" "$@"; do
   [ "$prev" = "--model" ] && model="$a"
   [ "$prev" = "--tools" ] && tools="$a"
+  [ "$prev" = "--effort" ] && effort="$a"
   [ "$a" = "--strict-mcp-config" ] && tools="$tools, no MCP"
   prev="$a"
 done
 echo "$model|$tools|$PWD" >> '{shared}/started.log'
+[ -n "$effort" ] && echo "$model|$effort" >> '{shared}/efforts.log'
 echo $$ > '{shared}/pid-'"$model"
 say() {{ printf '%s\n' "{{\"type\":\"assistant\",\"message\":{{\"id\":\"$1\",\"content\":[{{\"type\":\"text\",\"text\":\"$2\"}}]}}}}"; }}
 done_turn() {{ echo '{{"type":"result","subtype":"success","is_error":false,"modelUsage":{{"'"$model"'":{{"inputTokens":1000,"outputTokens":200}}}}}}'; }}
@@ -110,6 +113,12 @@ while IFS= read -r line; do
               say i "Put them together. The checks passed."; done_turn ;;
             *) say i "Nothing to put together."; done_turn ;;
           esac ;;
+        reviewer)
+          case "$line" in
+            *'+by one'*'+by two'*) say review "Both changes are present."; done_turn ;;
+            *) exit 5 ;;
+          esac ;;
+        tabler) say review "Looked.\n\n| # | Severity | Location | Finding | Impact |\n|---|---|---|---|---|\n| 1 | high | README.md:1 | First. | Bad. |\n| 2 | low | README.md:2 | Second. | Mild. |\n\nCould not run it."; done_turn ;;
         spoiler) echo half > README.md; echo junk > junk.txt; exit 3 ;;
         idler) say i "Looked, and left it."; done_turn ;;
         askedit) edit edit-in "$PWD/edited.txt" ;;
@@ -175,6 +184,7 @@ fn pick(provider: Provider, id: &str) -> Pick {
         provider,
         id: id.to_string(),
         name: id.to_string(),
+        effort: None,
     }
 }
 
@@ -221,6 +231,8 @@ fn settings(runs: PathBuf) -> Settings {
         "dies",
         "slow",
         "integrator",
+        "reviewer",
+        "tabler",
         "spoiler",
         "idler",
         "askedit",
@@ -233,6 +245,7 @@ fn settings(runs: PathBuf) -> Settings {
         setup,
         claude: Known::Models(claude),
         ollama: Known::Models(vec![model(Provider::Ollama, "qwen")]),
+        codex: Known::Models(vec![model(Provider::Codex, "luna")]),
         runs,
     }
 }
@@ -306,6 +319,25 @@ fn start_with(
         wake.send(()).ok();
     });
     (session, woken)
+}
+
+/// A stand-in for `codex app-server` that answers each turn with `text`.
+fn codex(text: &str) -> (String, Vec<String>) {
+    let said = json!({"method": "item/completed", "params": {"threadId": "t-1", "turnId": "u-1",
+        "item": {"type": "agentMessage", "id": "m-1", "text": text}}})
+    .to_string();
+    let script = format!(
+        r#"while IFS= read -r line; do case "$line" in
+  *'"method":"initialize"'*) echo '{{"id":"norma-initialize","result":{{}}}}' ;;
+  *'"method":"thread/start"'*) echo '{{"id":"norma-thread","result":{{"thread":{{"id":"t-1"}},"model":"luna"}}}}' ;;
+  *'"method":"turn/start"'*)
+    echo '{{"method":"turn/started","params":{{"threadId":"t-1","turn":{{"id":"u-1","status":"inProgress"}}}}}}'
+    printf '%s\n' {}
+    echo '{{"method":"turn/completed","params":{{"threadId":"t-1","turn":{{"id":"u-1","status":"completed"}}}}}}' ;;
+esac; done"#,
+        quoted(&said)
+    );
+    ("/bin/sh".to_string(), vec!["-c".to_string(), script])
 }
 
 /// What is heard until `done` says so.
@@ -462,7 +494,7 @@ fn a_plan_is_made_then_run_side_by_side_in_copies() {
         [format!("planner|Read,Bash, no MCP|{}", repo.display())]
     );
 
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert_eq!(failure(&events), None, "{events:#?}");
     // A turn of its own, begun by the run.
@@ -549,7 +581,7 @@ fn what_touches_only_a_copy_is_answered_by_the_run_and_the_rest_asked() {
     ]);
     let (session, woken) = start(&repo, &shared, &plan, "planner", Some(ollama()));
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     // Bash, and an edit of a file outside the copy, are asked of the user;
     // the edit inside the copy and Ollama's new file are not.
     let mut asked = Vec::new();
@@ -637,10 +669,13 @@ fn a_task_that_fails_goes_to_its_fallback_and_what_needs_one_that_fails_is_skipp
     planned(&session, &woken);
     // A model chosen that is not offered is passed over at once; the
     // look is chosen to die, and has no fallback.
-    session.run(HashMap::from([
-        ("gone".to_string(), pick(Provider::Claude, "gone")),
-        ("lk".to_string(), pick(Provider::Claude, "dies")),
-    ]));
+    session.run(
+        HashMap::from([
+            ("gone".to_string(), pick(Provider::Claude, "gone")),
+            ("lk".to_string(), pick(Provider::Claude, "dies")),
+        ]),
+        true,
+    );
     let events = wait_for(&session, &woken, turn_ended);
     let summary = said(&events, "plan1-done");
     assert!(summary.starts_with("**3 of 5 tasks done.**"), "{summary}");
@@ -700,7 +735,7 @@ fn a_look_that_says_no_report_has_failed_and_the_next_model_is_asked() {
     setup.set(Work::Look, Which::Fallback, claude("worker"));
     let (session, woken) = start_with(&repo, &shared, &plan, "planner", None, settings);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     let summary = said(&events, "plan1-done");
     assert!(summary.starts_with("**2 of 4 tasks done.**"), "{summary}");
@@ -805,7 +840,7 @@ fn stop_and_letting_go_end_the_workers() {
     let pid = shared.join("pid-slow");
     let (session, woken) = start(&repo, &shared, &plan, "planner", None);
     planned(&session, &woken);
-    session.run(slow.clone());
+    session.run(slow.clone(), true);
     let since = Instant::now();
     while !pid.exists() {
         assert!(since.elapsed() < Duration::from_secs(10));
@@ -833,7 +868,7 @@ fn stop_and_letting_go_end_the_workers() {
     fs::remove_file(&pid).unwrap();
     session.send("Again.", &[]);
     wait_for(&session, &woken, turn_ended);
-    session.run(slow);
+    session.run(slow, true);
     let since = Instant::now();
     while !pid.exists() {
         assert!(since.elapsed() < Duration::from_secs(10));
@@ -906,7 +941,7 @@ fn one_task_is_stopped_alone_or_given_to_its_next_model() {
     planned(&session, &woken);
 
     // Stopped alone: the rest goes on, and what needs it is skipped.
-    session.run(slow.clone());
+    session.run(slow.clone(), true);
     let mut events = wait_for(&session, &woken, |events| {
         next_said(events, "plan1-task1", Some("fixer")) && pid.exists()
     });
@@ -944,7 +979,7 @@ fn one_task_is_stopped_alone_or_given_to_its_next_model() {
     fs::remove_file(&pid).unwrap();
     session.send("Again.", &[]);
     wait_for(&session, &woken, turn_ended);
-    session.run(slow);
+    session.run(slow, true);
     let mut events = wait_for(&session, &woken, |events| {
         next_said(events, "plan2-task1", Some("fixer")) && pid.exists()
     });
@@ -980,10 +1015,10 @@ fn one_task_is_stopped_alone_or_given_to_its_next_model() {
     let look = plan_answer(&[("lk", "look", "TASK-LOOK", &[])]);
     let (session, woken) = start(&repo, &shared, &look, "planner", None);
     planned(&session, &woken);
-    session.run(HashMap::from([(
-        "lk".to_string(),
-        pick(Provider::Claude, "slow"),
-    )]));
+    session.run(
+        HashMap::from([("lk".to_string(), pick(Provider::Claude, "slow"))]),
+        true,
+    );
     let mut events = wait_for(&session, &woken, |events| {
         next_said(events, "plan1-task1", None) && pid.exists()
     });
@@ -1027,7 +1062,7 @@ fn a_model_of_ollamas_that_takes_too_long_has_failed() {
     let (session, woken) = start_with(&repo, &shared, &plan, "planner", Some(host), settings);
     planned(&session, &woken);
     let began = Instant::now();
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert!(began.elapsed() >= Duration::from_secs(1));
     assert!(next_said(&events, "plan1-task1", Some("fixer")));
@@ -1110,7 +1145,7 @@ fn a_run_needs_a_repository_and_its_plan_waits_till_it_has_one() {
     let plan = plan_answer(&[("a", "medium", "TASK-ONE", &[])]);
     let (session, woken) = start(&folder, &shared, &plan, "planner", None);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     let why = failure(&events).unwrap_or_default();
     // Unless the temp folder is itself in a repository.
@@ -1125,7 +1160,7 @@ fn a_run_needs_a_repository_and_its_plan_waits_till_it_has_one() {
     do_git(&folder, &["init", "--quiet"]);
     fs::write(folder.join("README.md"), "hi\n").unwrap();
     crate::git::tests::commit_all(&folder, "first");
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert_eq!(failure(&events), None, "{events:#?}");
     assert!(said(&events, "plan1-done").contains("- ✓ Task a (worker): `one.txt`"));
@@ -1248,7 +1283,7 @@ fn what_collides_is_put_together_by_the_integrator() {
     let settings = integrated_by(shared.join("runs"), "integrator", None);
     let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert_eq!(failure(&events), None, "{events:#?}");
     // It was told what collided: the task, and its patch.
@@ -1284,6 +1319,192 @@ fn what_collides_is_put_together_by_the_integrator() {
 }
 
 #[test]
+fn review_checks_the_integrated_patch_before_offering_apply() {
+    let Some(repo) = repo("run-review", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("review");
+    let mut setup = integrated_by(shared.join("runs"), "integrator", None);
+    setup.setup.set(
+        Work::Review,
+        Which::Default,
+        Slot::Model(pick(Provider::Claude, "dies")),
+    );
+    setup.setup.set(
+        Work::Review,
+        Which::Fallback,
+        Slot::Model(pick(Provider::Claude, "reviewer")),
+    );
+
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, setup);
+    planned(&session, &woken);
+    session.run(HashMap::new(), true);
+    let events = wait_for(&session, &woken, turn_ended);
+
+    let findings = events.iter().position(|event| matches!(
+        event, Event::Said { block, text }
+            if block == "plan1-review-findings" && text.contains("Both changes are present.")
+    )).expect("findings from the fallback reviewer");
+    let block = said(&events, "plan1-review-findings");
+    assert!(
+        block.starts_with("**Review**\n\n| # | Severity |"),
+        "{block}"
+    );
+    let note =
+        "| — | — | — | The reviewer did not answer in the table format; its report follows. | — |";
+    assert!(
+        block.contains(&format!("{note}\n\nBoth changes are present.")),
+        "{block}"
+    );
+    assert_eq!(changes(&events).findings, 1);
+    let offer = events
+        .iter()
+        .position(|event| matches!(event, Event::Changed(_)))
+        .unwrap();
+    assert!(findings < offer, "{events:#?}");
+    assert_eq!(
+        changes(&events).files[0].after.as_deref(),
+        Some(&b"by one\nby two\n"[..])
+    );
+    assert_eq!(
+        std::fs::read_to_string(repo.join("README.md")).unwrap(),
+        "hi\n"
+    );
+}
+
+#[test]
+fn a_review_in_a_table_is_counted() {
+    let Some(repo) = repo("run-review-table", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("review-table");
+    let mut setup = integrated_by(shared.join("runs"), "integrator", None);
+    setup.setup.set(
+        Work::Review,
+        Which::Default,
+        Slot::Model(pick(Provider::Claude, "tabler")),
+    );
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, setup);
+    planned(&session, &woken);
+    session.run(HashMap::new(), true);
+    let events = wait_for(&session, &woken, turn_ended);
+    let block = said(&events, "plan1-review-findings");
+    assert!(block.starts_with("**Review**\n\n"), "{block}");
+    assert!(block.contains(crate::review::TABLE_HEADER), "{block}");
+    assert!(
+        !block.contains("did not answer in the table format"),
+        "{block}"
+    );
+    assert!(block.contains("Could not run it."), "{block}");
+    assert_eq!(changes(&events).findings, 2);
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+/// A run whose Review place has a model, run with `review` as given:
+/// everything it said.
+fn run_with_a_reviewer(name: &str, review: bool) -> Vec<Event> {
+    let Some(repo) = repo(&format!("run-{name}"), &[("README.md", "hi\n")]) else {
+        return Vec::new();
+    };
+    let shared = shared(name);
+    let mut setup = integrated_by(shared.join("runs"), "integrator", None);
+    setup.setup.set(
+        Work::Review,
+        Which::Default,
+        Slot::Model(pick(Provider::Claude, "tabler")),
+    );
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, setup);
+    planned(&session, &woken);
+    session.run(HashMap::new(), review);
+    let events = wait_for(&session, &woken, turn_ended);
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+    events
+}
+
+fn hired_reviewer(events: &[Event]) -> bool {
+    events
+        .iter()
+        .any(|event| matches!(event, Event::AgentStarted { id, .. } if id == "plan1-review"))
+}
+
+#[test]
+fn a_run_without_review_hires_no_reviewer_and_says_no_findings() {
+    let events = run_with_a_reviewer("no-review", false);
+    if events.is_empty() {
+        return;
+    }
+    assert_eq!(failure(&events), None, "{events:#?}");
+    assert!(!hired_reviewer(&events), "{events:#?}");
+    assert!(
+        !events.iter().any(
+            |event| matches!(event, Event::Said { block, .. } if block.ends_with("-review-findings"))
+        ),
+        "{events:#?}"
+    );
+    assert_eq!(changes(&events).findings, 0);
+    // The spent table is still said, last before the turn ends, with no
+    // row of a reviewer.
+    let spent = spent_said(&events);
+    assert!(spent.starts_with("**Spent**"), "{spent}");
+    assert!(!spent.contains("plan1-review"), "{spent}");
+    let changed = events
+        .iter()
+        .position(|event| matches!(event, Event::Changed(_)))
+        .expect("the changes");
+    assert!(
+        matches!(&events[changed + 1], Event::Said { block, .. } if block.starts_with("spent-"))
+    );
+}
+
+#[test]
+fn a_run_with_review_has_the_reviewer_in_what_was_spent() {
+    let events = run_with_a_reviewer("with-review", true);
+    if events.is_empty() {
+        return;
+    }
+    assert_eq!(failure(&events), None, "{events:#?}");
+    assert!(hired_reviewer(&events), "{events:#?}");
+    let block = said(&events, "plan1-review-findings");
+    assert!(block.starts_with("**Review**\n\n"), "{block}");
+    assert_eq!(changes(&events).findings, 2);
+    let spent = spent_said(&events);
+    assert!(spent.starts_with("**Spent**"), "{spent}");
+    let rows = untimed(&spent);
+    assert!(
+        rows.last()
+            .is_some_and(|row| row.starts_with("| plan1-review")),
+        "{rows:#?}"
+    );
+}
+
+#[test]
+fn a_run_with_review_says_when_no_model_is_set() {
+    let Some(repo) = repo("run-review-none", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("review-none");
+    let setup = integrated_by(shared.join("runs"), "integrator", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, setup);
+    planned(&session, &woken);
+    session.run(HashMap::new(), true);
+    let events = wait_for(&session, &woken, turn_ended);
+    let block = said(&events, "plan1-review-findings");
+    assert!(block.contains("No model is set for Review"), "{block}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Said { block, .. } if block == "plan1-review-findings"))
+            .count(),
+        1
+    );
+    assert_eq!(changes(&events).findings, 0);
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
 fn an_integrator_that_fails_is_undone_then_followed_or_what_collided_left_out() {
     let Some(repo) = repo("run-integrator-fails", &[("README.md", "hi\n")]) else {
         return;
@@ -1294,7 +1515,7 @@ fn an_integrator_that_fails_is_undone_then_followed_or_what_collided_left_out() 
     let settings = integrated_by(shared.join("runs"), "spoiler", Some("integrator"));
     let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     let changes_made = changes(&events);
     assert!(changes_made.left_out.is_empty());
@@ -1318,7 +1539,7 @@ fn an_integrator_that_fails_is_undone_then_followed_or_what_collided_left_out() 
     let settings = integrated_by(shared.join("runs"), "spoiler", None);
     let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Failed)));
     assert!(
@@ -1344,7 +1565,7 @@ fn stop_ends_the_integrator_and_offers_what_was_put_together() {
     let settings = integrated_by(shared.join("runs"), "slow", None);
     let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let pid = shared.join("pid-slow");
     let since = Instant::now();
     while !pid.exists() {
@@ -1389,7 +1610,7 @@ fn the_integrator_is_answered_only_in_the_whole_copy_and_a_refusal_has_no_fallba
     let settings = integrated_by(shared.join("runs"), "askedit", None);
     let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert!(asked_of_user(&events).is_empty(), "{events:#?}");
     let made = changes(&events);
@@ -1410,7 +1631,7 @@ fn the_integrator_is_answered_only_in_the_whole_copy_and_a_refusal_has_no_fallba
         let settings = integrated_by(shared.join("runs"), model, Some("integrator"));
         let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
         planned(&session, &woken);
-        session.run(HashMap::new());
+        session.run(HashMap::new(), true);
         let events = wait_for(&session, &woken, |events| !asked_of_user(events).is_empty());
         let asked = asked_of_user(&events);
         assert_eq!(asked.len(), 1);
@@ -1441,7 +1662,7 @@ fn an_integrator_that_changes_nothing_or_none_at_all_leaves_what_collided_out() 
     let settings = integrated_by(shared.join("runs"), "idler", None);
     let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Failed)));
     let note = said(&events, "plan1-integrated");
@@ -1454,7 +1675,7 @@ fn an_integrator_that_changes_nothing_or_none_at_all_leaves_what_collided_out() 
     let settings = integrated_by(shared.join("runs"), "gone", None);
     let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
     planned(&session, &woken);
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert!(
         !ended(&events)
@@ -1549,7 +1770,7 @@ fn each_turn_ends_saying_what_every_worker_spent() {
         "{spent}"
     );
 
-    session.run(HashMap::new());
+    session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert_eq!(failure(&events), None, "{events:#?}");
     let spent = spent_said(&events);
@@ -1615,6 +1836,7 @@ fn what_was_spent_is_said_in_a_table_of_its_own() {
                         output: 2_200,
                         cache_read: 500,
                         cache_written: 0,
+                        ..Use::default()
                     },
                     Use {
                         model: "haiku".to_string(),
@@ -1638,4 +1860,307 @@ fn what_was_spent_is_said_in_a_table_of_its_own() {
          \n**By model:** chosen 12.8k · haiku 11 — **all** 12.8k in 3m 05s"
     );
     assert!(spent_table(&spending[..1], Duration::ZERO).contains("**By model:** nothing counted"));
+}
+
+#[test]
+fn an_ollama_workers_row_says_where_its_time_went() {
+    let ollama = |load_ms, prompt_ms, write_ms| Spending {
+        job: Job::Task(0),
+        label: "plan1-task1".to_string(),
+        pick: "qwen".to_string(),
+        provider: Provider::Ollama,
+        spent: Some(Spent {
+            uses: vec![Use {
+                model: "qwen".to_string(),
+                input: 1_200_000,
+                output: 10_000,
+                load_ms,
+                prompt_ms,
+                write_ms,
+                ..Use::default()
+            }],
+            millis: 0,
+        }),
+        took: Duration::from_secs(900),
+    };
+    let rows = |spending: &Spending| {
+        spent_table(std::slice::from_ref(spending), Duration::ZERO)
+            .lines()
+            .nth(4)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        rows(&ollama(12_000, 483_000, 190_000)),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s · load 12s · \
+         prompt 1.2M in 8m 03s (2.5k/s) · write 10.0k in 3m 10s (52/s) |"
+    );
+    // A phase under a second is written in milliseconds.
+    assert_eq!(
+        rows(&ollama(0, 950, 190_000)),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s · \
+         prompt 1.2M in 950ms (1.3M/s) · write 10.0k in 3m 10s (52/s) |"
+    );
+    // A part that is zero is left out, all zero leaves the row as it was.
+    assert_eq!(
+        rows(&ollama(0, 0, 190_000)),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s · write 10.0k in 3m 10s (52/s) |"
+    );
+    assert_eq!(
+        rows(&ollama(0, 0, 0)),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s |"
+    );
+    // The same figures on a row of Claude Code's are not looked at.
+    let mut claude = ollama(12_000, 483_000, 190_000);
+    claude.provider = Provider::Claude;
+    assert_eq!(
+        rows(&claude),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s |"
+    );
+}
+
+#[test]
+fn a_model_of_ollamas_that_timed_out_keeps_what_its_finished_rounds_spent() {
+    let Some(repo) = repo("run-late-spent", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("late-spent");
+    // An Ollama that answers the first round (a tool, with its durations)
+    // and then never answers.
+    let host = serve(|asked, stream| {
+        use std::io::Read;
+        let said: Value = serde_json::from_str(&asked.body).unwrap();
+        let last = said["messages"].as_array().unwrap().last().unwrap().clone();
+        chunked_head(stream);
+        if last["role"] == "user" {
+            let done = json!({
+                "message": {"content": "", "tool_calls": [
+                    {"function": {"name": "read_file", "arguments": {"path": "README.md"}}}
+                ]},
+                "done": true,
+                "prompt_eval_count": 100,
+                "eval_count": 10,
+                "total_duration": 1_500_000_000u64,
+                "load_duration": 400_000_000u64,
+                "prompt_eval_duration": 700_000_000u64,
+                "eval_duration": 300_000_000u64,
+            });
+            chunk(stream, &format!("{done}\n"));
+            chunk(stream, "");
+        } else {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let _ = stream.read(&mut [0; 16]);
+        }
+    });
+    let plan = plan_answer(&[("s", "simple", "TASK-S", &[])]);
+    let mut settings = settings(shared.join("runs"));
+    settings.setup.set_ollama_seconds(1);
+    let (session, woken) = start_with(&repo, &shared, &plan, "planner", Some(host), settings);
+    planned(&session, &woken);
+    session.run(HashMap::new(), true);
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(
+        told_it_failed(
+            &events,
+            "plan1-task1",
+            "It took more than 1s, the most a model of Ollama's is given."
+        ),
+        "{events:#?}"
+    );
+    // The row of the model that was cut off has what its first round spent.
+    let spent = spent_said(&events);
+    let row = spent
+        .lines()
+        .find(|line| line.starts_with("| plan1-task1") && line.contains("| qwen |"))
+        .unwrap_or_else(|| panic!("no row of qwen's: {spent}"));
+    assert!(row.contains("| 110 (in 100, out 10) |"), "{row}");
+    assert!(
+        row.contains("load 400ms · prompt 100 in 700ms (142/s) · write 10 in 300ms (33/s)"),
+        "{row}"
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_task_given_to_a_model_of_codexs_is_done_by_the_codex_program() {
+    let Some(repo) = repo("run-codex", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("codex");
+    let plan = plan_answer(&[("lk", "look", "TASK-LOOK", &[])]);
+    // A look goes to a model of Codex's, which is not the program of the
+    // run's own (Claude Code, which planned).
+    let mut settings = settings(shared.join("runs"));
+    let luna = Slot::Model(pick(Provider::Codex, "luna"));
+    settings.setup.set(Work::Look, Which::Default, luna);
+    settings
+        .setup
+        .set(Work::Look, Which::Fallback, Slot::Nothing);
+    let mut options = Options::new(Provider::Orchestrator);
+    options.folder = Some(repo.clone());
+    options.model = Some("planner".to_string());
+    options.program = Some((
+        "/bin/sh".to_string(),
+        vec!["-c".to_string(), claude(&shared, &plan)],
+    ));
+    options.codex_program = Some(codex("I read it.\n\nREPORT\nFOUND by codex"));
+    options.run = Some(settings);
+    let (wake, woken) = mpsc::channel();
+    let session = Session::start(options, move || {
+        wake.send(()).ok();
+    });
+    planned(&session, &woken);
+    session.run(HashMap::new(), true);
+    let events = wait_for(&session, &woken, turn_ended);
+    let summary = said(&events, "plan1-done");
+    assert!(summary.contains("- ✓ Task lk (luna)"), "{summary}");
+    // Only the planner was Claude Code.
+    let log = fs::read_to_string(shared.join("started.log")).unwrap();
+    assert_eq!(log.lines().count(), 1, "{log}");
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_workers_effort_is_the_one_its_place_was_set_to() {
+    let Some(repo) = repo("run-effort", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("effort");
+    let plan = plan_answer(&[
+        ("lk", "look", "TASK-LOOK", &[]),
+        ("one", "simple", "TASK-ONE", &[]),
+    ]);
+    let mut settings = settings(shared.join("runs"));
+    let with = |provider, id, effort: Option<&str>| {
+        Slot::Model(pick(provider, id).with_effort(effort.map(str::to_string)))
+    };
+    // The planner thinks as its place says, though the conversation
+    // names its model by id alone.
+    settings.setup.set(
+        Work::Planner,
+        Which::Default,
+        with(Provider::Claude, "planner", Some("max")),
+    );
+    // A look on a model of Codex's, told with each turn.
+    settings.setup.set(
+        Work::Look,
+        Which::Default,
+        with(Provider::Codex, "luna", Some("high")),
+    );
+    // Ollama takes none: the effort of its place is not passed on.
+    settings.setup.set(
+        Work::Simple,
+        Which::Default,
+        with(Provider::Ollama, "qwen", Some("high")),
+    );
+    // The fallback, as it is set: none.
+    settings.setup.set(
+        Work::Simple,
+        Which::Fallback,
+        with(Provider::Claude, "fixer", None),
+    );
+    let server = ollama();
+    let turns = shared.join("codex-turns.log");
+    let (program, mut first) = codex("I read it.\n\nREPORT\nFOUND by codex");
+    let inner = first.pop().unwrap();
+    first.push(format!(
+        "tee -a {} | /bin/sh -c {}",
+        quoted(&turns.to_string_lossy()),
+        quoted(&inner)
+    ));
+    let mut options = Options::new(Provider::Orchestrator);
+    options.folder = Some(repo.clone());
+    options.model = Some("planner".to_string());
+    options.program = Some((
+        "/bin/sh".to_string(),
+        vec!["-c".to_string(), claude(&shared, &plan)],
+    ));
+    options.codex_program = Some((program, first));
+    options.host = Some(server);
+    options.run = Some(settings);
+    let (wake, woken) = mpsc::channel();
+    let session = Session::start(options, move || {
+        wake.send(()).ok();
+    });
+    planned(&session, &woken);
+    session.run(HashMap::new(), true);
+    let events = wait_for(&session, &woken, turn_ended);
+    let summary = said(&events, "plan1-done");
+    assert!(summary.contains("- ✓ Task lk (luna)"), "{summary}");
+    assert!(summary.contains("- ✓ Task one (qwen)"), "{summary}");
+    // Only the planner was given an effort on its command line.
+    assert_eq!(lines(&shared.join("efforts.log")), ["planner|max"]);
+    let turns = fs::read_to_string(&turns).unwrap();
+    let started: Vec<&str> = turns
+        .lines()
+        .filter(|line| line.contains("\"method\":\"turn/start\""))
+        .collect();
+    assert_eq!(started.len(), 1, "{turns}");
+    assert!(started[0].contains("\"effort\":\"high\""), "{turns}");
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn without_claude_code_codex_plans_as_the_setup_says() {
+    let Some(repo) = repo("run-wait", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("wait");
+    let plan = plan_answer(&[("lk", "look", "TASK-LOOK", &[])]);
+    // Only Codex is set up, and what it offers is not known yet: the
+    // model the setup names plans all the same.
+    let mut settings = settings(shared.join("runs"));
+    settings.setup = Setup::default();
+    settings.setup.set(
+        Work::Planner,
+        Which::Default,
+        Slot::Model(Pick::of(&model(Provider::Codex, "luna"))),
+    );
+    settings.claude = Known::Missing;
+    settings.ollama = Known::Missing;
+    settings.codex = Known::Unknown;
+    let mut options = Options::new(Provider::Orchestrator);
+    options.folder = Some(repo.clone());
+    options.codex_program = Some(codex(&plan));
+    options.run = Some(settings.clone());
+    let (wake, woken) = mpsc::channel();
+    let session = Session::start(options, move || {
+        wake.send(()).ok();
+    });
+    session.send("Build it.", &[]);
+    let events = wait_for(&session, &woken, turn_ended);
+    assert_eq!(failure(&events), None, "{events:#?}");
+    let proposal = events
+        .iter()
+        .find_map(|event| match event {
+            Event::Planned(proposal) => Some(proposal.clone()),
+            _ => None,
+        })
+        .unwrap_or_else(|| panic!("no plan in {events:#?}"));
+    assert_eq!(proposal.plan.tasks.len(), 1);
+    assert!(
+        events.iter().any(
+            |event| matches!(event, Event::AgentModel { id, model } if id == "plan1-planner" && model.contains("luna"))
+        ),
+        "{events:#?}"
+    );
+    // With no model set anywhere, it says so at once, whatever is not
+    // known yet.
+    settings.setup = Setup::default();
+    session.set_run_settings(settings);
+    session.send("Build it again.", &[]);
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(
+        failure(&events)
+            .as_deref()
+            .is_some_and(|why| why.starts_with("No model can be asked to plan")),
+        "{events:#?}"
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
 }

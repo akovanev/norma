@@ -85,6 +85,7 @@ use self::{
     zoom::ZoomState,
 };
 use super::{
+    assistant::selection::{Selection as Marked, Spots},
     resize::{Edge, follow},
     theme::theme,
     zoom::ZoomedList,
@@ -229,6 +230,12 @@ struct Tab {
     /// drawn, and how many frames it has waited for the item of that line
     /// to be measured (`preview::Follow`).
     follow: Option<preview::Follow>,
+    /// Of a tab of a preview: what is selected of it with the mouse, by
+    /// item, piece of text and byte (`preview`), never by pixels.
+    marked: Option<Marked>,
+    /// Of a tab of a preview: where its texts were painted in the frame
+    /// being shown, so that a place under the mouse is a byte of one.
+    spots: Spots,
 }
 
 impl Tab {
@@ -245,6 +252,8 @@ impl Tab {
             refold: None,
             followed: None,
             follow: None,
+            marked: None,
+            spots: Spots::default(),
         }
     }
 
@@ -332,11 +341,17 @@ pub struct Editor {
     tab_menu: Option<tabs::TabMenu>,
     /// The menu of the text, opened by a right click on it (`chat.rs`).
     text_menu: Option<chat::TextMenu>,
+    /// The assistant has a provider to give lines to: the menu of the
+    /// text (Add to Chat) opens only then.
+    chat_available: bool,
     /// A selection is being dragged out with the mouse.
     selecting: bool,
     /// What the double or triple click that started the drag selected,
     /// which the drag then extends by words or by lines.
     selecting_whole: Option<commands::Whole>,
+    /// A selection is being dragged out in the preview shown in this
+    /// pane.
+    selecting_preview: Option<PaneId>,
     /// The pane with the keyboard went away: give it to the one that is
     /// active now, when next drawn.
     refocus: bool,
@@ -418,8 +433,10 @@ impl Editor {
             asked: 0,
             tab_menu: None,
             text_menu: None,
+            chat_available: true,
             selecting: false,
             selecting_whole: None,
+            selecting_preview: None,
             refocus: false,
             find: Find::new(cx.focus_handle(), cx.focus_handle()),
             composing: None,
@@ -454,6 +471,11 @@ impl Editor {
     /// The file being shown in the active pane, if any.
     pub fn file(&self) -> Option<&OpenFile> {
         self.shown().map(|(_, file)| file)
+    }
+
+    /// Whether any pane still has a tab open.
+    pub fn has_tabs(&self) -> bool {
+        self.panes.iter().any(|pane| !pane.tabs.is_empty())
     }
 
     /// The files open in the active pane, in the order of their tabs.
@@ -615,6 +637,7 @@ impl Editor {
     /// a drag, text being composed, the column being kept to.
     fn forget_gesture(&mut self) {
         self.selecting = false;
+        self.selecting_preview = None;
         self.composing = None;
         self.goal = None;
     }
@@ -1350,11 +1373,16 @@ impl Editor {
         let theme = theme();
         let id = self.panes[index].id;
         let active = index == self.active_pane;
+        // As wide as its share of the row. The weights are scaled to add
+        // up to the number of panes: grow factors that add up to less than
+        // one leave the rest of the row empty, as the weights of the panes
+        // left do once a pane that was resized goes.
+        let all: f32 = self.panes.iter().map(|pane| pane.weight).sum();
+        let grow = self.panes[index].weight * self.panes.len() as f32 / all;
         let area = div()
             .id(("pane", id.0))
             .relative()
-            // As wide as its share of the row.
-            .flex_grow(self.panes[index].weight)
+            .flex_grow(grow)
             .flex_shrink(1.)
             .flex_basis(px(0.))
             .min_w_0()

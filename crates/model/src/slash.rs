@@ -3,8 +3,10 @@
 //! provider takes it could be, best first, and the message with the one
 //! chosen put in its place.
 //!
-//! A command is sent as the message is, as it was typed: the provider
-//! reads it. Nothing here runs one.
+//! A command of Claude Code's is sent as the message is, as it was typed:
+//! the provider reads it. Codex runs no command it is sent (its own
+//! terminal does them), so those offered for it ([`codex`]) are Norma's
+//! own, carried out by the panel with nothing sent. Nothing here runs one.
 
 use std::ops::Range;
 
@@ -17,6 +19,32 @@ pub fn typed(text: &str, caret: usize) -> Option<(&str, Range<usize>)> {
     let rest = text.strip_prefix('/')?;
     let end = 1 + rest.find(char::is_whitespace).unwrap_or(rest.len());
     (1..=end).contains(&caret).then(|| (&text[1..end], 0..end))
+}
+
+/// The commands offered to a conversation with Codex: each carried out
+/// by Norma itself, with no turn and nothing spent. Only those Norma can
+/// do honestly; anything else typed after a slash is sent as it is.
+pub fn codex() -> Vec<Command> {
+    [
+        ("mcp", "Show Codex's MCP servers"),
+        ("new", "Start a new conversation"),
+        ("status", "Show the model, account and limits"),
+    ]
+    .into_iter()
+    .map(|(name, note)| Command {
+        name: name.to_string(),
+        aliases: Vec::new(),
+        note: note.to_string(),
+        hint: String::new(),
+    })
+    .collect()
+}
+
+/// Which of `commands` `text` is, as a whole message: a slash and one of
+/// its names, nothing else.
+pub fn command_in<'a>(commands: &'a [Command], text: &str) -> Option<&'a Command> {
+    let name = text.trim().strip_prefix('/')?;
+    commands.iter().find(|command| names(command, name))
 }
 
 /// How well `name` is matched by `typed`: lower is better.
@@ -166,6 +194,25 @@ mod tests {
                 "usage",
             ]
         );
+    }
+
+    #[test]
+    fn codexs_commands_are_named_whole() {
+        let all = codex();
+        assert_eq!(names_of(matching(&all, "")), ["mcp", "new", "status"]);
+        assert_eq!(names_of(matching(&all, "st")), ["status"]);
+        assert_eq!(
+            command_in(&all, " /status ").map(|one| one.name.as_str()),
+            Some("status")
+        );
+        assert_eq!(
+            command_in(&all, "/STATUS").map(|one| one.name.as_str()),
+            Some("status")
+        );
+        for text in ["/status now", "status", "/stat", "/", "", "/né"] {
+            assert!(command_in(&all, text).is_none(), "{text:?}");
+        }
+        assert!(all.iter().all(|command| command.hint.is_empty()));
     }
 
     #[test]

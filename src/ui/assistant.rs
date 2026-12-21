@@ -5,9 +5,9 @@
 //! the answer while one is coming.
 //!
 //! Who the model is and how it is talked to is in the model crate
-//! (`model::agent`): Claude Code, as the user has it installed, and the
-//! models Ollama keeps on this machine. A provider is started by the
-//! first message, never by opening a folder or the panel.
+//! (`model::agent`): Claude Code and Codex, as the user has them
+//! installed, and the models Ollama keeps on this machine. A provider is
+//! started by the first message, never by opening a folder or the panel.
 
 mod agents;
 mod attach;
@@ -20,11 +20,14 @@ mod markdown;
 mod orchestration;
 mod pictures;
 mod plan;
+mod presence;
+mod profile;
 mod search;
-mod selection;
+pub(crate) mod selection;
 mod servers;
 mod subagents;
 mod tab_menu;
+mod usage;
 
 use std::{
     cell::RefCell,
@@ -37,13 +40,17 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, EventEmitter,
-    FocusHandle, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, ObjectFit, Pixels, Point, ScrollEvent, SharedString, Stateful, Task,
-    UniformListScrollHandle, Window, anchored, deferred, div, img, list, prelude::*, px, relative,
+    Anchor, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId,
+    EventEmitter, FocusHandle, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, ScrollEvent, SharedString, Stateful,
+    Task, UniformListScrollHandle, Window, anchored, canvas, deferred, div, img, list, prelude::*,
+    px, relative,
 };
 
-pub use self::agents::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT};
+pub use self::agents::{
+    AGENT_ROW_HEIGHT, AGENTS_BOTTOM, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT,
+    ENTRY_LINE_HEIGHT,
+};
 pub use self::commands::COMMAND_ROWS;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 pub use self::orchestration::{
@@ -53,8 +60,13 @@ pub use self::orchestration::{
     RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH, SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
     WORK_ROW_HEIGHT,
 };
+pub use self::profile::{
+    PROFILE_ENTRY_HEIGHT, PROFILE_HEAD_HEIGHT, PROFILE_INTRO_HEIGHT, PROFILE_LINE_HEIGHT,
+    PROFILE_ROW_HEIGHT, ProfileRow, Standing,
+};
 pub use self::servers::{
-    SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
+    SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ABOUT_HEIGHT, SERVERS_ENTRY_HEIGHT,
+    SERVERS_SAID_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
 };
 pub use self::tab_menu::TabCommand;
 use self::{
@@ -73,7 +85,10 @@ use super::{
     sidebar::DraggedFile,
     sides::{Sides, side_buttons},
     theme::theme,
-    zoom::{WheelSteps, ZoomedList, at_factor, conversation_factor, scaled, wheel_zooms},
+    zoom::{
+        WheelSteps, ZoomedList, at_factor, conversation_factor, scaled, sheet_height, sheet_text,
+        wheel_zooms,
+    },
 };
 use crate::{
     app::actions::{
@@ -88,7 +103,7 @@ use crate::{
     model::{
         agent::{
             self, Asks, Command, Event, Leave, Model, Options, Provider, Session, Tool,
-            agents::Agents,
+            agents::Agents, presence::Presences,
         },
         chats,
         code_link::{self, Target},
@@ -103,6 +118,11 @@ use crate::{
 const ORCHESTRATOR_NOT_ASKED: &str = "Nothing the orchestrator hands work to may be started here.";
 /// The longest name of a tab, in characters: the start of what was first
 /// said in its conversation.
+/// The notice over the message once Apply or Discard turned the
+/// orchestrator off.
+const DEACTIVATED: &str = "Orchestrator deactivated";
+/// What the empty message says after an Apply that left review findings.
+const FIX_HINT: &str = "Fix review findings";
 const LONGEST_TITLE: usize = 32;
 /// How many lines of what a tool was given, and of what it answered, are
 /// drawn; the rest is counted.
@@ -125,6 +145,9 @@ pub const ATTACHED_SIZE: f32 = 48.;
 pub const ATTACHED_REMOVE_SIZE: f32 = 16.;
 /// What is said of Ollama where only `main.rs` may ask the real one.
 const OLLAMA_NOT_ASKED: &str = "Ollama is not running.";
+/// What the menu of models says after the name of a provider the user
+/// is known not to be signed in to.
+const SIGNED_OUT: &str = "signed out · see Profile";
 
 /// What the panel tells whoever is listening.
 pub enum AssistantEvent {
@@ -287,9 +310,10 @@ struct Chat {
     /// How hard the model is told to think; `None` for as the provider
     /// has it set.
     effort: Option<String>,
-    /// Whether each message asks Claude Code to prefer subagents
+    /// Whether each message asks Claude Code or Codex to prefer subagents
     /// (`subagents.rs`).
     subagents: bool,
+    review: bool,
     /// The model the last turn ran on, as the provider names it.
     running: Option<String>,
     /// The tokens of the model's last call: what it read and wrote.
@@ -307,6 +331,8 @@ struct Chat {
     agent_of: Option<AgentOf>,
     /// The provider's end of it, from the first message on.
     session: Option<Session>,
+    /// The roles passed to this Codex process stay fixed until it restarts.
+    codex_hint: String,
     /// Hears from the session's threads that there is news.
     _woken: Option<Task<()>>,
     /// What the conversation can be gone on with if its program ends.
@@ -361,9 +387,21 @@ struct Chat {
     composing: Option<Range<usize>>,
     /// Why the last message was not sent.
     refused: Option<SharedString>,
+    /// The orchestrator was turned off by Apply or Discard: a notice over
+    /// the message says so until it is dismissed, a message is sent, the
+    /// provider or model changes, or the orchestrator is chosen again.
+    /// Never kept.
+    deactivated: bool,
+    /// An Apply left review findings: the empty message says to fix them.
+    /// Cleared as `deactivated` is. Never kept.
+    fix_hint: bool,
     /// The row chosen in the menu of commands, and whether it was put
     /// away.
     suggesting: Suggesting,
+    /// The note `/status` wrote (`usage.rs`), by its part, while the
+    /// limits it says are still being asked for: written again when they
+    /// come.
+    status_at: Option<usize>,
     /// What is selected of what was said, to be copied. Never while
     /// something is selected in the message.
     selection: Option<Selection>,
@@ -427,10 +465,15 @@ pub struct AssistantPanel {
     /// The providers as they are installed may be started. Only `main.rs`
     /// says so: a test never starts the user's own Claude Code.
     installed: bool,
-    /// The program to run as Claude Code, and where Ollama is, instead
-    /// of the real ones. For tests.
+    /// Which providers are set up on this machine, as far as is known
+    /// (`presence.rs`): looked for only where `installed`, or said by a
+    /// test. Unknown is taken as there.
+    presences: Presences,
+    /// The program to run as Claude Code, where Ollama is, and the
+    /// program to run as Codex, instead of the real ones. For tests.
     claude_program: Option<(String, Vec<String>)>,
     ollama_host: Option<String>,
+    codex_program: Option<(String, Vec<String>)>,
     /// The tools a model of Ollama's was let use in the open folders
     /// without asking again, by every conversation: until something
     /// else is opened (`leave`) or the app is quit. Kept nowhere.
@@ -438,6 +481,7 @@ pub struct AssistantPanel {
     /// The models each provider offers, as far as is known.
     claude: Offers,
     ollama: Offers,
+    codex: Offers,
     /// The commands Claude Code takes: those a conversation started in
     /// the folder said, or else those one started away from it did.
     commands: Offers<Vec<Command>>,
@@ -479,6 +523,21 @@ pub struct AssistantPanel {
     /// with where it is kept.
     orchestration: Option<orchestration::OrchestrationSheet>,
     orchestration_focus: FocusHandle,
+    /// The profile, open over the assistant (`profile.rs`), the keyboard
+    /// focus it takes, and whether the user is signed in to each
+    /// provider that has an account, as far as is known: asked of their
+    /// programs only where `installed`, or said by a test. Not known is
+    /// taken as signed in.
+    profile: Option<profile::ProfileSheet>,
+    profile_focus: FocusHandle,
+    accounts: crate::model::agent::account::Accounts,
+    /// The programs are being asked whether they are signed in.
+    asking_accounts: bool,
+    /// How much of their limits each provider says is used (`usage.rs`),
+    /// asked where `accounts` is, or said by a test; and the providers
+    /// being asked.
+    usages: crate::model::agent::usage::Usages,
+    asking_usage: Vec<Provider>,
     orchestration_kept: orchestration::SetupKept,
     /// Where the user's own subagents of Claude Code are
     /// (`~/.claude/agents`), listed on the sheet's Claude Code side. Only
@@ -494,6 +553,11 @@ pub struct AssistantPanel {
     spots: Spots,
     /// Where the buttons of a plan's card were painted (`plan.rs`).
     plan_buttons: plan::PlanButtons,
+    /// Where each task's Edit on the plan card was painted last.
+    plan_edit_buttons: plan::EditButtons,
+    /// Where the × of the notice that the orchestrator was turned off was
+    /// painted last.
+    deactivated_button: Rc<RefCell<Option<Bounds<Pixels>>>>,
     /// Where runs of the orchestrator keep their copies, once `main.rs`
     /// says (`use_runs`).
     runs: Option<PathBuf>,
@@ -554,11 +618,14 @@ impl AssistantPanel {
             next_id: 0,
             folder: None,
             installed: false,
+            presences: Presences::default(),
             claude_program: None,
             ollama_host: None,
+            codex_program: None,
             leave: Leave::default(),
             claude: Offers::Unknown,
             ollama: Offers::Unknown,
+            codex: Offers::Unknown,
             commands: Offers::Unknown,
             command_scroll: UniformListScrollHandle::new(),
             command_seen: None,
@@ -578,12 +645,20 @@ impl AssistantPanel {
             pending_reveal: None,
             orchestration: None,
             orchestration_focus: cx.focus_handle(),
+            profile: None,
+            profile_focus: cx.focus_handle(),
+            accounts: Default::default(),
+            asking_accounts: false,
+            usages: Default::default(),
+            asking_usage: Vec::new(),
             orchestration_kept: orchestration::SetupKept::default(),
             user_agents: None,
             selecting: false,
             selecting_text: false,
             spots: Spots::default(),
             plan_buttons: plan::PlanButtons::default(),
+            plan_edit_buttons: plan::EditButtons::default(),
+            deactivated_button: Rc::default(),
             runs: None,
             applying: None,
             store: None,
@@ -621,16 +696,18 @@ impl AssistantPanel {
             provider: self
                 .chosen
                 .as_ref()
-                .map_or(Provider::Claude, |model| model.provider),
+                .map_or_else(|| self.first_provider(), |model| model.provider),
             model: self.chosen.clone(),
             effort: self.chosen_effort.clone(),
             subagents: self.chosen_subagents,
+            review: false,
             running: None,
             tokens: 0,
             agents: Agents::default(),
             agent_said: HashMap::new(),
             agent_of: None,
             session: None,
+            codex_hint: String::new(),
             _woken: None,
             resume: None,
             resuming: false,
@@ -653,7 +730,10 @@ impl AssistantPanel {
             layout: Rc::default(),
             composing: None,
             refused: None,
+            deactivated: false,
+            fix_hint: false,
             suggesting: Suggesting::default(),
+            status_at: None,
             selection: None,
             answered: Vec::new(),
         }
@@ -882,6 +962,11 @@ impl AssistantPanel {
             .map_or(String::new(), |chat| self.label_of(chat))
     }
 
+    /// Who provides the conversation being shown.
+    pub fn shown_provider(&self) -> Option<Provider> {
+        self.shown().map(|chat| chat.provider)
+    }
+
     /// The rows of the menu of models, top to bottom, if it is open.
     pub fn menu(&self) -> Option<Vec<MenuRow>> {
         self.menu
@@ -899,10 +984,13 @@ impl AssistantPanel {
     }
 
     /// Lets the providers be started as they are installed: the user's
-    /// own Claude Code, and Ollama where it listens. Only `main.rs` calls
-    /// this, so the UI test never starts either.
-    pub fn use_installed(&mut self) {
+    /// own Claude Code and Codex, and Ollama where it listens. Only
+    /// `main.rs` calls this, so the UI test never starts any of them.
+    /// Looks for each, on a background thread, starting none.
+    pub fn use_installed(&mut self, cx: &mut Context<Self>) {
         self.installed = true;
+        self.look_for_providers(cx);
+        self.look_for_accounts(cx);
     }
 
     /// Runs `program` with `arguments` as Claude Code from now on.
@@ -918,6 +1006,23 @@ impl AssistantPanel {
     pub fn set_ollama_host(&mut self, host: &str) {
         self.ollama_host = Some(host.to_string());
         self.ollama = Offers::Unknown;
+    }
+
+    /// Runs `program` with `arguments` as Codex from now on (it is passed
+    /// `app-server` after them).
+    pub fn set_codex_program(&mut self, program: &str, arguments: &[&str]) {
+        self.codex_program = Some((
+            program.to_string(),
+            arguments.iter().map(ToString::to_string).collect(),
+        ));
+        self.codex = Offers::Unknown;
+    }
+
+    /// Whether Codex may be asked at all: as it is installed, or a
+    /// stand-in for it. Its models are listed only then, so where it may
+    /// not be, the menu is as it was before there was a Codex.
+    pub(super) fn codex_listed(&self) -> bool {
+        (self.installed || self.codex_program.is_some()) && !self.is_missing(Provider::Codex)
     }
 
     fn shown(&self) -> Option<&Chat> {
@@ -958,10 +1063,42 @@ impl AssistantPanel {
 
     /// What the field of the conversation `id` says while it is empty.
     fn hint_of(&self, id: ChatId) -> SharedString {
-        let provider = self
-            .index_of(id)
-            .map_or(Provider::Claude, |index| self.chats[index].provider);
+        let index = self.index_of(id);
+        if index.is_some_and(|index| self.chats[index].fix_hint) {
+            return FIX_HINT.into();
+        }
+        let provider = index.map_or(Provider::Claude, |index| self.chats[index].provider);
         format!("Ask {}…", provider.name()).into()
+    }
+
+    /// What the empty message of the conversation shown says, for tests.
+    pub fn message_hint(&self) -> String {
+        self.hint_of(self.shown().map_or(ChatId(0), |chat| chat.id))
+            .to_string()
+    }
+
+    /// The notice that the orchestrator was turned off, if the
+    /// conversation shown has it, for tests.
+    pub fn deactivated_notice(&self) -> Option<String> {
+        self.shown()?.deactivated.then(|| DEACTIVATED.to_string())
+    }
+
+    /// The middle of the × of that notice, where it was painted last, if
+    /// it is drawn, for tests.
+    pub fn deactivated_button(&self) -> Option<(f32, f32)> {
+        self.shown()?.deactivated.then_some(())?;
+        let bounds = (*self.deactivated_button.borrow())?;
+        let center = bounds.center();
+        Some((f32::from(center.x), f32::from(center.y)))
+    }
+
+    /// Puts the notice that the orchestrator was turned off away, as its
+    /// × does, for tests.
+    pub fn dismiss_deactivated(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.shown_mut() {
+            chat.deactivated = false;
+            cx.notify();
+        }
     }
 
     // ---- Showing, opening and closing ----
@@ -1019,6 +1156,14 @@ impl AssistantPanel {
     /// Shows a conversation in which nothing was said yet: the one being
     /// shown if it is such, or a new one in a tab of its own.
     pub fn new_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.fresh_chat();
+        window.focus(&self.focus, cx);
+        cx.notify();
+    }
+
+    /// What [`Self::new_chat`] does but give the message the keyboard:
+    /// for `/new`, typed where it already is.
+    fn fresh_chat(&mut self) {
         self.menu = None;
         let untouched =
             |chat: &Chat| chat.parts.is_empty() && !chat.busy && chat.agent_of.is_none();
@@ -1030,8 +1175,6 @@ impl AssistantPanel {
         self.open = true;
         self.selecting = false;
         self.selecting_text = false;
-        window.focus(&self.focus, cx);
-        cx.notify();
     }
 
     /// Shows the conversation at `index` and gives its message the
@@ -1170,6 +1313,11 @@ impl AssistantPanel {
 
     /// Sends the message being typed, which starts a turn.
     pub fn send(&mut self, cx: &mut Context<Self>) {
+        // With no provider set up there is no one to send to; what was
+        // typed stays.
+        if self.no_provider() {
+            return;
+        }
         let index = self.active;
         // Nothing is said to an agent here: its tab is read only.
         let Some(chat) = self.chats.get(index).filter(|chat| chat.agent_of.is_none()) else {
@@ -1193,6 +1341,11 @@ impl AssistantPanel {
                 return;
             }
             text = rest;
+        }
+        // Codex's commands are Norma's own, carried out here: during a
+        // turn too.
+        if self.local_command(index, &text, cx) {
+            return;
         }
         // The servers are listed here, not by Claude Code in words: during
         // a turn too.
@@ -1225,6 +1378,8 @@ impl AssistantPanel {
         chat.suggesting = Suggesting::default();
         chat.composing = None;
         chat.refused = None;
+        chat.deactivated = false;
+        chat.fix_hint = false;
         if chat.title.is_none() {
             chat.title = Some(match chat.files.first() {
                 _ if !text.is_empty() => title_of(&text).into(),
@@ -1253,6 +1408,11 @@ impl AssistantPanel {
         // the request after it; what is shown and kept does not.
         let text = self.sent_text(index, text);
         let chat = &mut self.chats[index];
+        let text = if chat.carries_earlier() {
+            agent::with_earlier(&chat.said_before(), &text)
+        } else {
+            text
+        };
         chat.last_said = Some((text.clone(), images.clone()));
         chat.updated = chats::now();
         // What was just said is seen, wherever the list was scrolled to.
@@ -1301,15 +1461,25 @@ impl AssistantPanel {
         options.effort = chat.effort.clone();
         options.folder = self.folder.clone();
         options.resume = chat.resume.clone();
-        options.program = self.claude_program.clone();
+        options.program = match chat.provider {
+            Provider::Codex => self.codex_program.clone(),
+            _ => self.claude_program.clone(),
+        };
         options.host = self.ollama_host.clone();
+        // A run's workers on a model of Codex's are started with it.
+        options.codex_program = self.codex_program.clone();
         // What was said before, but not what was just said, which is sent.
         options.history = chat.said_before();
         options.leave = self.leave.clone();
+        options.reviewer = matches!(chat.provider, Provider::Claude | Provider::Codex);
         let stands_in = match chat.provider {
-            Provider::Claude => options.program.is_some(),
+            Provider::Claude | Provider::Codex => options.program.is_some(),
             Provider::Ollama => options.host.is_some(),
-            Provider::Orchestrator => options.program.is_some() || options.host.is_some(),
+            Provider::Orchestrator => {
+                options.program.is_some()
+                    || options.host.is_some()
+                    || options.codex_program.is_some()
+            }
         };
         if chat.provider == Provider::Orchestrator {
             options.run = Some(self.run_settings());
@@ -1317,6 +1487,8 @@ impl AssistantPanel {
         // Norma's subagents, on the setup's models, where it says so.
         if chat.provider == Provider::Claude {
             options.agents = self.norma_agents_json();
+        } else if chat.provider == Provider::Codex {
+            options.codex_roles = self.orchestration_setup().codex_roles();
         }
         let id = chat.id;
         if !stands_in && !self.installed {
@@ -1324,6 +1496,7 @@ impl AssistantPanel {
             // not installed.
             return Err(match chat.provider {
                 Provider::Claude => agent::claude::NOT_INSTALLED,
+                Provider::Codex => agent::codex::NOT_INSTALLED,
                 Provider::Ollama => OLLAMA_NOT_ASKED,
                 Provider::Orchestrator => ORCHESTRATOR_NOT_ASKED,
             });
@@ -1331,6 +1504,9 @@ impl AssistantPanel {
         // The session's threads only say that there is news; what the
         // news is, is looked at on the main thread.
         let (woke, woken) = async_channel::bounded(1);
+        if options.provider == Provider::Codex {
+            self.chats[index].codex_hint = subagents::codex_hint(&options.codex_roles);
+        }
         let session = Session::start(options, move || {
             woke.try_send(()).ok();
         });
@@ -1342,7 +1518,10 @@ impl AssistantPanel {
             }
         });
         let chat = &mut self.chats[index];
-        chat.resuming = chat.resume.is_some() && chat.provider == Provider::Claude;
+        // Both keep the conversation themselves, and may no longer have
+        // it: what was said last is said again to one started anew.
+        chat.resuming =
+            chat.resume.is_some() && matches!(chat.provider, Provider::Claude | Provider::Codex);
         chat.session = Some(session);
         chat._woken = Some(woken);
         // What the providers offer, for routing the run's tasks when it is
@@ -1481,10 +1660,7 @@ impl AssistantPanel {
             }
             // A plan, which waits on its card over the message.
             Event::Planned(proposal) => {
-                chat.plan = Some(plan::PlanCard {
-                    proposal,
-                    state: plan::PlanState::Waiting,
-                });
+                chat.plan = Some(plan::PlanCard::new(proposal));
             }
             Event::Started {
                 model,
@@ -1506,9 +1682,11 @@ impl AssistantPanel {
                 }
                 chat.resume = conversation.or(chat.resume.take());
             }
-            Event::Models(models) => {
-                self.claude = Offers::Known(models);
-            }
+            // Of the provider of the conversation, which asked.
+            Event::Models(models) => match chat.provider {
+                Provider::Codex => self.codex = Offers::Known(models),
+                _ => self.claude = Offers::Known(models),
+            },
             // Those of the folder it works in, which one asked away from
             // it does not know.
             Event::Commands(commands) => {
@@ -1532,7 +1710,17 @@ impl AssistantPanel {
                     chat.answer(&request, false);
                     return false;
                 }
-                let at = chat.card(tool, folder.as_deref());
+                let at = chat.card(tool.clone(), folder.as_deref());
+                // What is asked is what is shown: the question's own say
+                // of the tool, which may say more than its use did (Codex
+                // asks apart from using).
+                if let Part::Tool(card) = &mut chat.parts[at]
+                    && card.tool != tool
+                {
+                    card.summary = summary_of(&tool, folder.as_deref()).into();
+                    card.detail = clipped(&tool.detail).into();
+                    card.tool = tool;
+                }
                 // Everything is allowed in the folder (Allow all): answered
                 // here, and the card says that it was.
                 if covered {
@@ -1840,7 +2028,11 @@ impl AssistantPanel {
         };
         // By the name its provider gives it, not the one that stands for
         // whichever is current.
-        let known = match &self.claude {
+        let offers = match chat.provider {
+            Provider::Codex => &self.codex,
+            _ => &self.claude,
+        };
+        let known = match offers {
             Offers::Known(models) => models
                 .iter()
                 .find(|model| model.resolved == *running && model.id != "default"),
@@ -1853,14 +2045,17 @@ impl AssistantPanel {
     /// why it has none.
     fn menu_rows(&self, more: bool) -> Vec<MenuRow> {
         let mut rows = vec![MenuRow::Orchestrator];
-        for provider in Provider::ALL {
-            rows.push(MenuRow::Provider(provider));
+        for provider in Provider::CHAT {
             let offers = match provider {
+                // One that is not set up is not offered.
+                _ if self.is_missing(provider) => continue,
                 Provider::Claude => &self.claude,
                 Provider::Ollama => &self.ollama,
-                // Not among the providers of models.
-                Provider::Orchestrator => continue,
+                Provider::Codex if self.codex_listed() => &self.codex,
+                // Not among the providers of models, or not to be asked.
+                Provider::Codex | Provider::Orchestrator => continue,
             };
+            rows.push(MenuRow::Provider(provider));
             match offers {
                 Offers::Unknown | Offers::Asking => {
                     rows.push(MenuRow::Note(format!("Asking {}…", provider.name())));
@@ -1871,8 +2066,10 @@ impl AssistantPanel {
                 }
                 Offers::Known(models) => {
                     let older = models.iter().any(|model| model.more);
-                    let listed = models.iter().filter(|model| more || !model.more);
-                    rows.extend(listed.cloned().map(MenuRow::Model));
+                    let mut listed: Vec<_> =
+                        models.iter().filter(|model| more || !model.more).collect();
+                    listed.sort_by_cached_key(|model| model.name.to_lowercase());
+                    rows.extend(listed.into_iter().cloned().map(MenuRow::Model));
                     if older && !more {
                         rows.push(MenuRow::More);
                     }
@@ -1885,6 +2082,10 @@ impl AssistantPanel {
     /// Opens the menu of models for the conversation being shown, at
     /// `position`, and asks the providers what they offer.
     pub fn open_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
+        // With no provider set up there is nothing to choose.
+        if self.no_provider() {
+            return;
+        }
         let Some(chat) = self.shown() else {
             return;
         };
@@ -1914,6 +2115,10 @@ impl AssistantPanel {
     /// not known yet, on a background thread: of one started away from
     /// any folder of the user's and ended at once.
     fn ask_claude(&mut self, cx: &mut Context<Self>) {
+        // Not where it is known not to be set up.
+        if self.is_missing(Provider::Claude) {
+            return;
+        }
         let models = matches!(self.claude, Offers::Unknown | Offers::Failed(_));
         let commands = matches!(self.commands, Offers::Unknown | Offers::Failed(_));
         if !models && !commands {
@@ -1955,6 +2160,42 @@ impl AssistantPanel {
                 if this.commands == Offers::Asking {
                     this.commands = commands;
                 }
+                // A plan may wait for what is offered.
+                this.tell_all_run_settings();
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Asks Codex for its models, on a background thread, if they are not
+    /// known: of one started away from any folder of the user's and ended
+    /// at once. Nothing where it may not be asked.
+    fn ask_codex(&mut self, cx: &mut Context<Self>) {
+        if !self.codex_listed() || matches!(self.codex, Offers::Known(_) | Offers::Asking) {
+            return;
+        }
+        self.codex = Offers::Asking;
+        let program = self.codex_program.clone();
+        cx.spawn(async move |this, cx| {
+            let offered = cx
+                .background_spawn(async move { agent::codex::offered(program.as_ref()) })
+                .await;
+            this.update(cx, |this, cx| {
+                // A conversation may have said meanwhile, and its say
+                // stands.
+                if this.codex == Offers::Asking {
+                    this.codex = match offered {
+                        Ok(models) => Offers::Known(models),
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                            Offers::Failed(agent::codex::NOT_INSTALLED.to_string())
+                        }
+                        Err(error) => Offers::Failed(error.to_string()),
+                    };
+                }
+                // A plan may wait for what is offered.
+                this.tell_all_run_settings();
                 cx.notify();
             })
             .ok();
@@ -1963,11 +2204,17 @@ impl AssistantPanel {
     }
 
     /// Asks each provider for its models, on a background thread: Claude
-    /// Code once, Ollama each time, as it may have been started since.
+    /// Code and Codex once, Ollama each time, as it may have been started
+    /// since.
     fn ask_models(&mut self, cx: &mut Context<Self>) {
+        // What was missing may have been set up since, or signed in to
+        // or out of.
+        self.look_again(cx);
+        self.look_for_accounts(cx);
         if matches!(self.claude, Offers::Unknown | Offers::Failed(_)) {
             self.ask_claude(cx);
         }
+        self.ask_codex(cx);
         if self.ollama_host.is_none() && !self.installed {
             self.ollama = Offers::Failed(OLLAMA_NOT_ASKED.to_string());
             return;
@@ -1981,10 +2228,13 @@ impl AssistantPanel {
                 .background_spawn(async move { agent::ollama::models(host.as_deref()) })
                 .await;
             this.update(cx, |this, cx| {
+                this.ollama_answered(models.is_ok(), cx);
                 this.ollama = match models {
                     Ok(models) => Offers::Known(models),
                     Err(why) => Offers::Failed(why),
                 };
+                // A plan may wait for what is offered.
+                this.tell_all_run_settings();
                 cx.notify();
             })
             .ok();
@@ -1995,9 +2245,10 @@ impl AssistantPanel {
     /// Whether the models of both providers are known, or known not to
     /// be had. For tests, which wait for it.
     pub fn models_are_settled(&self) -> bool {
-        [&self.claude, &self.ollama]
-            .iter()
-            .all(|offers| matches!(offers, Offers::Known(_) | Offers::Failed(_)))
+        let settled = |offers: &Offers| matches!(offers, Offers::Known(_) | Offers::Failed(_));
+        settled(&self.claude)
+            && settled(&self.ollama)
+            && (!self.codex_listed() || settled(&self.codex))
     }
 
     /// Goes on with `model` in the conversation being shown. A model of
@@ -2029,6 +2280,8 @@ impl AssistantPanel {
             }
             chat.model = Some(model);
             chat.refused = None;
+            chat.deactivated = false;
+            chat.fix_hint = false;
             let index = self.active;
             self.save(index, cx);
         } else if chat.parts.is_empty() && !chat.busy {
@@ -2040,6 +2293,8 @@ impl AssistantPanel {
             chat.effort = None;
             chat.model = Some(model);
             chat.refused = None;
+            chat.deactivated = false;
+            chat.fix_hint = false;
         } else {
             let chat = self.new_conversation();
             self.chats.push(chat);
@@ -2435,23 +2690,9 @@ impl AssistantPanel {
     /// said yet. It takes a set share of the panel's height and stands
     /// at the bottom of it, so the message under it starts at the same
     /// place whatever is written here, and grows downwards.
-    fn render_welcome(&self, chat: &Chat) -> Div {
+    fn render_welcome(&self, chat: &Chat, cx: &mut Context<Self>) -> Div {
         let theme = theme();
-        let about = match chat.provider {
-            Provider::Claude => {
-                "Claude Code works in the open folder: it reads and changes files and runs \
-                 commands, and asks first where your settings say so."
-            }
-            Provider::Ollama => {
-                "A model on this machine: it sees what you say to it, and nothing of the \
-                 open folder."
-            }
-            Provider::Orchestrator => {
-                "Norma's orchestrator: what you ask is planned, then done in tasks by the \
-                 models set under ORCHESTRATION, each in a copy of the folder."
-            }
-        };
-        div()
+        let welcome = div()
             .h(relative(WELCOME_SHARE))
             .min_h_0()
             .overflow_hidden()
@@ -2462,19 +2703,42 @@ impl AssistantPanel {
             .justify_end()
             .gap_2()
             .px_6()
-            .pb_3()
+            .pb_3();
+        // With no provider set up, what to install.
+        if self.no_provider() {
+            return self.render_no_provider(welcome, cx);
+        }
+        let about = match chat.provider {
+            Provider::Claude => {
+                "Claude Code works in the open folder: it reads and changes files and runs \
+                 commands, and asks first where your settings say so."
+            }
+            Provider::Ollama => {
+                "A model on this machine: it sees what you say to it, and nothing of the \
+                 open folder."
+            }
+            Provider::Codex => {
+                "Codex works in the open folder: it reads and changes files and runs \
+                 commands, and asks first where your settings say so."
+            }
+            Provider::Orchestrator => {
+                "Norma's orchestrator: what you ask is planned, then done in tasks by the \
+                 models set under ORCHESTRATION, each in a copy of the folder."
+            }
+        };
+        welcome
             .child(icon(icons::SPARKLE, theme.accent).size(px(28.)).mb_1())
             .child(
                 div()
-                    .text_size(px(15.))
+                    .text_size(sheet_text(15.))
                     .font_weight(FontWeight::MEDIUM)
                     .child("How can I help?"),
             )
             .child(
                 div()
-                    .max_w(px(300.))
+                    .max_w(px(sheet_height(300.)))
                     .text_color(theme.text_muted)
-                    .text_size(px(12.))
+                    .text_size(sheet_text(12.))
                     .line_height(relative(1.5))
                     .child(about),
             )
@@ -2485,10 +2749,9 @@ impl AssistantPanel {
         div()
             .flex_none()
             .px_3()
-            .flex()
-            .justify_center()
+            .text_center()
             .text_color(theme().text_muted)
-            .text_size(px(11.))
+            .text_size(sheet_text(11.))
             .child("Enter sends · Shift+Enter starts a line · Esc stops")
     }
 
@@ -2980,7 +3243,10 @@ impl AssistantPanel {
         let nothing = chat.message.text().trim().is_empty()
             && chat.attached.is_empty()
             && chat.files.is_empty();
-        let can_send = !chat.busy && !nothing && !reading;
+        // With no provider set up nothing can be sent, and no model
+        // chosen.
+        let none = self.no_provider();
+        let can_send = !chat.busy && !nothing && !reading && !none;
         // With no turn under way and nothing to send, the button stops
         // the agents left at work in the background.
         let stops = chat.busy || (chat.active() && !can_send);
@@ -3206,19 +3472,23 @@ impl AssistantPanel {
             .id("assistant-model")
             .h(px(24.))
             .min_w_0()
-            .max_w(px(220.))
+            .max_w(px(300.))
             .px_2()
             .flex()
             .items_center()
             .gap_1()
             .rounded_md()
-            .cursor_pointer()
             .text_size(px(12.))
             .text_color(theme.text_muted)
-            .hover(|style| style.bg(theme.hover).text_color(theme.text))
-            .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
-                this.open_menu(event.position(), cx);
-            }))
+            .when(!none, |model| {
+                model
+                    .cursor_pointer()
+                    .hover(|style| style.bg(theme.hover).text_color(theme.text))
+                    .on_click(cx.listener(|this, event: &ClickEvent, _, cx| {
+                        this.open_menu(event.position(), cx);
+                    }))
+            })
+            .when(none, |model| model.opacity(0.5))
             .child(icon(icons::SPARKLE, theme.text_muted))
             .child(
                 div()
@@ -3321,8 +3591,10 @@ impl AssistantPanel {
                             .items_center()
                             .gap_1()
                             .child(model)
-                            .children(self.render_effort_button(chat, cx))
-                            .children(self.render_subagents_button(chat, cx)),
+                            // Nothing to tell a provider that is not there.
+                            .children(self.render_effort_button(chat, cx).filter(|_| !none))
+                            .children(self.render_subagents_button(chat, cx).filter(|_| !none))
+                            .children(self.render_review_button(chat, cx).filter(|_| !none)),
                     )
                     .child(
                         div()
@@ -3336,6 +3608,48 @@ impl AssistantPanel {
                             .child(send),
                     ),
             );
+        // That the orchestrator was turned off, just over the message,
+        // with a × that puts it away.
+        let deactivated = chat.deactivated.then(|| {
+            let spot = self.deactivated_button.clone();
+            div()
+                .px_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(theme.text_muted)
+                .child(DEACTIVATED)
+                .child(
+                    div()
+                        .id("deactivated-dismiss")
+                        .relative()
+                        .size(px(16.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.selected))
+                        .child("×")
+                        // Where it is painted, for the test that clicks it.
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    *spot.borrow_mut() = Some(bounds);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.dismiss_deactivated(cx);
+                        })),
+                )
+        });
         // Why something was not taken is over the message; while nothing
         // was said yet it is under it, so the message stays where it is.
         let (over, below) = if chat.parts.is_empty() {
@@ -3353,6 +3667,7 @@ impl AssistantPanel {
             .gap_1p5()
             .children(working)
             .children(over)
+            .children(deactivated)
             .child(field)
             .children(below)
     }
@@ -3499,6 +3814,15 @@ impl AssistantPanel {
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_muted)
                         .child(provider.name())
+                        // Its models are still listed, but it will not
+                        // answer until the user signs in.
+                        .children(self.signed_out(provider).then(|| {
+                            div()
+                                .ml_2()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(theme.warning)
+                                .child(SIGNED_OUT)
+                        }))
                         .into_any_element(),
                     MenuRow::Note(note) => div()
                         .px_3()
@@ -3527,6 +3851,7 @@ impl AssistantPanel {
                         .into_any_element(),
                     MenuRow::Model(model) => {
                         let ticked = current(&model);
+                        let out = self.signed_out(model.provider);
                         let (name, note) = (
                             SharedString::from(model.name.clone()),
                             SharedString::from(model.note.clone()),
@@ -3550,7 +3875,17 @@ impl AssistantPanel {
                             } else {
                                 ""
                             }))
-                            .child(div().flex_none().child(name))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .when(out, |name| {
+                                        name.text_color(theme.text_muted)
+                                            .group_hover(group.clone(), |style| {
+                                                style.text_color(theme.on_accent)
+                                            })
+                                    })
+                                    .child(name),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -3566,7 +3901,7 @@ impl AssistantPanel {
                 });
         let list = div()
             .id("model-menu")
-            .w(px(320.))
+            .w(px(400.))
             // No taller than the window: a long list of models scrolls.
             .max_h(px(most))
             .overflow_y_scroll()
@@ -3606,6 +3941,7 @@ impl Render for AssistantPanel {
         self.drop_stale_search();
         self.apply_pending_reveal();
         self.drop_stale_orchestration(window, cx);
+        self.drop_stale_profile(window, cx);
         self.drop_stale_agent_menu();
         let panel = div()
             .size_full()
@@ -3650,6 +3986,10 @@ impl Render for AssistantPanel {
                 .child(self.render_orchestration(window, cx))
                 .children(menu);
         }
+        // And the profile.
+        if self.shown_profile().is_some() {
+            return panel.child(self.render_profile(window, cx)).children(menu);
+        }
         let Some(chat) = self.shown() else {
             return panel;
         };
@@ -3657,7 +3997,7 @@ impl Render for AssistantPanel {
             // Nothing said yet: the message is in the middle, under what
             // says what it is for, not alone at the bottom.
             return panel
-                .child(self.render_welcome(chat))
+                .child(self.render_welcome(chat, cx))
                 .child(self.render_composer(chat, window, cx))
                 .child(self.render_hint())
                 .child(div().flex_1().min_h_0())
@@ -3726,6 +4066,28 @@ impl Chat {
     /// in one turn are one answer.
     fn said_before(&self) -> Vec<(bool, String)> {
         Self::said(&self.parts[..self.parts.len().saturating_sub(1)])
+    }
+
+    /// Whether what was said before is written over the message being
+    /// sent (`agent::with_earlier`), for a model that was not there: the
+    /// orchestrator's planner always (it starts afresh for each plan);
+    /// Claude Code or Codex when started with nothing of their own to go
+    /// on with (no `resume`) in a conversation a model already answered
+    /// in, as one switched to them from another provider. Never Ollama,
+    /// which is sent what was said as it is (`Options::history`).
+    fn carries_earlier(&self) -> bool {
+        let answered = |chat: &Chat| {
+            chat.parts[..chat.parts.len().saturating_sub(1)]
+                .iter()
+                .any(|part| matches!(part, Part::Answer { .. }))
+        };
+        match self.provider {
+            Provider::Orchestrator => answered(self),
+            Provider::Claude | Provider::Codex => {
+                self.session.is_none() && self.resume.is_none() && answered(self)
+            }
+            Provider::Ollama => false,
+        }
     }
 
     /// What was said in `parts`, a turn each: whether the user said it,
@@ -4255,6 +4617,7 @@ impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let theme = theme();
         div()
+            .max_w(px(280.))
             .px_2()
             .py_1()
             .bg(theme.sidebar)

@@ -252,6 +252,7 @@ impl Wire {
                     output: number(used, "outputTokens").unwrap_or(0),
                     cache_read: number(used, "cacheReadInputTokens").unwrap_or(0),
                     cache_written: number(used, "cacheCreationInputTokens").unwrap_or(0),
+                    ..Use::default()
                 })
                 .collect(),
             (None, Some(used)) => vec![Use {
@@ -260,6 +261,7 @@ impl Wire {
                 output: number(used, "output_tokens").unwrap_or(0),
                 cache_read: number(used, "cache_read_input_tokens").unwrap_or(0),
                 cache_written: number(used, "cache_creation_input_tokens").unwrap_or(0),
+                ..Use::default()
             }],
             (None, None) => return None,
         };
@@ -643,6 +645,7 @@ fn servers(answer: Option<&Value>) -> Vec<Server> {
                     .get("tools")
                     .and_then(Value::as_array)
                     .map_or(0, Vec::len),
+                toggles: true,
             })
         })
         .collect()
@@ -902,8 +905,13 @@ fn command(options: &Options) -> io::Result<Command> {
     if let Some(resume) = &options.resume {
         command.args(["--resume", resume]);
     }
-    if let Some(agents) = &options.agents {
-        command.args(["--agents", agents]);
+    let agents = if options.reviewer {
+        Some(crate::review::claude_agents(options.agents.as_deref()))
+    } else {
+        options.agents.clone()
+    };
+    if let Some(agents) = agents {
+        command.arg("--agents").arg(agents);
     }
     if let Some(folder) = &options.folder {
         command.current_dir(folder);
@@ -929,7 +937,7 @@ fn command(options: &Options) -> io::Result<Command> {
 }
 
 /// Ends the program `pid` and everything it started.
-fn end(pid: u32) {
+pub(crate) fn end(pid: u32) {
     // The program leads a process group of its own, named after it.
     // SAFETY: sending a signal touches no memory of this process.
     #[cfg(unix)]
@@ -1356,6 +1364,7 @@ mod tests {
             output,
             cache_read: read,
             cache_written: written,
+            ..Use::default()
         }
     }
 
@@ -2248,6 +2257,7 @@ echo 'bye' >&2
             source: source.to_string(),
             status: status.to_string(),
             tools,
+            toggles: true,
         };
         assert_eq!(
             heard,

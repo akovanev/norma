@@ -524,6 +524,20 @@ impl Editor {
 
     /// Puts the selected text on the clipboard.
     pub fn copy(&mut self, cx: &mut Context<Self>) {
+        // A preview shown in the active pane: what is selected of it,
+        // nothing of any file.
+        let preview = self
+            .panes
+            .get(self.active_pane)
+            .filter(|pane| {
+                pane.tab()
+                    .is_some_and(|tab| self.preview_by_id(tab.file).is_some())
+            })
+            .map(|pane| pane.id);
+        if let Some(pane) = preview {
+            self.copy_preview(pane, cx);
+            return;
+        }
         if let Some(text) = self.selected_text() {
             cx.write_to_clipboard(ClipboardItem::new_string(text));
         }

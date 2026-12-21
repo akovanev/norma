@@ -7,7 +7,10 @@
 //!
 //! A server can be turned off and on again, or reached again
 //! ([`Change`]): the provider does it, and keeps the choice itself (Claude
-//! Code for the folder it runs in, in its own `~/.claude.json`).
+//! Code for the folder it runs in, in its own `~/.claude.json`). Codex's
+//! can't be turned off or on here ([`Server::toggles`]): Codex offers no
+//! way to do it that keeps to the folder and leaves the rest of the user's
+//! settings as they are.
 
 /// One MCP server, as its provider says it is.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,6 +28,9 @@ pub struct Server {
     pub status: String,
     /// How many tools it gives the model.
     pub tools: usize,
+    /// It can be turned off and on again here (Claude Code's); otherwise
+    /// only reached again and signed in to (Codex's).
+    pub toggles: bool,
 }
 
 /// How a server is doing, as it is shown.
@@ -126,14 +132,19 @@ impl Server {
 
     /// What can be done to it, in the order the buttons are drawn: one
     /// that failed can be reached again, one that waits for it signed in
-    /// to, and every one turned off, or on again once off.
+    /// to, and every one that [`toggles`](Self::toggles) turned off, or on
+    /// again once off.
     pub fn changes(&self) -> Vec<Change> {
-        match self.health() {
+        let mut changes = match self.health() {
             Health::Disabled => vec![Change::Enable],
             Health::Failed => vec![Change::Reconnect, Change::Disable],
             Health::NeedsSignIn => vec![Change::SignIn, Change::Disable],
             _ => vec![Change::Disable],
+        };
+        if !self.toggles {
+            changes.retain(|change| !matches!(change, Change::Enable | Change::Disable));
         }
+        changes
     }
 
     /// The heading it is listed under.
@@ -146,6 +157,7 @@ impl Server {
             "project" => "Project".to_string(),
             "local" => "Local".to_string(),
             "claudeai" => "claude.ai".to_string(),
+            "codex" => "Configured".to_string(),
             other => capitalized(other),
         }
     }
@@ -168,7 +180,7 @@ impl Server {
 /// `/mcp` has them, and those not known last.
 fn rank(heading: &str) -> usize {
     match heading {
-        "User" => 0,
+        "User" | "Configured" => 0,
         "Project" => 1,
         "Local" => 2,
         "claude.ai" => 3,
@@ -242,6 +254,7 @@ mod tests {
             source: if scope == "dynamic" { "plugin" } else { scope }.to_string(),
             status: status.to_string(),
             tools: 0,
+            toggles: true,
         }
     }
 
@@ -318,6 +331,18 @@ mod tests {
         assert_eq!(changes("pending"), [Change::Disable]);
         assert_eq!(changes("failed"), [Change::Reconnect, Change::Disable]);
         assert_eq!(changes("disabled"), [Change::Enable]);
+        // One that can't be turned off and on is only reached again or
+        // signed in to.
+        let fixed = |status: &str| {
+            let mut server = server("a", "codex", status);
+            server.toggles = false;
+            server.changes()
+        };
+        assert!(fixed("connected").is_empty());
+        assert_eq!(fixed("needs-auth"), [Change::SignIn]);
+        assert_eq!(fixed("failed"), [Change::Reconnect]);
+        assert!(fixed("disabled").is_empty());
+        assert_eq!(server("a", "codex", "connected").group(), "Configured");
     }
 
     #[test]

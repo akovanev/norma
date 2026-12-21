@@ -144,6 +144,8 @@ struct Shared {
     whole: bool,
     /// How many tokens the model is given at once ([`Options::context`]).
     context: Option<u32>,
+    /// The most bytes one read gives ([`Options::most_read`]).
+    most_read: Option<usize>,
     /// The models that said they use no tools: they are given none.
     without_tools: Mutex<HashSet<String>>,
     /// What was said so far, as the server is sent it: messages of the
@@ -180,6 +182,13 @@ static USES: AtomicU64 = AtomicU64::new(0);
 /// it has to say something: the last time it is asked, it is given no
 /// tools and told to answer. A look through a project is many uses,
 /// and none of them waits for the user once its tool is allowed.
+/// How long Ollama keeps a worker's model in memory after a request.
+const KEEP_ALIVE: &str = "30m";
+/// What a worker with tools is told, since all it reads is sent again
+/// with every round.
+const SPARING: &str = " Everything you read is sent to the model again in every round, \
+     so prefer search_text with context, and read_file with from_line and lines, \
+     to reading whole files.";
 const MOST_ROUNDS: usize = 100;
 /// What a model is told when it has used its tools that many times.
 const ENOUGH: &str = "(From the editor, not the user: you have used your tools enough for \
@@ -203,6 +212,7 @@ impl Chat {
                 writes: options.writes,
                 whole: options.whole,
                 context: options.context,
+                most_read: options.most_read,
                 without_tools: Mutex::new(HashSet::new()),
                 said: Mutex::new(
                     options
@@ -291,7 +301,7 @@ impl Drop for Chat {
 /// What a model is told of the folder the user works in: its path, and
 /// what it can do there, so that it neither makes up what is in it nor
 /// says it can't look.
-fn system(folder: &Path, tools: bool, writes: bool) -> String {
+fn system(folder: &Path, tools: bool, writes: bool, worker: bool) -> String {
     let can = if tools && writes {
         "You can list its folders, read its files and search them, and \
          change its files (edit_file, write_file, create_file) with your \
@@ -307,8 +317,9 @@ fn system(folder: &Path, tools: bool, writes: bool) -> String {
         "You cannot read its files or run commands: you see only what the \
          user writes to you."
     };
+    let sparing = if tools && worker { SPARING } else { "" };
     format!(
-        "The user is working in the folder {} in Norma, a code editor. {can}",
+        "The user is working in the folder {} in Norma, a code editor. {can}{sparing}",
         folder.display()
     )
 }
@@ -432,7 +443,7 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
         return failed("No folder is open.".to_string());
     };
     let call = match files::prepare(folder, name, arguments, shared.writes) {
-        Ok(call) => call,
+        Ok(call) => call.reading(shared.most_read),
         Err(why) => return failed(why),
     };
     let done = |call: &files::Call| {
@@ -520,7 +531,7 @@ fn ask(
         let messages: Vec<Value> = folder
             .iter()
             .map(
-                |folder| json!({"role": "system", "content": system(folder, tools, shared.writes)}),
+                |folder| json!({"role": "system", "content": system(folder, tools, shared.writes, shared.whole)}),
             )
             .chain(locked(&shared.said).iter().cloned())
             .chain(enough.then(|| json!({"role": "user", "content": ENOUGH})))
@@ -537,6 +548,11 @@ fn ask(
         }
         if let Some(context) = shared.context {
             body["options"] = json!({"num_ctx": context});
+        }
+        if shared.whole {
+            // A worker's model stays in memory between its requests, or
+            // Ollama unloads a large one after five idle minutes.
+            body["keep_alive"] = json!(KEEP_ALIVE);
         }
         let body = body.to_string();
         let connection = http::connect(address).map_err(|error| explain(address, &error))?;
@@ -617,20 +633,28 @@ fn ask(
 }
 
 /// Adds what the last chunk of an answer says it took to what the session
-/// has spent: what was read and written, and how long it took (given in
-/// nanoseconds).
+/// has spent: what was read and written, and how long it took, in all and
+/// in loading the model, reading the prompt and writing (given in
+/// nanoseconds). The totals are said as an `Event::Spent` each time.
 fn count(shared: &Shared, model: &str, done: &Value) {
     let number = |field: &str| done.get(field).and_then(Value::as_u64).unwrap_or(0);
+    let millis = |field: &str| number(field) / 1_000_000;
     let mut spent = locked(&shared.spent);
     spent.add(&Use {
         model: model.to_string(),
         input: number("prompt_eval_count"),
         output: number("eval_count"),
+        load_ms: millis("load_duration"),
+        prompt_ms: millis("prompt_eval_duration"),
+        write_ms: millis("eval_duration"),
         ..Use::default()
     });
-    spent.millis = spent
-        .millis
-        .saturating_add(number("total_duration") / 1_000_000);
+    spent.millis = spent.millis.saturating_add(millis("total_duration"));
+    // The totals so far, said at once: a worker that is cut off before its
+    // turn ends (timed out, stopped) still has what its answers cost.
+    let totals = spent.clone();
+    drop(spent);
+    shared.inbox.push(Event::Spent(totals));
 }
 
 #[cfg(test)]
@@ -724,6 +748,7 @@ mod tests {
                 assert!(said.get("truncate").is_none(), "{said}");
                 assert!(said.get("shift").is_none(), "{said}");
                 assert!(said.get("options").is_none(), "{said}");
+                assert!(said.get("keep_alive").is_none(), "{said}");
                 chunked_head(stream);
                 chunk(stream, "{\"message\":{\"content\":\"Hi\"},\"done\":true}\n");
                 chunk(stream, "");
@@ -731,6 +756,8 @@ mod tests {
             }
             assert_eq!(said["truncate"], false);
             assert_eq!(said["shift"], false);
+            // A worker's model is kept in memory between its requests.
+            assert_eq!(said["keep_alive"], "30m");
             if said["model"] == "sized" {
                 assert_eq!(said["options"]["num_ctx"], 65_536);
             } else {
@@ -871,6 +898,9 @@ mod tests {
                     "prompt_eval_count": 100,
                     "eval_count": 10,
                     "total_duration": 1_500_000_000u64,
+                    "load_duration": 400_000_000u64,
+                    "prompt_eval_duration": 700_000_000u64,
+                    "eval_duration": 300_000_000u64,
                 })
             } else {
                 json!({
@@ -879,6 +909,9 @@ mod tests {
                     "prompt_eval_count": 200,
                     "eval_count": 20,
                     "total_duration": 500_000_000u64,
+                    "load_duration": 100_000_000u64,
+                    "prompt_eval_duration": 250_000_000u64,
+                    "eval_duration": 120_000_000u64,
                 })
             };
             chunk(stream, &format!("{done}\n"));
@@ -894,19 +927,34 @@ mod tests {
                 _ => None,
             })
             .collect();
-        assert_eq!(
-            spent,
-            [Spent {
-                uses: vec![Use {
-                    model: "qwen".to_string(),
-                    input: 300,
-                    output: 30,
-                    ..Use::default()
-                }],
-                millis: 2000,
+        let total = Spent {
+            uses: vec![Use {
+                model: "qwen".to_string(),
+                input: 300,
+                output: 30,
+                // Added up across the two answers.
+                load_ms: 500,
+                prompt_ms: 950,
+                write_ms: 420,
+                ..Use::default()
             }],
-            "{events:?}"
-        );
+            millis: 2000,
+        };
+        // Said after each answer (the totals so far), and once more as the
+        // turn ends.
+        let first = Spent {
+            uses: vec![Use {
+                model: "qwen".to_string(),
+                input: 100,
+                output: 10,
+                load_ms: 400,
+                prompt_ms: 700,
+                write_ms: 300,
+                ..Use::default()
+            }],
+            millis: 1500,
+        };
+        assert_eq!(spent, [first, total.clone(), total], "{events:?}");
         let n = events.len();
         assert!(matches!(events[n - 2], Event::Spent(_)), "{events:?}");
         assert_eq!(events[n - 1], Event::TurnEnded { failure: None });
@@ -1054,6 +1102,25 @@ mod tests {
         session.set_folder(None);
         session.send("and now?", &[]);
         assert_eq!(told(), ("nothing".to_string(), "0".to_string()));
+    }
+
+    #[test]
+    fn only_a_worker_with_tools_is_told_to_read_sparingly() {
+        let folder = Path::new("/project");
+        let sparing = |tools, writes, worker| {
+            system(folder, tools, writes, worker).contains("search_text with context")
+        };
+        assert!(sparing(true, false, true));
+        assert!(sparing(true, true, true));
+        assert!(!sparing(true, false, false));
+        assert!(!sparing(true, true, false));
+        assert!(!sparing(false, false, true));
+        // The names it uses are the tools'.
+        let words = system(folder, true, false, true);
+        assert!(
+            words.contains("read_file with from_line and lines"),
+            "{words}"
+        );
     }
 
     #[test]

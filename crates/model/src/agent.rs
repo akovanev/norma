@@ -2,7 +2,8 @@
 //! what it says and does as it answers.
 //!
 //! Each provider has its own way of talking ([`claude`] is the user's own
-//! Claude Code, a program that is written to and read from; [`ollama`] is
+//! Claude Code, a program that is written to and read from; [`codex`] is
+//! the user's own Codex, a program talked to in JSON-RPC; [`ollama`] is
 //! a server on this machine that is asked over HTTP), and all of them are
 //! heard here as the same [`Event`]s, so that whoever shows a conversation
 //! need not know which it is. What an agent the model started says and
@@ -13,12 +14,17 @@
 //! news; the news is taken on the caller's thread ([`Session::take_events`]).
 //! Nothing here blocks.
 
+pub mod account;
 pub mod agents;
 pub mod claude;
+pub mod codex;
 pub(crate) mod files;
 pub(crate) mod http;
 pub mod ollama;
+pub mod presence;
+pub mod server_config;
 pub mod servers;
+pub mod usage;
 
 use std::{
     collections::HashSet,
@@ -43,27 +49,40 @@ pub enum Provider {
     /// only what is said to it.
     Ollama,
     /// Norma's own orchestrator (`orchestration::run`): what is asked of
-    /// it is planned by one model and done in tasks by the two above,
-    /// each in a copy of the folder. It has no models of its own.
+    /// it is planned by one model and done in tasks by Claude Code and
+    /// Ollama, each in a copy of the folder. It has no models of its own.
     Orchestrator,
+    /// Codex, as the user has it installed and signed in: an agent, which
+    /// reads and changes files and runs commands in the open folder. Not
+    /// one the orchestrator hands work to.
+    Codex,
 }
 
 impl Provider {
-    /// The providers of models, in the order they are listed: not the
-    /// orchestrator, which hands work to these.
+    /// The providers the orchestrator hands work to, in the order they
+    /// are listed in its setup and in the sheet of MCP servers (where
+    /// Codex follows them, where it may be asked).
     pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Ollama];
+
+    /// The providers a conversation can be had with, in the order the
+    /// menu of models lists them: by name.
+    pub const CHAT: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Ollama];
 
     pub fn name(self) -> &'static str {
         match self {
             Provider::Claude => "Claude Code",
             Provider::Ollama => "Ollama",
             Provider::Orchestrator => "Orchestrator",
+            Provider::Codex => "Codex",
         }
     }
 
     /// Whether it works in a folder, and so needs one to be open.
     pub fn needs_folder(self) -> bool {
-        matches!(self, Provider::Claude | Provider::Orchestrator)
+        matches!(
+            self,
+            Provider::Claude | Provider::Orchestrator | Provider::Codex
+        )
     }
 }
 
@@ -273,6 +292,12 @@ pub struct Use {
     pub output: u64,
     pub cache_read: u64,
     pub cache_written: u64,
+    /// Where a model of Ollama's spent its time, in milliseconds, added up
+    /// from its answers: loading the model, reading the prompt, writing.
+    /// Zero for the other providers, which say nothing of it.
+    pub load_ms: u64,
+    pub prompt_ms: u64,
+    pub write_ms: u64,
 }
 
 impl Use {
@@ -314,6 +339,9 @@ impl Spent {
         kept.output = kept.output.saturating_add(more.output);
         kept.cache_read = kept.cache_read.saturating_add(more.cache_read);
         kept.cache_written = kept.cache_written.saturating_add(more.cache_written);
+        kept.load_ms = kept.load_ms.saturating_add(more.load_ms);
+        kept.prompt_ms = kept.prompt_ms.saturating_add(more.prompt_ms);
+        kept.write_ms = kept.write_ms.saturating_add(more.write_ms);
     }
 }
 
@@ -419,6 +447,9 @@ pub struct Options {
     /// The program to run and what to pass it first, instead of the one
     /// that is installed. For tests.
     pub program: Option<(String, Vec<String>)>,
+    /// The same for the Codex a run's workers start, which is not the
+    /// program of the run's own (Claude Code, as its planner). For tests.
+    pub codex_program: Option<(String, Vec<String>)>,
     /// Where the provider's server is, instead of where it usually is.
     pub host: Option<String>,
     /// What was said before, in order, for a provider that keeps nothing
@@ -446,6 +477,10 @@ pub struct Options {
     /// How many tokens a model of Ollama's is given at once (`num_ctx`);
     /// as Ollama has it set without.
     pub context: Option<u32>,
+    /// The most bytes one read of a model of Ollama's gives; `None` is
+    /// the usual 100,000. A run's workers are given less, since all a
+    /// model reads is sent again in every round.
+    pub most_read: Option<usize>,
     /// What the orchestrator hands work out by: the setup, the models
     /// offered, and where its copies go. Only for
     /// [`Provider::Orchestrator`].
@@ -454,6 +489,17 @@ pub struct Options {
     /// (`--agents`), as JSON: Norma's, in a conversation, when the setup
     /// says so (`claude_agents::agents_json`); never a run's workers'.
     pub agents: Option<String>,
+    /// Codex chat roles and optional model overrides.
+    pub codex_roles: Vec<crate::orchestration::CodexRole>,
+    /// The session only looks after the provider's MCP servers, for the
+    /// sheet of them: nothing is said to it. Codex then starts a thread
+    /// it keeps nowhere (`ephemeral`) in the folder, for the servers to
+    /// be started in, asks for no models and takes no turn.
+    pub servers: bool,
+    /// Register Norma’s reviewer in an interactive chat.
+    pub reviewer: bool,
+    /// Start a dedicated Codex review with read-only permissions.
+    pub read_only: bool,
 }
 
 impl Options {
@@ -465,6 +511,7 @@ impl Options {
             folder: None,
             resume: None,
             program: None,
+            codex_program: None,
             host: None,
             history: Vec::new(),
             leave: Leave::default(),
@@ -472,8 +519,13 @@ impl Options {
             tools: None,
             whole: false,
             context: None,
+            most_read: None,
             run: None,
             agents: None,
+            codex_roles: Vec::new(),
+            servers: false,
+            reviewer: false,
+            read_only: false,
         }
     }
 }
@@ -511,6 +563,7 @@ pub(crate) fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 enum Backend {
     Claude(claude::Process),
+    Codex(codex::Process),
     Ollama(ollama::Chat),
     Run(crate::orchestration::run::Run),
 }
@@ -534,6 +587,7 @@ impl Session {
         });
         let backend = match options.provider {
             Provider::Claude => Backend::Claude(claude::Process::start(options, inbox.clone())),
+            Provider::Codex => Backend::Codex(codex::Process::start(options, inbox.clone())),
             Provider::Ollama => Backend::Ollama(ollama::Chat::start(options, inbox.clone())),
             Provider::Orchestrator => Backend::Run(crate::orchestration::run::Run::start(
                 options,
@@ -554,6 +608,7 @@ impl Session {
     pub fn send(&self, text: &str, images: &[Image]) {
         match &self.backend {
             Backend::Claude(process) => process.send(text, images),
+            Backend::Codex(process) => process.send(text, images),
             Backend::Ollama(chat) => chat.send(text, images),
             // What is asked is planned: pictures are not handed on.
             Backend::Run(run) => run.send(text),
@@ -562,10 +617,16 @@ impl Session {
 
     /// Runs the plan the orchestrator made ([`Event::Planned`]), each task
     /// on the model chosen for it in `chosen` (by the task's id), or as
-    /// the setup says. Nothing for another provider.
-    pub fn run(&self, chosen: std::collections::HashMap<String, crate::orchestration::Pick>) {
+    /// the setup says. With `review` the work put together is read by a
+    /// reviewer before it is offered; without, no reviewer is hired and no
+    /// Review block is said. Nothing for another provider.
+    pub fn run(
+        &self,
+        chosen: std::collections::HashMap<String, crate::orchestration::Pick>,
+        review: bool,
+    ) {
         if let Backend::Run(run) = &self.backend {
-            run.run(chosen);
+            run.run(chosen, review);
         }
     }
 
@@ -612,6 +673,7 @@ impl Session {
     pub fn stop(&self) {
         match &self.backend {
             Backend::Claude(process) => process.interrupt(),
+            Backend::Codex(process) => process.interrupt(),
             Backend::Ollama(chat) => chat.stop(),
             Backend::Run(run) => run.stop(),
         }
@@ -621,6 +683,7 @@ impl Session {
     pub fn set_model(&self, id: &str) {
         match &self.backend {
             Backend::Claude(process) => process.set_model(id),
+            Backend::Codex(process) => process.set_model(id),
             Backend::Ollama(chat) => chat.set_model(id),
             Backend::Run(run) => run.set_model(id),
         }
@@ -631,16 +694,19 @@ impl Session {
     pub fn set_effort(&self, effort: Option<&str>) {
         match &self.backend {
             Backend::Claude(process) => process.set_effort(effort),
+            Backend::Codex(process) => process.set_effort(effort),
             Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
 
     /// Asks which MCP servers the provider runs for the model, which it
     /// says as an [`Event::Servers`]. Nothing of a provider that runs
-    /// none (Ollama).
+    /// none (Ollama). Codex says how they are doing in its thread, so it
+    /// is asked of a session started with [`Options::servers`].
     pub fn ask_servers(&self) {
         match &self.backend {
             Backend::Claude(process) => process.ask_servers(),
+            Backend::Codex(process) => process.ask_servers(),
             Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
@@ -648,22 +714,28 @@ impl Session {
     /// Has the provider turn its server `name` on or off, or reach it
     /// again, which it says as an [`Event::ServerChanged`] with the key
     /// given back here (answers come later, and not in order). Claude Code
-    /// keeps a server turned off for the folder it runs in. Nothing of a
+    /// keeps a server turned off for the folder it runs in. Codex reaches
+    /// all of its servers again, whichever is named, turns none off or
+    /// on (it refuses), and signs in at once: where the user signs in is
+    /// said as an [`Event::ServerSignIn`], and that they have, or why
+    /// not, as the [`Event::ServerChanged`] of this key. Nothing of a
     /// provider that runs none (Ollama).
     pub fn change_server(&self, name: &str, change: servers::Change) -> String {
         match &self.backend {
             Backend::Claude(process) => process.change_server(name, change),
+            Backend::Codex(process) => process.change_server(name, change),
             Backend::Ollama(_) | Backend::Run(_) => String::new(),
         }
     }
 
     /// Asks the provider how the user signs in to its server `name`,
     /// which it says as an [`Event::ServerSignIn`], and waits for them to
-    /// have. Nothing of a provider that runs none (Ollama).
+    /// have. Nothing of a provider that runs none (Ollama), nor of Codex,
+    /// which is asked by [`Session::change_server`] alone.
     pub fn sign_in_to_server(&self, name: &str) {
         match &self.backend {
             Backend::Claude(process) => process.sign_in_to_server(name),
-            Backend::Ollama(_) | Backend::Run(_) => {}
+            Backend::Codex(_) | Backend::Ollama(_) | Backend::Run(_) => {}
         }
     }
 
@@ -671,7 +743,7 @@ impl Session {
     /// started again when it changes) that the user works in `folder` now.
     pub fn set_folder(&self, folder: Option<&Path>) {
         match &self.backend {
-            Backend::Claude(_) | Backend::Run(_) => {}
+            Backend::Claude(_) | Backend::Codex(_) | Backend::Run(_) => {}
             Backend::Ollama(chat) => chat.set_folder(folder),
         }
     }
@@ -680,6 +752,7 @@ impl Session {
     pub fn answer(&self, request: &str, allow: bool) {
         match &self.backend {
             Backend::Claude(process) => process.answer(request, allow),
+            Backend::Codex(process) => process.answer(request, allow),
             Backend::Ollama(chat) => chat.answer(request, allow, true),
             Backend::Run(run) => run.answer(request, allow, false),
         }
@@ -691,6 +764,7 @@ impl Session {
     pub fn allow_by_all(&self, request: &str) {
         match &self.backend {
             Backend::Claude(process) => process.answer(request, true),
+            Backend::Codex(process) => process.answer(request, true),
             Backend::Ollama(chat) => chat.answer(request, true, false),
             Backend::Run(run) => run.answer(request, true, true),
         }
@@ -794,6 +868,59 @@ pub fn took(seconds: u64) -> String {
     }
 }
 
+/// The most of what was said before that `with_earlier` carries, in
+/// bytes: the oldest turns are left out past it.
+pub const EARLIER_MOST: usize = 60_000;
+
+/// `text` with what was said before it in the conversation (`earlier`:
+/// whether the user said it, and what) written over it, for a model that
+/// was not there: a conversation switched to another provider, or the
+/// orchestrator's planner, which starts afresh for each plan. With
+/// nothing earlier, `text` as it is. Of what was said, the newest turns
+/// up to `EARLIER_MOST` bytes; one turn longer than that keeps its end.
+pub fn with_earlier(earlier: &[(bool, String)], text: &str) -> String {
+    if earlier.is_empty() {
+        return text.to_string();
+    }
+    let turn = |(mine, said): &(bool, String)| {
+        format!(
+            "**{}:**\n{}",
+            if *mine { "User" } else { "Assistant" },
+            said.trim()
+        )
+    };
+    let mut kept: Vec<String> = Vec::new();
+    let mut size = 0;
+    for said in earlier.iter().rev() {
+        let turn = turn(said);
+        if size + turn.len() > EARLIER_MOST {
+            if kept.is_empty() {
+                // The newest turn alone is too long: its end is kept.
+                let mut from = turn.len() - EARLIER_MOST;
+                while !turn.is_char_boundary(from) {
+                    from += 1;
+                }
+                kept.push(format!("…{}", &turn[from..]));
+            }
+            break;
+        }
+        size += turn.len() + 2;
+        kept.push(turn);
+    }
+    let left_out = kept.len() < earlier.len();
+    kept.reverse();
+    format!(
+        "This conversation went on before you were brought into it. What was said in it{}:\n\n<earlier>\n{}\n</earlier>\n\nGo on from it. The new message:\n\n{}",
+        if left_out {
+            " (its oldest turns left out)"
+        } else {
+            ""
+        },
+        kept.join("\n\n"),
+        text
+    )
+}
+
 /// A count of tokens as it is shown beside an agent: `950`, `12.3k`,
 /// `1.2M`.
 pub fn tokens(count: u64) -> String {
@@ -819,6 +946,44 @@ mod tests {
         assert_eq!(tokens(999_949), "999.9k");
         assert_eq!(tokens(999_950), "1.0M");
         assert_eq!(tokens(1_234_567), "1.2M");
+    }
+
+    #[test]
+    fn what_was_said_before_is_written_over_the_message() {
+        assert_eq!(with_earlier(&[], "Fix it."), "Fix it.");
+        let earlier = [
+            (true, "Review it.".to_string()),
+            (false, " Two problems. \n".to_string()),
+        ];
+        let text = with_earlier(&earlier, "Fix the first.");
+        assert!(
+            text.contains(
+                "<earlier>\n**User:**\nReview it.\n\n**Assistant:**\nTwo problems.\n</earlier>"
+            ),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("The new message:\n\nFix the first."),
+            "{text}"
+        );
+        assert!(!text.contains("left out"), "{text}");
+    }
+
+    #[test]
+    fn the_oldest_turns_are_left_out_past_the_most() {
+        let long = "é".repeat(EARLIER_MOST / 4);
+        let earlier: Vec<(bool, String)> =
+            (0..4).map(|n| (n % 2 == 0, format!("{n}{long}"))).collect();
+        let text = with_earlier(&earlier, "Go on.");
+        assert!(text.contains("(its oldest turns left out)"), "{text}");
+        assert!(!text.contains("\n0é"));
+        assert!(text.contains("\n3é"));
+        // One turn longer than the most keeps its end, on a letter.
+        let one = [(false, format!("start{}end", "é".repeat(EARLIER_MOST)))];
+        let text = with_earlier(&one, "Go on.");
+        assert!(text.contains("end\n</earlier>"));
+        assert!(!text.contains("start"));
+        assert!(text.len() < EARLIER_MOST + 500);
     }
 
     #[test]

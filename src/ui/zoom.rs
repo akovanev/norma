@@ -40,6 +40,27 @@ pub fn conversation_factor() -> f32 {
     font_size() / DEFAULT_FONT_SIZE as f32
 }
 
+/// A text of the sheets (ORCHESTRATION, MCP SERVERS, PROFILE) and of the
+/// welcome that is `size` pixels at the default size of the code font and
+/// 100%: the size of the conversation's own text (the code font's, zoomed)
+/// plus how far `size` is from the default 13, so the main text (13) is the
+/// conversation's and the smaller and larger ones keep their distance from
+/// it. The one place that works those sizes out.
+pub fn sheet_text(size: f32) -> Pixels {
+    px((font_size() + size - DEFAULT_FONT_SIZE as f32).max(MIN_SHEET_TEXT))
+}
+
+/// The height (or width) of something of the sheets that holds text and is
+/// `size` pixels at the default size of the code font and 100%, in whole
+/// pixels: it grows with the conversation's text, as `explorer_height`
+/// does for the sidebar's.
+pub fn sheet_height(size: f32) -> f32 {
+    (size * conversation_factor()).round()
+}
+
+/// The least a text of a sheet is drawn at.
+const MIN_SHEET_TEXT: f32 = 6.;
+
 /// `size` pixels at 100%, zoomed: for what is measured and shaped by
 /// hand, outside any [`Zoomed`].
 pub fn zoomed(size: f32) -> Pixels {

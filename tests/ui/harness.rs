@@ -516,6 +516,16 @@ impl Ui {
         }
     }
 
+    /// The window as drawn now, as pixels, to tell whether something moved;
+    /// `None` where it can't be captured.
+    pub fn pixels(&mut self) -> Option<Vec<u8>> {
+        self.draw();
+        self.cx
+            .capture_screenshot(self.target)
+            .ok()
+            .map(|image| image.into_raw())
+    }
+
     pub fn rows(&mut self) -> Vec<String> {
         self.sidebar(|sidebar, _, _| {
             let rows = sidebar.tree().rows();

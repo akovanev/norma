@@ -33,8 +33,9 @@ use crate::{
     },
 };
 
-/// How wide the button that pushes is.
+/// How wide the buttons that pull and push are.
 const PUSH_WIDTH: f32 = 72.;
+const PULL_WIDTH: f32 = 72.;
 
 /// What is known from git of the open folders.
 #[derive(Default)]
@@ -53,7 +54,7 @@ pub(crate) struct Git {
     /// The repository whose message has, or last had, the keyboard.
     typing_in: Option<PathBuf>,
     /// What is being done that takes a while, in words to show: a commit
-    /// or a push. One at a time.
+    /// or a push or a pull. One at a time.
     busy: Option<&'static str>,
 }
 
@@ -283,7 +284,33 @@ impl Sidebar {
         .detach();
     }
 
-    // ---- Committing and pushing ----
+    /// Stages every file under Changes of the repository at `repo`, or with
+    /// `staged` on takes every file under Staged Changes out of what is
+    /// staged. Does nothing while git is busy.
+    pub fn stage_section(
+        &mut self,
+        repo: usize,
+        staged: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if self.git.busy.is_some() {
+            return;
+        }
+        let Some(status) = self.git.repos.get(repo) else {
+            return;
+        };
+        let root = status.root.clone();
+        let paths: Vec<PathBuf> = if staged {
+            status.staged().map(|entry| entry.path.clone()).collect()
+        } else {
+            status.unstaged().map(|entry| entry.path.clone()).collect()
+        };
+        // `set_staged` adds the old names of staged renames.
+        self.set_staged(root, paths, !staged, window, cx);
+    }
+
+    // ---- Committing, pushing and pulling ----
 
     /// What is typed as the message of the next commit of the repository
     /// at `repo` of the ones known.
@@ -369,6 +396,79 @@ impl Sidebar {
                 this.git.busy = None;
                 if let Err(error) = done {
                     alert("Couldn't push", &error.to_string(), window, cx);
+                }
+                this.refresh_git(cx);
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    /// Brings what the branch follows into it, by fast-forward only (the
+    /// repository at `repo`). A pull rewrites files on disk, so it is
+    /// refused while an open file of the repository has changes that are
+    /// not saved; otherwise the editor's writes to files of the repository
+    /// are held until the pull is done, and the open files are read again
+    /// after it (one typed in meanwhile is not, and its next save finds the
+    /// file changed on disk and asks).
+    pub fn pull(&mut self, repo: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(status) = self.git.repos.get(repo) else {
+            return;
+        };
+        if !status.can_pull() || self.git.busy.is_some() {
+            return;
+        }
+        let root = status.root.clone();
+        let (unsaved, open) = {
+            let editor = self.editor.read(cx);
+            let under = |paths: Vec<PathBuf>| -> Vec<PathBuf> {
+                paths
+                    .into_iter()
+                    .filter(|path| status.contains(path))
+                    .collect()
+            };
+            (under(editor.unsaved_paths()), under(editor.open_paths()))
+        };
+        if !unsaved.is_empty() {
+            let names: Vec<String> = unsaved.iter().map(|path| display_name(path)).collect();
+            alert(
+                "Couldn't pull",
+                &format!(
+                    "These files have changes that are not saved yet: {}. \
+                     Save or close them first.",
+                    names.join(", ")
+                ),
+                window,
+                cx,
+            );
+            return;
+        }
+        // No write of the editor's is to land on what the pull puts there,
+        // neither one that starts now nor one that is going on.
+        let mut held = open.clone();
+        held.push(root.clone());
+        self.editor
+            .update(cx, |editor, _| editor.hold_writes(&held));
+        self.git.busy = Some("Pulling…");
+        cx.notify();
+        let editor = self.editor.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            writes_settled(&editor, &held, cx).await;
+            let done = cx.background_spawn(async move { git::pull(&root) }).await;
+            this.update_in(cx, |this, window, cx| {
+                this.git.busy = None;
+                this.editor.update(cx, |editor, cx| {
+                    // Files with changes typed since are left as they are.
+                    editor.read_again(&open, cx);
+                    editor.release_writes(&held, window, cx);
+                });
+                // New and removed files are in the tree again.
+                for read in this.tree.refresh_all() {
+                    this.load(read, cx);
+                }
+                if let Err(error) = done {
+                    alert("Couldn't pull", &error.to_string(), window, cx);
                 }
                 this.refresh_git(cx);
                 cx.notify();
@@ -925,6 +1025,7 @@ impl Sidebar {
                 let can_commit =
                     idle && takes_all.is_some() && !self.commit_message(repo).trim().is_empty();
                 let can_push = idle && status.is_some_and(RepoStatus::can_push);
+                let can_pull = idle && status.is_some_and(RepoStatus::can_pull);
                 let commit: SharedString = match (self.git.busy, takes_all) {
                     (Some(doing), _) => doing.into(),
                     (None, Some(true)) => "Commit All".into(),
@@ -933,6 +1034,10 @@ impl Sidebar {
                 let push: SharedString = match status.map_or(0, |status| status.ahead) {
                     0 => "Push".into(),
                     ahead => format!("Push ↑{ahead}").into(),
+                };
+                let pull: SharedString = match status.map_or(0, |status| status.behind) {
+                    0 => "Pull".into(),
+                    behind => format!("Pull ↓{behind}").into(),
                 };
                 let button = |id: &'static str, label: SharedString, enabled: bool| {
                     div()
@@ -967,6 +1072,14 @@ impl Sidebar {
                             })),
                     )
                     .child(
+                        button("pull", pull, can_pull)
+                            .w(px(PULL_WIDTH))
+                            .flex_none()
+                            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                                this.pull(repo, window, cx)
+                            })),
+                    )
+                    .child(
                         button("push", push, can_push)
                             .w(px(PUSH_WIDTH))
                             .flex_none()
@@ -975,12 +1088,49 @@ impl Sidebar {
                             })),
                     )
             }
-            GitRow::Section { staged, count, .. } => with_menu(line, cx)
-                .pl_3()
-                .text_size(explorer_text(11.))
-                .text_color(theme.text_muted)
-                .child(if *staged { "STAGED CHANGES" } else { "CHANGES" })
-                .child(SharedString::from(count.to_string())),
+            GitRow::Section {
+                repo,
+                staged,
+                count,
+            } => {
+                let (repo, staged) = (*repo, *staged);
+                let enabled = self.git.busy.is_none();
+                let label = if staged { "Unstage All" } else { "Stage All" };
+                // Nothing to stage, nothing to offer.
+                let all = (*count > 0).then(|| {
+                    div()
+                        .id(("stage-all", repo * 2 + usize::from(staged)))
+                        .flex_none()
+                        .h(px(explorer_height(16.)))
+                        .px_1()
+                        .flex()
+                        .items_center()
+                        .rounded_sm()
+                        .text_size(explorer_text(11.))
+                        .map(|button| {
+                            if enabled {
+                                button
+                                    .text_color(theme.text)
+                                    .cursor_pointer()
+                                    .hover(|style| style.bg(theme.selected))
+                            } else {
+                                button.text_color(theme.text_muted)
+                            }
+                        })
+                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
+                            cx.stop_propagation();
+                            this.stage_section(repo, staged, window, cx);
+                        }))
+                        .child(label)
+                });
+                with_menu(line, cx)
+                    .pl_3()
+                    .text_size(explorer_text(11.))
+                    .text_color(theme.text_muted)
+                    .child(if staged { "STAGED CHANGES" } else { "CHANGES" })
+                    .child(SharedString::from(count.to_string()))
+                    .children(all.map(|all| div().flex_1().flex().justify_end().child(all)))
+            }
             GitRow::File {
                 name,
                 folder,

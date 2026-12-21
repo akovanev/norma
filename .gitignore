@@ -29,5 +29,5 @@ rustc-ice-*.txt
 
 .DS_Store
 
-# Reports written by the model tests (playground/model-test.md)
+# Reports written by the model tests (playground/orchestration/)
 investigations/

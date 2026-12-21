@@ -143,6 +143,7 @@ impl AssistantPanel {
         self.menu = None;
         self.servers = None;
         self.orchestration = None;
+        self.profile = None;
         match &mut self.search {
             Some(sheet) => {
                 sheet.all = all;

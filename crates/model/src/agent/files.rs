@@ -31,6 +31,10 @@ const MOST_LISTED: usize = 500;
 const MOST_FOUND: usize = 100;
 /// The longest line a search shows, in characters.
 const LONGEST_LINE: usize = 200;
+/// The most lines a search shows around each line found.
+const MOST_AROUND: usize = 5;
+/// The fewest lines found that a search with lines around them shows.
+const FEWEST_FOUND: usize = 10;
 
 /// The tools, as a model is told of them (`tools` of Ollama's chat):
 /// with `writes`, those that change files too.
@@ -62,20 +66,24 @@ pub(crate) fn offered(writes: bool) -> Value {
         tool(
             "read_file",
             "Read a text file of the user's project. A long file comes a part at a \
-             time: what it ends with says which line to read on from.",
+             time: what it ends with says which line to read on from. To look at \
+             one place, give from_line and lines rather than reading all of it.",
             json!({
                 "path": path("The file, from the project's folder on."),
                 "from_line": {"type": "integer", "description": "The line to read from, counted from 1. Leave out for the start of the file."},
+                "lines": {"type": "integer", "description": "How many lines to read. Leave out for as much as is given at once."},
             }),
             &["path"],
         ),
         tool(
             "search_text",
             "Find the lines that contain some text, whatever its capitals, \
-             in the files of the user's project.",
+             in the files of the user's project. With context, the lines around \
+             each are shown too, which often saves reading the file.",
             json!({
                 "pattern": {"type": "string", "description": "The text to look for, as it is: not a regular expression."},
                 "path": path("A file or folder to look in, from the project's folder on. Leave out for all of the project."),
+                "context": {"type": "integer", "description": "How many lines to show before and after each line found, at most 5. Leave out for the lines found alone."},
             }),
             &["pattern"],
         ),
@@ -123,9 +131,17 @@ pub(crate) fn offered(writes: bool) -> Value {
 #[derive(Debug, PartialEq, Eq)]
 enum Kind {
     List,
-    /// From this line on, counted from 1.
-    Read(usize),
-    Search(String),
+    /// From the line `from` on, counted from 1; only so many `lines`,
+    /// if said.
+    Read {
+        from: usize,
+        lines: Option<usize>,
+    },
+    /// The lines with `pattern`, and so many lines `around` each.
+    Search {
+        pattern: String,
+        around: usize,
+    },
     /// All of the file's text replaced by this.
     Write(String),
     /// A new file with this text.
@@ -158,6 +174,8 @@ pub(crate) struct Call {
     pub(crate) shown: Value,
     /// What it reaches may hold secrets.
     pub(crate) secret: bool,
+    /// The most bytes a read gives, [`MOST_READ`] unless set.
+    most_read: usize,
 }
 
 /// The names, whatever their capitals, of what holds secrets more often
@@ -225,23 +243,30 @@ pub(crate) fn prepare(
             .map(str::to_string)
             .ok_or_else(|| "No content was given.".to_string())
     };
+    // A number, or one written as text, as models write them.
+    let number = |field: &str| {
+        arguments.get(field).and_then(|given| {
+            given
+                .as_u64()
+                .or_else(|| given.as_str().and_then(|text| text.trim().parse().ok()))
+        })
+    };
     let (kind, title) = match name {
         "list_folder" => (Kind::List, "List"),
         "read_file" => {
-            // A number, or one written as text, as models write them.
-            let from = arguments.get("from_line").and_then(|from| {
-                from.as_u64()
-                    .or_else(|| from.as_str().and_then(|text| text.trim().parse().ok()))
-            });
+            let from = number("from_line");
             let from = from.map_or(1, |from| from.clamp(1, u64::from(u32::MAX)) as usize);
-            (Kind::Read(from), "Read")
+            let lines = number("lines").map(|lines| lines.clamp(1, u64::from(u32::MAX)) as usize);
+            (Kind::Read { from, lines }, "Read")
         }
         "search_text" => {
             let pattern = text("pattern").unwrap_or("");
             if pattern.is_empty() {
                 return Err("No text to look for was given.".to_string());
             }
-            (Kind::Search(pattern.to_string()), "Search")
+            let around = number("context").map_or(0, |around| around.min(MOST_AROUND as u64));
+            let (pattern, around) = (pattern.to_string(), around as usize);
+            (Kind::Search { pattern, around }, "Search")
         }
         "write_file" if writes => (Kind::Write(content()?), "Write"),
         "create_file" if writes => (Kind::Create(content()?), "Create"),
@@ -259,7 +284,7 @@ pub(crate) fn prepare(
         _ => return Err(format!("There is no tool called {name}.")),
     };
     let given = text("path").unwrap_or("");
-    if (matches!(kind, Kind::Read(_)) || kind.changes()) && given.is_empty() {
+    if (matches!(kind, Kind::Read { .. }) || kind.changes()) && given.is_empty() {
         return Err("No file was named.".to_string());
     }
     let root = folder
@@ -302,7 +327,10 @@ pub(crate) fn prepare(
     // so its card draws the text (and an edit as what goes and what
     // comes), all of it, before it is allowed.
     let shown = match &kind {
-        Kind::Search(pattern) => json!({"pattern": pattern, "path": path}),
+        Kind::Search { pattern, around: 0 } => json!({"pattern": pattern, "path": path}),
+        Kind::Search { pattern, around } => {
+            json!({"pattern": pattern, "path": path, "context": around})
+        }
         Kind::Write(content) | Kind::Create(content) => {
             json!({"file_path": path, "content": content})
         }
@@ -310,7 +338,13 @@ pub(crate) fn prepare(
             json!({"file_path": path, "old_string": old, "new_string": new})
         }
         // The start of a file is asked for as it always was.
-        Kind::Read(from) if *from > 1 => json!({"path": path, "from_line": from}),
+        Kind::Read {
+            from,
+            lines: Some(lines),
+        } => json!({"path": path, "from_line": from, "lines": lines}),
+        Kind::Read { from, lines: None } if *from > 1 => {
+            json!({"path": path, "from_line": from})
+        }
         _ => json!({"path": path}),
     };
     Ok(Call {
@@ -320,6 +354,7 @@ pub(crate) fn prepare(
         title,
         shown,
         secret,
+        most_read: MOST_READ,
     })
 }
 
@@ -381,6 +416,12 @@ fn place_new(root: &Path, folder: &Path, given: &str) -> Result<PathBuf, String>
 }
 
 impl Call {
+    /// With a read giving at most `most` bytes (`None`: [`MOST_READ`]).
+    pub(crate) fn reading(mut self, most: Option<usize>) -> Self {
+        self.most_read = most.unwrap_or(MOST_READ).max(1);
+        self
+    }
+
     /// The folder it looks in, with every link followed: what the
     /// user's leave is kept for.
     pub(crate) fn root(&self) -> &Path {
@@ -408,8 +449,10 @@ impl Call {
     pub(crate) fn run(&self) -> Result<String, String> {
         match &self.kind {
             Kind::List => list(&self.target),
-            Kind::Read(from) => read(&self.target, *from),
-            Kind::Search(pattern) => Ok(search(&self.root, &self.target, pattern)),
+            Kind::Read { from, lines } => read(&self.target, *from, *lines, self.most_read),
+            Kind::Search { pattern, around } => {
+                Ok(search(&self.root, &self.target, pattern, *around))
+            }
             Kind::Write(content) => write(&self.target, content),
             Kind::Create(content) => create(&self.target, content),
             Kind::Edit { old, new } => edit(&self.target, old, new),
@@ -525,10 +568,12 @@ fn text_of(file: &Path) -> Result<String, String> {
 }
 
 /// The text of `file` from the line `from` on (counted from 1), at most
-/// [`MOST_READ`] bytes of it, cut between two lines where it can be.
+/// `most` bytes of it (a call's, [`MOST_READ`] unless set), cut between two lines where it can be.
 /// What is cut says which lines these were and where to read on; a part
-/// that does not start the file says which lines it is, too.
-fn read(file: &Path, from: usize) -> Result<String, String> {
+/// that does not start the file says which lines it is, too. With
+/// `count`, no more lines than that, and where to read on if there are
+/// more.
+fn read(file: &Path, from: usize, count: Option<usize>, most: usize) -> Result<String, String> {
     let text = text_of(file)?;
     let lines = text.split_inclusive('\n').count();
     let mut start = 0;
@@ -541,7 +586,32 @@ fn read(file: &Path, from: usize) -> Result<String, String> {
         }
     }
     let rest = &text[start..];
-    if rest.len() <= MOST_READ {
+    // Only so many lines of it, if that was asked.
+    let rest = match count {
+        Some(count) => {
+            let mut end = 0;
+            for _ in 0..count {
+                match rest[end..].find('\n') {
+                    Some(at) => end += at + 1,
+                    None => {
+                        end = rest.len();
+                        break;
+                    }
+                }
+            }
+            &rest[..end]
+        }
+        None => rest,
+    };
+    if rest.len() <= most {
+        // Lines were left out after it: it ends in a line break.
+        if start + rest.len() < text.len() {
+            let last = from + rest.split_inclusive('\n').count() - 1;
+            return Ok(format!(
+                "{rest}… (lines {from} to {last} of {lines}; read on with from_line {})",
+                last + 1
+            ));
+        }
         if from > 1 && !rest.is_empty() {
             let gap = if rest.ends_with('\n') { "" } else { "\n" };
             return Ok(format!("{rest}{gap}… (lines {from} to {lines} of {lines})"));
@@ -551,7 +621,7 @@ fn read(file: &Path, from: usize) -> Result<String, String> {
         }
         return Ok(rest.to_string());
     }
-    let mut end = MOST_READ;
+    let mut end = most;
     while !rest.is_char_boundary(end) {
         end -= 1;
     }
@@ -565,13 +635,48 @@ fn read(file: &Path, from: usize) -> Result<String, String> {
                 last + 1
             ))
         }
-        // One line longer than can be given: only its start.
-        None => Ok(format!(
-            "{}\n… (the first {end} bytes of line {from}, which is too long to read whole; \
-             read on with from_line {})",
-            &rest[..end],
-            from + 1
-        )),
+        // No line ends in what is given. The smaller limit is for cutting
+        // between lines: the first line is given whole if it fits in
+        // `MOST_READ`, and cut only past that.
+        None => {
+            let line = rest.find('\n').map_or(rest.len(), |at| at + 1);
+            let mut cap = most.max(MOST_READ).min(rest.len());
+            while !rest.is_char_boundary(cap) {
+                cap -= 1;
+            }
+            if line <= cap {
+                let given = &rest[..line];
+                if start + line < text.len() {
+                    return Ok(format!(
+                        "{given}… (lines {from} to {from} of {lines}; read on with from_line {})",
+                        from + 1
+                    ));
+                }
+                if from > 1 {
+                    let gap = if given.ends_with('\n') { "" } else { "\n" };
+                    return Ok(format!(
+                        "{given}{gap}… (lines {from} to {lines} of {lines})"
+                    ));
+                }
+                return Ok(given.to_string());
+            }
+            // One line longer than can be given: only its start.
+            if rest[..line].ends_with('\n') && start + line < text.len() {
+                Ok(format!(
+                    "{}\n… (the first {cap} bytes of line {from}, which is too long to read \
+                     whole; read on with from_line {})",
+                    &rest[..cap],
+                    from + 1
+                ))
+            } else {
+                // The file's last line: no line after it to read on from.
+                Ok(format!(
+                    "{}\n… (the first {cap} of the {line} bytes of line {from}, the last line \
+                     of the file, which is too long to read whole)",
+                    &rest[..cap]
+                ))
+            }
+        }
     }
 }
 
@@ -587,7 +692,11 @@ fn no_line(lines: usize, from: usize) -> String {
 /// each named from `root` on. What may hold secrets under a folder is
 /// passed over, and counted: only `within` itself was asked about.
 /// Unless the folder is one that does, which was asked about as such.
-fn search(root: &Path, within: &Path, pattern: &str) -> String {
+/// With `around`, so many lines before and after each are shown too, as
+/// they are indented, `name-12- …` beside the found `name:13: …`, a line
+/// of `--` between places apart; fewer lines are found then, so that no
+/// more is answered than without.
+fn search(root: &Path, within: &Path, pattern: &str, around: usize) -> String {
     let mut passed = 0;
     let all = is_secret(within.strip_prefix(root).unwrap_or(within));
     let files = if within.is_dir() {
@@ -613,6 +722,16 @@ fn search(root: &Path, within: &Path, pattern: &str) -> String {
         vec![within.to_path_buf()]
     };
     let pattern = pattern.to_lowercase();
+    let most = match around {
+        0 => MOST_FOUND,
+        _ => (MOST_FOUND / (2 * around + 1)).max(FEWEST_FOUND),
+    };
+    let cut = |line: &str| {
+        let shown: String = line.chars().take(LONGEST_LINE).collect();
+        let cut = if shown.len() < line.len() { "…" } else { "" };
+        format!("{shown}{cut}")
+    };
+    let mut count = 0;
     let mut found = Vec::new();
     'files: for file in files {
         let Ok(text) = text_of(&file) else {
@@ -623,18 +742,38 @@ fn search(root: &Path, within: &Path, pattern: &str) -> String {
             .unwrap_or(&file)
             .to_string_lossy()
             .replace('\\', "/");
-        for (number, line) in text.lines().enumerate() {
-            if !line.to_lowercase().contains(&pattern) {
-                continue;
-            }
-            if found.len() == MOST_FOUND {
+        let lines: Vec<&str> = text.lines().collect();
+        let hits: Vec<usize> = (0..lines.len())
+            .filter(|&at| lines[at].to_lowercase().contains(&pattern))
+            .collect();
+        // The first line of the file not shown yet.
+        let mut next = 0;
+        for (place, &hit) in hits.iter().enumerate() {
+            if count == most {
                 found.push("… and more".to_string());
                 break 'files;
             }
-            let line = line.trim();
-            let shown: String = line.chars().take(LONGEST_LINE).collect();
-            let cut = if shown.len() < line.len() { "…" } else { "" };
-            found.push(format!("{name}:{}: {shown}{cut}", number + 1));
+            count += 1;
+            if around == 0 {
+                found.push(format!("{name}:{}: {}", hit + 1, cut(lines[hit].trim())));
+                continue;
+            }
+            let first = hit.saturating_sub(around).max(next);
+            if !found.is_empty() && (place == 0 || first > next) {
+                found.push("--".to_string());
+            }
+            let beside = |at: usize| format!("{name}-{}- {}", at + 1, cut(lines[at].trim_end()));
+            found.extend((first..hit).map(beside));
+            found.push(format!(
+                "{name}:{}: {}",
+                hit + 1,
+                cut(lines[hit].trim_end())
+            ));
+            // What follows it, as far as the next line found.
+            let until = hits.get(place + 1).copied().unwrap_or(lines.len());
+            let until = until.min(hit + 1 + around);
+            found.extend((hit + 1..until).map(beside));
+            next = until;
         }
     }
     if found.is_empty() {
@@ -676,6 +815,92 @@ pub(crate) mod tests {
     /// Uses a tool that may change files.
     fn change(folder: &Path, name: &str, arguments: Value) -> Result<String, String> {
         prepare(folder, name, &arguments, true)?.run()
+    }
+
+    /// A part of a file is read by its lines, and a search shows the
+    /// lines around what it found: a place is looked at without reading
+    /// all of its file.
+    #[test]
+    fn a_place_is_looked_at_without_reading_the_file() {
+        let dir = project("a-place");
+        let root = dir.join("project");
+        let text: String = (1..=30).map(|line| format!("  líne {line}\n")).collect();
+        fs::write(root.join("src/many.rs"), &text).unwrap();
+        let read = |arguments: Value| run(&root, "read_file", arguments).unwrap();
+        // So many lines, and where to read on.
+        assert_eq!(
+            read(json!({"path": "src/many.rs", "from_line": 4, "lines": 2})),
+            "  líne 4\n  líne 5\n… (lines 4 to 5 of 30; read on with from_line 6)"
+        );
+        assert_eq!(
+            read(json!({"path": "src/many.rs", "lines": "1"})),
+            "  líne 1\n… (lines 1 to 1 of 30; read on with from_line 2)"
+        );
+        // To the end, as without a count.
+        assert_eq!(
+            read(json!({"path": "src/many.rs", "from_line": 29, "lines": 9})),
+            read(json!({"path": "src/many.rs", "from_line": 29}))
+        );
+        assert_eq!(read(json!({"path": "src/many.rs", "lines": 30})), text);
+        assert_eq!(
+            read(json!({"path": "src/many.rs", "lines": 0})),
+            read(json!({"path": "src/many.rs", "lines": 1}))
+        );
+        // What is asked is what is shown.
+        let call = prepare(
+            &root,
+            "read_file",
+            &json!({"path": "src/many.rs", "lines": 3}),
+            false,
+        );
+        assert_eq!(call.unwrap().shown["lines"], 3);
+
+        // Without context a search is as it always was.
+        let search = |arguments: Value| run(&root, "search_text", arguments).unwrap();
+        assert_eq!(
+            search(json!({"pattern": "LÍNE 7", "path": "src/many.rs"})),
+            "src/many.rs:7: líne 7"
+        );
+        assert_eq!(
+            search(json!({"pattern": "líne 7", "path": "src/many.rs", "context": 0})),
+            "src/many.rs:7: líne 7"
+        );
+        // With it, the lines around, as they are indented.
+        assert_eq!(
+            search(json!({"pattern": "líne 7", "path": "src/many.rs", "context": 1})),
+            "src/many.rs-6-   líne 6\nsrc/many.rs:7:   líne 7\nsrc/many.rs-8-   líne 8"
+        );
+        // Places that touch are one, places apart have a line between,
+        // and nothing is shown twice or past either end of the file.
+        assert_eq!(
+            search(json!({"pattern": "líne 1", "path": "src/many.rs", "context": "1"}))
+                .lines()
+                .take(6)
+                .collect::<Vec<_>>(),
+            [
+                "src/many.rs:1:   líne 1",
+                "src/many.rs-2-   líne 2",
+                "--",
+                "src/many.rs-9-   líne 9",
+                "src/many.rs:10:   líne 10",
+                "src/many.rs:11:   líne 11",
+            ]
+        );
+        let last = search(json!({"pattern": "líne 30", "path": "src/many.rs", "context": 99}));
+        assert_eq!(last.lines().count(), 1 + MOST_AROUND);
+        assert!(last.ends_with("src/many.rs:30:   líne 30"));
+        // Fewer are found with lines around them, and it says so.
+        fs::write(root.join("many.txt"), "word\n".repeat(MOST_FOUND)).unwrap();
+        let found = search(json!({"pattern": "word", "path": "many.txt", "context": 2}));
+        assert_eq!(found.lines().count(), MOST_FOUND / 5 + 1);
+        assert!(found.ends_with("… and more"));
+        let call = prepare(
+            &root,
+            "search_text",
+            &json!({"pattern": "a", "context": 9}),
+            false,
+        );
+        assert_eq!(call.unwrap().shown["context"], MOST_AROUND);
     }
 
     #[test]
@@ -941,11 +1166,91 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_worker_reads_less_at_once() {
+        let dir = project("worker-read");
+        let root = dir.join("project");
+        let line = "a line of words\n";
+        let all = MOST_READ / line.len() * 2;
+        fs::write(root.join("lines.txt"), line.repeat(all)).unwrap();
+        let read = |most: Option<usize>| {
+            prepare(&root, "read_file", &json!({"path": "lines.txt"}), false)
+                .unwrap()
+                .reading(most)
+                .run()
+                .unwrap()
+        };
+        // Whole lines under the most, and where to read on.
+        let given = 32_000 / line.len();
+        let small = read(Some(32_000));
+        assert!(small.len() <= 32_000 + 100, "{}", small.len());
+        assert!(small.starts_with(line));
+        assert!(small.ends_with(&format!(
+            "a line of words\n… (lines 1 to {given} of {all}; read on with from_line {})",
+            given + 1
+        )));
+        // Without one, as before: 100,000.
+        let given = MOST_READ / line.len();
+        assert!(read(None).ends_with(&format!(
+            "a line of words\n… (lines 1 to {given} of {all}; read on with from_line {})",
+            given + 1
+        )));
+    }
+
+    #[test]
+    fn a_worker_reads_a_long_line_whole() {
+        let dir = project("worker-long-line");
+        let root = dir.join("project");
+        let read = |name: &str| {
+            prepare(&root, "read_file", &json!({"path": name}), false)
+                .unwrap()
+                .reading(Some(32_000))
+                .run()
+                .unwrap()
+        };
+        // One line of 50,000 bytes fits in MOST_READ: whole.
+        let line = "x".repeat(50_000);
+        fs::write(root.join("one.json"), &line).unwrap();
+        assert_eq!(read("one.json"), line);
+        // With more lines after it: whole, and where to read on.
+        fs::write(root.join("two.json"), format!("{line}\nnext\n")).unwrap();
+        assert_eq!(
+            read("two.json"),
+            format!("{line}\n… (lines 1 to 1 of 2; read on with from_line 2)")
+        );
+        // 150,000 bytes: cut at 100,000, and no line past the end is named.
+        let long = "y".repeat(150_000);
+        fs::write(root.join("long.json"), &long).unwrap();
+        let text = read("long.json");
+        assert_eq!(
+            text,
+            format!(
+                "{}\n… (the first 100000 of the 150000 bytes of line 1, the last line of the \
+                 file, which is too long to read whole)",
+                &long[..100_000]
+            )
+        );
+        assert!(!text.contains("from_line"));
+    }
+
+    #[test]
     fn a_long_file_is_cut_between_characters() {
         let dir = project("long");
         let root = dir.join("project");
         fs::write(root.join("long.txt"), "é".repeat(MOST_READ)).unwrap();
         let read = run(&root, "read_file", json!({"path": "long.txt"})).unwrap();
+        // The file's only line: no line 2 to read on from.
+        assert!(read.ends_with(&format!(
+            "\n… (the first {MOST_READ} of the {} bytes of line 1, the last line of the \
+             file, which is too long to read whole)",
+            "é".len() * MOST_READ
+        )));
+        // Not the last line: read on from the next.
+        fs::write(
+            root.join("two.txt"),
+            format!("{}\nnext\n", "é".repeat(MOST_READ)),
+        )
+        .unwrap();
+        let read = run(&root, "read_file", json!({"path": "two.txt"})).unwrap();
         assert!(read.ends_with(&format!(
             "\n… (the first {MOST_READ} bytes of line 1, which is too long to read whole; \
              read on with from_line 2)"

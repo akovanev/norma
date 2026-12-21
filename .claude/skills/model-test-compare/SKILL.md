@@ -1,6 +1,6 @@
 ---
 name: model-test-compare
-description: Compare runs of the model test made with different models or on different dates (their reports and exported conversations in investigations/), and write the comparison to investigations/. Use when the user types /model-test-compare, with report files (for example /model-test-compare @investigations/2026-12-20-run1-opus.md @investigations/2026-12-21-run2-orchestrator.md) or none for every report there.
+description: Compare runs of the model test made with different models or on different dates (their reports and exported conversations in investigations/), and write the comparison to investigations/. Use when the user types /model-test-compare, with report files (for example /model-test-compare @investigations/2026-12-20-run1-opus.md @investigations/2026-12-21-run2-orchestrator.md; run 3's is `<date>-run3-codex.md`) or none for every report there.
 ---
 
 # Compare runs of the model test
@@ -11,7 +11,7 @@ runs' reports. Every `@` on a path is dropped. With no arguments, every
 and no code. Do not run it inside a run's own conversation.
 
 The shape is that of `investigations/2026-12-20-comparison.md` (if it is
-there) and `playground/model-test-experiment-result.md`.
+there) and `playground/orchestration/model-test-experiment-result.md`.
 
 ## Steps
 
@@ -27,7 +27,9 @@ there) and `playground/model-test-experiment-result.md`.
    findings matched across the reports by rule, file and line (within 2),
    split into those every run has and those only some have. If it says a
    report or a conversation is missing, say which and stop, or go on without
-   the figures if the user asks. It needs at least two reports to compare;
+   the figures if the user asks. Run 3 (Codex) is just one more report, with its exported conversation
+   `<date>-run3-chat.md` beside it; its figures are exact, from Codex's own
+   record. It needs at least two reports to compare;
    with one, say so and stop.
 
 2. For each finding only some runs have, read the code at that place (and
@@ -38,11 +40,11 @@ there) and `playground/model-test-experiment-result.md`.
    CLAUDE.md). Change no code.
 
 3. Write `investigations/<today>-compare-<short names>.md`, today's date and
-   short names such as `run1-opus-vs-run2-qwen4` (made from the reports'
+   short names such as `run1-opus-vs-run2-qwen4` or `run1-opus-vs-run2-norma-vs-run3-codex` (made from the reports'
    names; replaced if it is there), with:
    - a title and the date, and the files taken;
-   - a table of runs: models, Claude tokens, local tokens (a model that is
-     not Claude's), time, findings by confidence and by rule (from the
+   - a table of runs: models, Claude tokens, other tokens (a model that is
+     not Claude's: Ollama's local ones, Codex's GPT, each said apart), time, findings by confidence and by rule (from the
      script's table; keep the figures as the Figures say them, and say which
      are exact and which are rounded);
    - findings every run has, with whether each is real;

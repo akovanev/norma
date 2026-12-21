@@ -21,6 +21,7 @@ NORMA_UI_ONLY=assistant cargo test --test ui   # only scenarios named so
 cargo clippy --all-targets        # must be clean
 cargo fmt
 scripts/bundle.sh [--install]     # macOS: target/release/Norma.app
+scripts/model-test.sh [--yes] [step...]   # the model test from a terminal
 ```
 
 Run `cargo fmt`, `cargo clippy --all-targets`, `cargo test` and
@@ -98,8 +99,12 @@ both (`default-members`).
     unset or out of range, so a file from before them reads 13), kept
     in a JSON file between runs.
   - `git.rs` — what git says of a folder: runs the `git` program
-    (`status --porcelain=v2`), and stages, unstages, discards, commits
-    and pushes; and the text git keeps of a file, staged or committed
+    (`status --porcelain=v2`), and stages, unstages, discards, commits,
+    pushes and pulls (`pull`: `pull --ff-only --no-rebase`, so never a
+    merge commit or a rebase, whatever git is set to; a branch that
+    follows none is refused with a plain error, `RepoStatus::can_pull`
+    says whether one does; what git says when it can't fast-forward is
+    the error); and the text git keeps of a file, staged or committed
     (`file_text`, through `cat-file --batch`), and of the file on disk
     (`working_text`); and, for a run's copies, a snapshot of a work tree
     as it is (`snapshot`: `stash create`, kept nowhere; the commit
@@ -129,13 +134,50 @@ both (`default-members`).
     once (the same folders in another order are the same). Kept in
     `recent.json` beside the settings; `Store` writes it, newest turn
     wins. Blocking.
+  - `agent/presence.rs` — whether each provider is set up on this
+    machine (`Presence`: Unknown, There, Missing; `Presences`): Claude
+    Code and Codex by their programs found where Norma looks
+    (`claude::find`, `codex::find`), never started; Ollama by its
+    server answering for its models (`ollama`, which hands the models
+    on). `look` does all three. Blocking.
+  - `agent/account.rs` — whether the user is signed in to a provider on
+    this machine (`Signed`: Unknown, In with an `Account`, Out;
+    `Accounts`), as its own program says: `claude auth status --json`
+    (`read_claude`: `loggedIn` whatever the exit code, and of the rest
+    only `authMethod`, `email`, `subscriptionType`) and `codex login
+    status` (`read_codex`: signed in if it ended well, signed out if it
+    says "Not logged in", and only whether by ChatGPT or a key, never
+    the key). Run in the temp folder, given 10 s, no conversation
+    started; what is not understood is Unknown. Ollama has no account.
+    `look` asks both that are installed. Blocking.
+  - `agent/usage.rs` — how much of their limits the user has used with
+    a provider (`Limit`: a label, `used_percent`, `resets` in words and,
+    for Codex, `resets_at`; `Usage`: Unknown, Known, Unavailable with
+    why; `Usages`), as its own program says, run in the temp folder,
+    given 20 s, nothing spent: Claude Code's `/usage`, sent as a message
+    in its streaming JSON, which it answers itself (`read_claude_usage`:
+    the lines `Current …: N% used`, their label as written and what
+    follows `resets`; none is Unavailable with the first line), and
+    Codex's `account/rateLimits/read` of `app-server` after `initialize`
+    (`read_codex_limits`: the buckets of `rateLimitsByLimitId`, named
+    when there are several, else `rateLimits`; each `primary` and
+    `secondary` window named from its minutes by `window_label`, 300
+    `5h`, 10080 `week`, 28 to 31 days `month`, else hours or days;
+    `accountId` never read). No credentials read, no provider's API
+    called. `look_one`, and `look`, both at once. Blocking.
   - `orchestration.rs` — how the orchestrator hands out work (see
     `docs/orchestration/orchestrator-plan.md`; no conversation runs it yet): for each kind of
     work (`Work`: planner, simple, look, medium, hard, integrator) a
-    default and a fallback model (`Slot`: as Norma starts it, none, or
-    a `Pick` of either provider), and how many tasks of each provider
-    run at once (1 to 8; 3 for Claude Code and 1 for Ollama as it
-    starts), and how many minutes a model of Ollama's is given for one
+    default and a fallback model (`Slot`: none, which every place
+    starts with and `Setup::set` keeps as `Start`, or a `Pick` of any
+    of the three providers, with how hard it is to
+    think: `effort`, one of the levels the model listed, none as its
+    provider has it; written as `"effort"` only when set, so an older
+    file reads as before; `Pick::same_model` is the model whatever the
+    effort, which `route`, `resolve` and the menus' ticks go by, while
+    `==` takes the effort too, so a change of effort alone is kept), and how many tasks of each
+    provider run at once (1 to 8; 3 for Claude Code and 1 for Ollama
+    and for Codex as it starts; Codex's is kept as `at_once.codex`), and how many minutes a model of Ollama's is given for one
     piece of work (`ollama_minutes`, 5 to 240, 20 as it starts or when
     unset; kept in seconds so a test need not wait a minute), and how
     many tokens it is given at once (`ollama_context`, in thousands,
@@ -145,15 +187,19 @@ both (`default-members`).
     and whether a conversation of Claude Code's is given Norma's
     subagents (`claude_agents`, off as it starts, kept only when on),
     and the model of each (`agent_slot`, `resolve_agent`, kept as
-    `agent_models`: by `AGENT_KINDS`, simple, look, medium, hard, as
-    Norma starts it `haiku`, `haiku`, `sonnet`, `opus`, not given, or a
-    model of Claude Code's only; apart from the places of a run).
-    What is
-    not set is worked out from the models offered when
-    asked (`Setup::resolve`): Claude Code's own names `opus`, `sonnet`,
-    `haiku`, which it takes whatever it offers, and Ollama's first newer
-    model (by name). Kept in `orchestration.json` beside the settings,
-    only what was set; `Store` writes it, newest turn wins. Whatever the
+    `agent_models`: by `AGENT_KINDS`, simple, look, medium, hard, review, as
+    inherited from the chat by default, not given, or pinned to a Claude
+    Code model; apart from the places of a run).
+    **Every place of a run starts with no model** (`Setup::resolve`
+    is the model chosen or none, whatever is offered;
+    `a_setup_never_touched_has_no_models`): nothing is worked out from
+    what the providers offer, so a run with nothing set has only the
+    conversation's own model to plan with and no model for its tasks.
+    Claude Code's and Codex's subagents start as inherited from the
+    chat; Claude Code's are none without it.
+    Kept in `orchestration.json` beside the settings,
+    only what was set (a place set to none is not written; a `null`
+    from an older file reads as none); `Store` writes it, newest turn wins. Whatever the
     file, an answer, not a panic. Blocking.
     `orchestration/plan.rs` is a plan the planner makes (`Plan`: a
     summary and at most `MOST_TASKS`, 12, `Task`s, each an id, a title,
@@ -212,7 +258,9 @@ both (`default-members`).
     each once, and `passed`): the task's own choice or the default of
     its kind, then the fallback of its kind; a model whose provider is
     not there or no longer offers it is passed over at once, one whose
-    provider's models are not known yet is kept.
+    provider's models are not known yet is kept; a choice that can't be
+    asked (the conversation's planner of Claude Code's where Claude Code
+    is missing) is passed over for the default of its kind.
     `orchestration/schedule.rs` is which tasks may start (`Schedule`, a table of
     `State`s, no threads, no clock): `start_ready` marks running those
     whose needs are done, in the plan's order, while fewer of their
@@ -234,7 +282,9 @@ both (`default-members`).
     `plan::prompt`; its last words are read as a plan, the fallback
     asked if they are none, and the plan said (`Said`, then
     `Event::Planned(Proposal)`: the plan and each task's `Route`) before
-    the turn ends. `Session::run(chosen)` begins a turn of its own
+    the turn ends. A plan no model can make ends the turn at once,
+    saying to choose one for the conversation or for Planner in
+    ORCHESTRATION. `Session::run(chosen)` begins a turn of its own
     (`Started`), takes the folder (`Room::open`; a plan not run for want
     of a repository waits), and hands out tasks (`Schedule`), each to a
     worker in a copy made with the patches of all it needs, told the
@@ -253,6 +303,11 @@ both (`default-members`).
     model takes at once** (`worker_options`: `Options::whole`, and
     `Options::context` from the setup), which fails its work, so it
     goes to the next model; a conversation is sent as it always was.
+    **A worker thinks as hard as its place's `Pick::effort` says**
+    (`worker_options`: `Options::effort`, Claude Code's `--effort` and
+    Codex's `effort` with each `turn/start`; never Ollama's); the
+    conversation's planner, named by its id alone, takes the effort of
+    the Planner's default where it is that model (`route`).
     When nothing
     is left to start, what each task came to is said and the work is put
     together (`put_together`). A task's patch carries the files its plan
@@ -268,6 +323,26 @@ both (`default-members`).
     (`restore_tree` to the tree noted before it) and its fallback asked,
     else what collided stays left out; a refusal (a question denied) and
     Stop undo it too, with no fallback.
+    **A run reviews only when the chat's Review switch is on at Run**
+    (`Session::run(chosen, review)`, kept as `Working::review`, decided
+    at Run for that run alone; `offer` looks at it first): the patch put
+    together is then read by a reviewer (the route of `Work::Review`,
+    agent `planN-review`) told `review::INSTRUCTIONS` and
+    `review::TABLE_INSTRUCTIONS`, and exactly one block
+    `planN-review-findings` is said before `Event::Changed`, whatever
+    way the review ended: the reviewer's own table (`review::TABLE_HEADER`:
+    `# | Severity | Location | Finding | Impact`), or a one-row status
+    table (`review::status_table`: nothing changed, no Review model, an
+    unreadable diff, a failed or denied reviewer, Stop), or, where the
+    reviewer's words have no table, a row saying it did not answer in
+    that format followed by its words. `review::findings` counts the
+    rows of the last table whose severity is not none (`—`, `-`,
+    empty), a reply with no table counts one, a status table none;
+    that count is `Changes::findings`. **With the switch off no reviewer
+    is hired, no `planN-review-findings` block is said, and
+    `Changes::findings` is 0**: `Event::Changed` is said at once. The
+    Spent table is said either way (`end_turn`), with the reviewer's row
+    when it ran.
     Then the changes are said as `Event::Changed` and the turn ends; the copies are kept until another plan, `discard` or the
     session's end. **A worker on a model of Ollama's that takes longer
     than the setup gives it has failed** (`time_out`, "It took more
@@ -290,7 +365,10 @@ both (`default-members`).
     for each model of each worker: its agent's id with the task's title,
     the model, the tokens as `1.2k (in 1.0k, out 200)` with `cache …`
     if any were read or written, and its time on its first row (`—`
-    for one that said nothing spent); the planner first, then the tasks
+    for one that said nothing spent), and for a model of Ollama's, after
+    its time, where it went (`where_time_went`: `load 12s · prompt 1.2M
+    in 8m 03s (2.5k/s) · write 10k in 3m 10s (52/s)`, a part that is
+    zero left out, a time under a second in milliseconds, `950ms`; the export copies the table as it is); the planner first, then the tasks
     in the plan's order with every try, then the integrator. Under it
     `**By model:** … — **all** … in <time>`, the time since the turn
     began. Nothing is said if no worker was hired. A worker's words are kept by block, in order,
@@ -313,7 +391,9 @@ both (`default-members`).
     how long a turn
     took as it is shown (`took`: `12s`, `1m 05s`, `1h 02m`).
     `Event::Spent(Spent)` is what the session has spent so far, its
-    totals, not what one turn cost: sent before each `Event::TurnEnded`,
+    totals, not what one turn cost: sent before each `Event::TurnEnded`
+    (Ollama's also after each answer of a turn, so a worker cut off
+    mid-turn still has what its finished answers spent),
     so whoever hears it keeps the latest and never adds them up. `Spent`
     is a `Use` for each model (input, output, cache read, cache written,
     `total()`), kept in the order of the models' names, and `millis`.
@@ -330,23 +410,72 @@ both (`default-members`).
     each `result`'s `modelUsage` added up (or its `usage`, named by the
     session's model, when there is no `modelUsage`), and its
     `duration_ms`: right only if those are of the one turn, which was
-    not checked against the real Claude Code. `agent/ollama.rs` is the
+    not checked against the real Claude Code. `agent/codex.rs` (and
+    `agent/codex/tests.rs`) is the user's own Codex: `codex app-server`
+    (found on the path, then where installers put it, then inside
+    `/Applications/Codex.app` on macOS), talked to in JSON-RPC, a
+    message a line each way. All of the talk is `Talk`, data that writes
+    nothing itself (`Do`: a line to write, an event to say, the end), so
+    it is tried without a program: `initialize`, then `model/list`
+    (page after page; what Codex hides is left out) and `thread/start`
+    in the folder, or `thread/resume` by the thread's id, which is
+    `Event::Started`'s conversation; a thread it no longer has ends the
+    session with why (`Event::Ended`), and the panel goes on in a new
+    one as it does for Claude Code. Each message is a `turn/start`
+    (with the model and effort chosen, and pictures as data URLs), sent
+    once the thread is there and the last turn ended; Stop is
+    `turn/interrupt`, sent once the turn's id is known. The words come
+    in pieces and whole (`item/agentMessage/delta`, `item/completed`,
+    a block `codex-<item>`); a command is shown as Bash, a change of
+    files as Edit with its diff, kept by item for the leave it asks,
+    which does not say it. Neither the approval policy nor the sandbox
+    is ever set: they are the user's (with nothing set, `on-request`
+    and a sandbox that only reads). `item/commandExecution/
+    requestApproval` and `item/fileChange/requestApproval` are
+    `Event::Asked`, answered `accept` or `decline` by the id Codex
+    gave, never for the session; `serverRequest/resolved` withdraws
+    one; every other request of Codex's is refused with an error. What
+    is said of another thread (an agent's) is passed over. What it
+    spent is `thread/tokenUsage/updated`'s totals, by what is new since
+    the last, given to the model the turn ran on, said before each
+    turn's end (`inputTokens` taken to hold `cachedInputTokens`, not
+    checked). Its MCP servers are asked of a session started with
+    `Options::servers`: an ephemeral `thread/start` in the folder (no
+    models, no turn), then `mcpServerStatus/list` in it (`detail:
+    toolsAndAuthOnly`, by pages), read for the name, `pluginId`,
+    `runtimeStatus`/`authStatus` and how many tools, never `httpUrl`,
+    `httpOrigin`, `serverInfo` or what `toolsError` says; Reconnect is
+    `config/mcpServer/reload` (all of them, whichever is named); Sign
+    in is `mcpServer/oauth/login` (`SignIn::hears`), done once
+    `mcpServer/oauthLogin/completed` says so and the servers are
+    reloaded; Connect and Disconnect are refused.
+    `offered` asks for the models alone, of one started in
+    the temp folder and ended at once. `agent/ollama.rs` is the
     models Ollama keeps on this machine, asked over HTTP by
     `agent/http.rs` (one request a connection, no TLS); what it spent is
     `prompt_eval_count` and `eval_count` of each answer's last chunk
-    added up, and `total_duration`, said when a turn fails or is
-    stopped too. With `Options::whole` it is sent `truncate` and
+    added up, and `total_duration`, `load_duration`,
+    `prompt_eval_duration` and `eval_duration` (`Use::load_ms`,
+    `prompt_ms`, `write_ms`, zero for the other providers), said when a
+    turn fails or is stopped too. With `Options::whole` it is sent `truncate` and
     `shift` off, and with `Options::context` `options.num_ctx`: Ollama
     then refuses with a 400 what is more than the model takes at once
     ("What it was given no longer fits…", `does_not_fit`), where left
     to itself it leaves out the oldest of what was said, the task
-    first, and answers what is left. Only a run's workers say so.
+    first, and answers what is left. Only a run's workers say so, and a
+    worker is also sent `keep_alive` 30m, so its model stays loaded.
     `agent/files.rs` is the tools such a model is given to look at the
     open folder with (list a folder, read a file, look for text), which
     change nothing and reach nothing outside it; a file is read from
     a line on (`from_line`, from 1; the start without), at most
-    100,000 bytes and whole lines of it, and what is cut ends by
-    saying which lines those were and which to read on from; and, only with
+    100,000 bytes for a conversation and 32,000 for a run's worker (a
+    single line longer than that is still given whole up to 100,000)
+    (`Options::most_read`), and whole lines of it, and what is cut ends by
+    saying which lines those were and which to read on from; only so
+    many lines with `lines`, and a search shows up to 5 lines around
+    each line found with `context` (`name-12- …` beside `name:13: …`,
+    fewer found then), so a place is looked at without reading its
+    file; and, only with
     `Options::writes` (a task of a run, in a copy of the folder; never
     a conversation), three that change files: `edit_file` (one text
     that is there exactly once put in place of another, the rest byte
@@ -356,10 +485,30 @@ both (`default-members`).
     folders; never one that is there, `create_new`). Blocking.
     `agent/servers.rs` is the MCP servers a provider runs (`Server`: a
     name, where it is set up, how it is doing, how many tools; never how
-    it is reached), listed under their headings and filtered (`groups`),
+    it is reached), whether it can be turned off and on here
+    (`toggles`: Claude Code's; Codex's only reached again and signed in
+    to), listed under their headings (Codex's under Configured, a
+    plugin's under Plugins) and filtered (`groups`),
     and what can be done to each (`Change`: Enable and Disable, which
     the buttons call Connect and Disconnect, Reconnect, SignIn; and
     `SignIn`, the page a provider names to sign in on).
+    `agent/server_config.rs` adds and removes servers through the
+    provider's own program, never by writing its files: `claude mcp
+    add/remove` (scopes local, project, user, `Scope`; run in the folder,
+    since local and project belong to it and project writes `.mcp.json`
+    there) and `codex mcp add/remove` (its global config, no scopes). A
+    `NewServer` (name, `Transport`: stdio, HTTP, SSE for Claude Code
+    only, Scope) is `check`ed first, in plain words (a name of letters,
+    digits, `-` and `_`, not starting with `-`; the command or address
+    given; Codex has no scopes or SSE), then `add`ed or `remove`d with
+    stdin null and 20 s given (a program that is not done is killed and
+    that is said). `removable` says which servers can be removed: what
+    the user set up, not a plugin's, claude.ai's connectors or what is
+    managed. **The values of environment variables and headers are
+    never kept, logged or drawn back**: they live as long as the call
+    and every one is replaced by `•••` (`redact`) in what the program
+    says on a failure. Both take the program as `claude::offered`
+    does, so a test stands in for it. Blocking.
   - `claude_agents.rs` — Claude Code's own subagents: those defined in
     files (`list`: `.claude/agents/*.md` of a folder, then the user's
     folder of them, each by name, read from the head between two lines
@@ -368,10 +517,14 @@ both (`default-members`).
     from a template (`new_file`: `new-agent.md`, `new-agent-2.md`…,
     `create_new`, never over a file); and Norma's (`norma_agents`: one
     for each kind of task of a plan, `norma-simple`, `-look`, `-medium`,
-    `-hard`, on the model the setup has for its subagent, never the
-    places of a run; left out when not given; `norma-look` only
-    reads), as Claude Code is given them (`agents_json`, for
-    `--agents`). Claude Code adds those to the files' (read from the
+    `-hard`, `-review`, on the model the setup has for its subagent, never the
+    places of a run), as Claude Code is given them (`agents_json`, for
+    `--agents`, with `effort` only if it is one of
+    `CLAUDE_AGENT_EFFORTS`, `low` to `max`: the real 2.1.348 refuses the
+    whole of `--agents` for any other). Only read tools are available to `norma-look` and
+    `norma-review`. The chat registers the reviewer even without a
+    configured role so Review can be switched on mid-conversation.
+    It inherits the chat model in that case. Claude Code adds those to the files' (read from the
     real 2.1.348's answer to `initialize`). Blocking.
   - `chats.rs` — the conversations with the assistant, kept for each
     workspace (or set of folders) as `session.rs` keeps the terminals:
@@ -406,7 +559,10 @@ both (`default-members`).
     in the name after the slash), which of a provider's commands it
     could be, best first (`matching`: the name or an alias named so,
     then those it starts, then a part of a name, then letters in
-    order), and the message with the one chosen put in (`complete`).
+    order), and the message with the one chosen put in (`complete`);
+    and Codex's, which are Norma's own (`codex`: `/mcp`, `/new`,
+    `/status`, carried out by the panel, since Codex runs none it is
+    sent), found whole in a message by `command_in`.
   - `mention.rs` — files given to the assistant: a name typed after an
     `@` that starts a word (`typed`, the caret after the `@`), the files
     of the open folder it could be, best first (`matching`, at most 50),
@@ -464,7 +620,18 @@ both (`default-members`).
     `DraggedFile` (by path), which the assistant takes. `tree_actions.rs` is its context menu
     and what the items do. `git_view.rs` is the colours git gives the
     names in the tree, the list of staged and changed files with its own
-    items of that menu, and the message and buttons that commit and push;
+    items of that menu, and the message and buttons that commit, pull
+    and push (Pull, "Pull ↓N" when behind, sits between Commit and Push
+    and is enabled when the branch follows one and git is idle; **a pull
+    is refused with an alert while an open file of the repository has
+    unsaved changes, else it holds the editor's writes to the
+    repository's open files** (`hold_writes`, `writes_settled`, as a
+    discard does) **and reads them again after** (`read_again`, which
+    skips a file typed in meanwhile, so its next save finds it changed on
+    disk and asks), and Stage All / Unstage All at the right end of the
+    headings Changes and Staged Changes (`stage_section`, through
+    `set_staged`, so a staged rename goes back whole; no button on an
+    empty Changes; greyed while git is busy);
     a click on a row shows what changed in its file (`open_git_row`), a
     double click or the menu shows the file.
   - `search_view.rs` — the sidebar's third view, Search (Find in Files):
@@ -499,8 +666,19 @@ both (`default-members`).
     on the tab of an agent keeps its conversation's tab),
     `assistant/history.rs` keeps the
     conversations, lists them as the sessions the workspace draws at
-    the left of the window (`render_sessions`), opens them again and
-    deletes them, `assistant/selection.rs` is what is selected of
+    the left of the window (`render_sessions`: a row is one line, its
+    title cut with an ellipsis, no model or time; the one shown has
+    `theme.selected` and a 2 px `theme.accent` bar at its left edge;
+    `SESSION_ROW_HEIGHT` is 30), opens them again and
+    deletes them, `assistant/presence.rs` is which providers are set up
+    as the panel knows it (`set_presence`, `offered_of`, `known_of`,
+    `first_provider`, `no_provider`) and what is said in place of the
+    welcome with none (`render_no_provider`, Check again),
+    `assistant/profile.rs` is the profile: PROFILE, the last row of
+    the list of sessions, with Norma's mark (`icons::NORMA`), and the
+    sheet it opens, which says how each provider is on this machine
+    (`profile_rows`, `set_signed`, `look_for_accounts`),
+    `assistant/selection.rs` is what is selected of
     what was said: places in a conversation, the mark under the text,
     where the texts were painted, what is copied,
     `assistant/pictures.rs` is what a paste into the message is taken
@@ -508,7 +686,17 @@ both (`default-members`).
     `assistant/export.rs` is the menu of the button that exports and
     writing the conversation out as Markdown or as a PDF,
     `assistant/commands.rs` is the menu of Claude Code's commands over
-    the message while one is typed after a slash,
+    the message while one is typed after a slash (and of Codex's, which
+    are Norma's own), `assistant/usage.rs` is the limits as the panel
+    knows them (`usage`, `asking_usage`, `set_usage`; asked in
+    `use_installed` and `check_profile` only, a background task per
+    provider, one at a time, never where the panel may not start what is
+    installed) and Codex's commands carried out in `send` before anything
+    else (`local_command`: `/status` a note of the model, effort, folder,
+    account without whose it is, and the limits, asked if not known and
+    written again in place as they come, `status_at`; `/mcp` the servers
+    sheet on Codex's, `open_servers_on`, starting no Claude Code; `/new`
+    a new conversation, `fresh_chat`), with no turn and nothing sent,
     `assistant/attach.rs` is the menu of the folder's files over the
     message while one is typed after `@` (any provider; listed once for
     the folder and matched on background threads, the newest winning;
@@ -529,19 +717,28 @@ both (`default-members`).
     listed under the sessions, the shown one's in the menu of the
     button that counts them, and an agent's own tab
     (`open_agent_tab`), `assistant/effort.rs` is the button beside the model's that
-    says how hard it is to think, and its menu, `assistant/servers.rs`
+    says how hard it is to think, and its menu, `assistant/subagents.rs`
+    is the Subagents switch after it (Claude Code and Codex), whose tooltip
+    (`Hint`, which wraps at 280 px) says whether it is on and what a
+    click does, and the Review switch beside it, which is shown for the
+    orchestrator too (Claude Code, Codex and the orchestrator, never an
+    agent's read-only tab; the Subagents switch not for the
+    orchestrator; `review_on`, `set_review`; for the orchestrator its
+    tooltip says the run is reviewed before Apply or offered without a
+    review, and `review::CHAT_HINT` is never sent to the planner: only
+    Claude Code and Codex are sent it), `assistant/servers.rs`
     is the sheet of MCP servers over the assistant, the Claude Code it
     asks, and the row of the list of sessions that opens it,
     `assistant/orchestration.rs` is the sheet of the orchestrator's
     setup (a default and a fallback model for each kind of work, how
     many run at once, Ollama's time limit, Reset to defaults), its
-    Claude Code side (Norma's subagents and those of the files) and the
+    Claude Code and Codex sides (per-role model choices) and the
     row ORCHESTRATION
     that opens it, `assistant/plan.rs` is a conversation with the
     orchestrator: choosing it (`choose_orchestrator`, the first row of
     the menu of models) and `/orchestrate …`, what a run is given
     (`run_settings`, `use_runs`), and the card of a plan that waits
-    over the message, with Run and Cancel, and the card of what a run
+    over the message, with Run and Discard plan, and the card of what a run
     changed, with Discard and Apply. `run_changes.rs` is the workspace's
     side of those changes: a file compared (`compare_run_change`) and
     the changes applied (`apply_run`).
@@ -577,8 +774,11 @@ both (`default-members`).
     stands for each block to tell one that changed; and its Mermaid
     diagrams made into pictures (`Diagrams`), and the picture of an
     SVG previewed (`Diagrams::picture`). The assistant still
-    draws its answers its own way (`assistant/markdown.rs`), with a
-    selection; nothing here is selectable.
+    draws its answers its own way (`assistant/markdown.rs`); a
+    preview's texts are selected as the assistant's are
+    (`assistant/selection.rs`),
+    each numbered as it is drawn (`Drawing`) and listed in that order
+    by `pieces`, a diagram's not among them.
   - `settings.rs` — the `SettingsPanel` view, the root of the Settings
     window (Norma → Settings… on macOS, File → Settings… elsewhere): the
     list of themes, and under it three groups of − and +: Editor &
@@ -635,17 +835,52 @@ both (`default-members`).
   the one GPUI's windows load).
 - `tests/ui/` — the UI test: `harness.rs` plus one file per area.
 - `docs/orchestration/` — `orchestrator-plan.md` and its diagrams.
-  `playground/` holds `model-test-experiment-result.md` (the short result
-  of the test) and `model-test.md`: the prompts to compare one strong model
-  with subagents against the orchestrator on one investigation, by hand in
-  Norma. Their reports go to `investigations/`, which git ignores, with
+  `playground/help.md` lists the commands of the playground.
+  `playground/orchestration/` is the model test, one strong model with
+  subagents against the orchestrator, and optionally Codex, on one
+  investigation, by hand in Norma: `test-scenario.md` (what is tested,
+  the report's shape, what to check), a file for each prompt,
+  `run-opus.md` (run 1), `run-norma.md` (run 2), `run-codex.md` (run 3,
+  optional: pasted into a new conversation with Codex's strongest
+  model), `compare.md` (step 3: two runs, or three when run 3's
+  report and export are there) and `result.md` (step 4: rewrites
+  `model-test-experiment-result.md`, the short result of the test).
+  `scripts/model-test.sh` runs all of it from a terminal, the words of
+  each model shown as they come (`opus`, `norma`, `codex`, `export`,
+  `compare`, `result`; none is all): `claude -p` on Opus for run 1 and
+  steps 3 and 4 (only reading, subagents and writing under
+  `investigations/` allowed), `codex exec --json` in the
+  `workspace-write` sandbox for run 3, both through
+  `.claude/skills/model-test-run/stream.py`, which shows them and keeps
+  each run as a chat of Norma's would be; and for run 2
+  `crates/model/examples/orchestrate.rs`, Norma's orchestrator without
+  the window: a `Session` of `Provider::Orchestrator` with the setup
+  ORCHESTRATION keeps (`--setup` for another), the models each provider
+  offers asked as the panel asks them, the plan run as soon as it is
+  made, run with no review unless `--review` is given (the chat's Review
+  switch; `scripts/model-test.sh` passes it for run 2), what the run
+  changed applied (`integrate::apply`; `--no-apply`
+  not), what workers ask asked on the terminal (`--yes` allows all but
+  secrets, which are refused with no terminal), its copies in a temp
+  folder of its own (never Norma's, which the app clears as it
+  starts), and the conversation kept by `chats::Store` (`--chats`).
+  The script keeps its runs in `investigations/.model-test/chats` and
+  exports them from there (`NORMA_CHATS`), with each step's log.
+  Their reports go to `investigations/`, which git ignores, with
   each run's conversation and figures, written there from disk by
-  `.claude/skills/model-test-export/` (Norma's kept chat; run 1's tokens
-  from Claude Code's own record of its session, each message once), so
-  nothing is said to the run. `.claude/skills/model-test-run/`
-  (`/model-test-run @playground/model-test.md N`) carries out the Nth
-  prompt block of a file in a Claude Code conversation, or puts one that
-  starts `/orchestrate` on the clipboard for Norma. And
+  `.claude/skills/model-test-export/` (`opus`, `norma`, `codex`, or
+  `1`, `2`, `3`; nothing is all. Norma's kept chat, found by its first
+  message, "You are run N of a test", run 3 only in a Codex chat; run
+  1's tokens from Claude Code's own record of its session, each message
+  once; run 2's from the last Spent message; run 3's from Codex's
+  rollout, `~/.codex/sessions`, found by the chat's thread id, each
+  `token_usage_record` once, never `auth.json`), so nothing is said to
+  the run. A file of the same name is replaced.
+  `.claude/skills/model-test-run/` (`/model-test-run
+  @playground/orchestration/run-opus.md`, a number after it only for a
+  file of several blocks) carries out the prompt block of a file in a
+  Claude Code conversation, or puts one that starts `/orchestrate` or
+  is run 3's on the clipboard for Norma. And
   `.claude/skills/model-test-compare/` (`/model-test-compare @report…`)
   sets the reports of runs made with different models side by side in
   `investigations/<date>-compare-….md`.
@@ -753,6 +988,21 @@ both (`default-members`).
   the one it wrapped at. At 13 everything is where it was, so the
   places the tests click stay put; a scenario that changes the size
   sets it back, and a new `Workspace` starts at its own (13 in tests).
+- **The sheets (ORCHESTRATION, MCP SERVERS, PROFILE) and the welcome
+  ("How can I help?", its text and the keys under the message) are drawn
+  at the conversation's own size**: the code font's, zoomed
+  (`zoom::sheet_text(size)`: `font_size()` plus how far `size` is from
+  13, so the main text is the conversation's and the smaller and larger
+  ones keep their distance, at least 6; the one place that works it out).
+  What holds that text goes through `zoom::sheet_height(size)`
+  (`size` times `conversation_factor()`, rounded), as `explorer_height`
+  does: the rows, buttons and the menus' widths of the sheets. At 13 and
+  100% both give the written size, so nothing clicked by position moves
+  and the constants the tests import stay the default. Not scaled: the
+  two columns of model buttons (`WORK_BUTTON_WIDTH`, or the two would
+  run off the panel), the bars of the heads, icons, and the sessions'
+  own rows (`sessions_text`). The chat's menu of models is 400 wide, the
+  sheet's menu of a place 340.
 - **The sizes of the sidebar's and the sessions' text are read as they
   are drawn**, as the code font's is (`settings::explorer_text`,
   `sessions_text`), and every row height there goes through
@@ -987,7 +1237,11 @@ both (`default-members`).
   which items changed (`remeasure_items`, or `splice` when the count
   changed), never `reset`, which would scroll back to the top at every
   key; except for the first text, where a splice at the top would push
-  the list to its end.
+  the list to its end. So is its selection, one per tab (`Tab::marked`,
+  by item, piece and byte; `Tab::spots` where its texts were painted,
+  emptied in `render_preview`): when it is made again, one wholly
+  before or after the items that changed stays (moved with the items
+  after them), any other goes (`kept_selection`).
 - **A preview follows its text's tab, not its own scroll**
   (`follow_previews`, called at the top of `Editor::render`). The tab
   of the file looked at (the active pane's, or the first that shows it)
@@ -1100,11 +1354,113 @@ both (`default-members`).
 - **The app's icon is set as the app starts** (`app::show_in_dock`, from
   `main.rs` only), since there is no bundle to take it from.
 - **Only `main.rs` lets the assistant start what is installed**
-  (`use_agents`): the user's own Claude Code and their Ollama. Without
-  it both count as not there, so the UI test never starts either; it
-  runs a shell script as Claude Code (`set_claude_program`) and a server
-  of its own as Ollama (`set_ollama_host`), or feeds events with no
-  provider at all (`hear`).
+  (`use_agents`): the user's own Claude Code and Codex, and their
+  Ollama. Without it all count as not there, so the UI test never
+  starts any; it runs a shell script as Claude Code
+  (`set_claude_program`) and another as Codex (`set_codex_program`),
+  and a server of its own as Ollama (`set_ollama_host`), or feeds
+  events with no provider at all (`hear`).
+- **Which providers are set up is looked for only where `main.rs` lets
+  the panel start what is installed** (`use_installed`, on a background
+  thread, after `shell_path`): Claude Code and Codex by their programs
+  (never started), Ollama by its server answering. A missing Claude Code
+  or Codex is looked for again as the menu of models or a sheet opens,
+  Ollama as its models are asked; Check again looks at all three. The UI
+  test never looks: every provider stays `Unknown`, taken as there, so
+  nothing clicked by position moves, and only `set_presence` makes one
+  `Missing` (`tests/ui/providers.rs`). Never derive "not there" from
+  `installed` or from `Offers::Failed`.
+- **The profile is a sheet like the servers', and signed out is not
+  missing** (`assistant/profile.rs`). PROFILE, the last row of the list
+  of sessions, under Agents and a line (`render_profile_entry`, drawn
+  by `render_agents`; `PROFILE_ENTRY_HEIGHT`, through `sessions_height`,
+  Norma's mark before its name; clicked from the bottom of the window in
+  `tests/ui/profile.rs`), opens it over the assistant in place of what
+  was said and the message, and puts it away again; only one sheet is
+  open at a time. Unlike MCP SERVERS and ORCHESTRATION it is there with
+  no provider set up, when it says so. Its rows are Claude Code, Codex
+  and Ollama, always all three (`profile_rows`): not installed, signed
+  out, signed in and how, or not known; Ollama running with how many
+  models, or not. Under Claude Code's and Codex's rows are their
+  limits (`ProfileRow::limits`, from `usage`, asked as the sheet opens
+  and by Check again): each window as its provider names it, the
+  percent used, a bar (warning from 75%, error from 90%) and when it
+  resets, stacked so a narrow panel cuts only the texts; or why there
+  are none (`limits_note`). The rows grow with them, so nothing under
+  a row is clicked by position. Its key context `ProfileSheet` swallows what edits the
+  message or the file; Escape, × and the row put it away; another
+  conversation shown and `leave` do too. **Whether a provider is signed
+  in is kept apart from whether it is set up** (`accounts`, not
+  `presences`): one signed out is still offered everywhere, a run still
+  goes to it, and only the heading of its models in the menu of models
+  says "signed out · see Profile", its models greyed but chosen as
+  before; no row of the menu is added or taken away. It is asked only
+  where `main.rs` lets the panel start what is installed
+  (`look_for_accounts`, on a background thread, one asking at a time):
+  as the app starts, as the menu of models or a sheet asks for models
+  (`ask_models`), as the profile opens and by its Check again. The UI
+  test never asks: both stay `Unknown`, taken as signed in, and only
+  `set_signed` says otherwise. The email is drawn and written nowhere.
+  **The limits are asked the same way but less often**
+  (`look_for_usage`, `usage.rs`): as the profile opens, by Check
+  again and by `/status`, never as the menu of models
+  opens nor as the app starts, since each asking starts a Claude Code
+  (its `/usage`, no turn, no MCP servers, no tools, no session kept)
+  and a `codex app-server` in the temp folder. The UI test never asks:
+  only `set_usage` says them.
+- **A provider that is missing is not offered**: not in the menu of
+  models, the menus of the orchestration sheet's places, its side
+  (`orchestration_sides`), its row under RUNNING AT ONCE (Ollama's
+  CONTEXT and TIME LIMIT with it; Codex's only where `codex_listed`), nor a segment of the servers sheet's
+  switch of providers (`servers_providers`; with Claude Code missing the sheet
+  opens on Ollama's and starts nothing). A conversation in which nothing
+  was said goes to the first that is there (Claude Code, Codex, Ollama:
+  `first_provider`).
+- **With no provider set up at all** the panel says what to install in
+  place of the welcome (the message stays where it is), and Send, Enter,
+  the menu of models, Effort, Subagents, MCP SERVERS, ORCHESTRATION,
+  `/orchestrate`, `/mcp`, Add to Chat (Chat menu, Cmd/Ctrl+L, the menu of
+  the text) do nothing, greyed where drawn. The workspace hears it from
+  the panel (`tell_no_assistant`) and makes the menus again only when it
+  changes (`MenuState::no_assistant`). History, Find in Chat, Search All
+  Chats and Export stay: they only read what was kept.
+- **A block that scrolls sideways inside a `list`** (a code block or a
+  table of a preview or of an answer) **is a flex row whose child is
+  `flex_none`**: laid out as a block, the text is cut to the width and
+  GPUI's scroll maximum is 0. Each has an id of its own (`("code", n)`,
+  `("table", n)`) and `restrict_scroll_to_axis`, so a vertical wheel
+  scrolls the document. In a test the wheel reaches an element only
+  after a free mouse move (`mouse_move_free`), not `mouse_move`, which
+  holds the button.
+- **Codex is a third provider, `Provider::Codex`**, a conversation's
+  (`Provider::CHAT`) and, only where the user chose one of its models
+  for a place of the setup, a run's worker. `Provider::ALL` stays the
+  two; the Norma side's RUNNING AT ONCE lists the rows by name
+  (`orchestration_at_once_rows`: Claude Code, "Codex tasks" where
+  `codex_listed`, then Ollama), Codex's the only limit Norma puts on Codex:
+  its own conversations are not limited. The servers' menu of
+  providers is in the order of the names, Claude Code, Codex (only
+  where `codex_listed`), Ollama. A Codex worker is started by the
+  run with `Options::codex_program` (a stand-in for tests; the run's
+  own `program` is Claude Code's), in the task's copy, never given
+  `writes` or `tools`; Norma sets neither its approvals nor its
+  sandbox, so under the user's own settings everything it asks is
+  passed up (`answers_itself` is false for it), and its time is not
+  limited. A model of Codex's chosen in a conversation with
+  the orchestrator opens a new conversation. It works
+  in the open folder (`needs_folder`), is started by the first message,
+  and its models are asked, of one started in the temp folder and
+  ended at once, when the menu of models opens (`ask_codex`). **Its
+  section of the menu is there only where it may be asked**
+  (`codex_listed`: installed, or a stand-in), between Claude Code's and
+  Ollama's: the providers are in the order of their names
+  (`Provider::CHAT`), so with Ollama there its note or models are the
+  rows at the bottom (`tests/ui/codex.rs` sets Ollama missing to click
+  Codex's from there). A model's levels of effort are offered as Claude
+  Code's are, and told with each turn. What a question shows is the
+  question's own tool, which replaces what the card showed of the use
+  (Codex asks apart from using), so what is allowed is what is
+  shown.
 - **Claude Code is started by the first message, never by opening a
   folder, the panel or the menu of models**; and, the one exception,
   by opening the sheet of MCP servers, which starts one in the folder
@@ -1115,12 +1471,19 @@ both (`default-members`).
   started in the temp folder and ended at once (`claude::offered`):
   when the menu of models opens, or a slash is typed at the start of a
   message to Claude Code.
+- The chat model menu sorts display names alphabetically within each
+  provider, including older models when expanded, and the providers by
+  name: Claude Code, Codex, Ollama (`Provider::CHAT`). Provider defaults
+  and orchestration choices keep the provider's original order.
 - **The menu of commands is read from the message as it is drawn**
   (`suggestions`, through `slash::typed`), never kept open or shut by
   what happened: however the text changed, it follows. Only the row
   chosen and that Escape put it away (until the message changes,
-  `refresh_commands`) are kept, in the chat's `Suggesting`. The
-  commands are what Claude Code said (`Event::Commands`, from its
+  `refresh_commands`) are kept, in the chat's `Suggesting`. For Codex
+  the commands are Norma's own (`slash::codex`), known without asking,
+  and carried out by the panel in `send` before anything else, during a
+  turn too (`local_command`): nothing is sent, no turn begins. For
+  Claude Code the commands are what Claude Code said (`Event::Commands`, from its
   answer to `initialize` and `commands_changed`): a conversation's
   own, started in the folder, stands over what the probe in the temp
   folder said, which knows no folder's commands; leaving forgets them.
@@ -1297,8 +1660,8 @@ both (`default-members`).
   agents go with it.
 - **The agents at work are listed in two places**
   (`agent_lines`: for each active conversation, in the order of the
-  tabs, its model, then its agents as a tree): Agents, the last thing
-  of the list of sessions, under a line, MCP SERVERS and ORCHESTRATION (`render_agents`; shut as the
+  tabs, its model, then its agents as a tree): Agents, at the bottom
+  of the list of sessions, under a line, MCP SERVERS and ORCHESTRATION, and over a line and PROFILE (`render_agents`; shut as the
   app starts, its heading says how many are at work), lists every
   conversation; the menu of the button that counts them, the first of
   those at the right of the row under the message, lists only the
@@ -1319,13 +1682,13 @@ both (`default-members`).
   (`agent_can_stop`: the conversation is the orchestrator's, the
   agent is running and under no other). It is put away once the agent
   is no longer at work (`drop_stale_agent_menu`, as the panel is
-  drawn). Claude Code's own agents have no menu. Under the list's last row is
-  `AGENTS_BOTTOM_PADDING` (14 at the default, through
-  `sessions_height`), which the tests click from. An agent that is
+  drawn). Claude Code's own agents have no menu. Under the list's last row are
+  a line, PROFILE and `AGENTS_BOTTOM_PADDING` (14 at the default, through
+  `sessions_height`): `AGENTS_BOTTOM` in all, which the tests click from. An agent that is
   done stays listed, ticked, until its conversation is no longer
   active. The heading and the rows are clicked by position from the
   bottom of the window in `tests/ui/agents.rs` (`AGENT_ROW_HEIGHT`,
-  `AGENTS_HEADING_HEIGHT`, `AGENTS_BOTTOM_PADDING`), and the button from the right end of the
+  `AGENTS_HEADING_HEIGHT`, `AGENTS_BOTTOM`), and the button from the right end of the
   row, left of Stop.
 - **A tab may show an agent's conversation** (`Chat::agent_of`: the
   parent's `ChatId`, the tool's id, whether it is live). It is made by
@@ -1352,14 +1715,19 @@ both (`default-members`).
   takes none, nor for Ollama. Kept with the conversation
   (`chats::Chat::effort`), and new conversations start with the one
   chosen last.
-- **The MCP servers are Claude Code's, asked and changed through it,
-  never run or written here.** MCP SERVERS, a row at the bottom of the
-  list of sessions, under the line and over ORCHESTRATION, a line and Agents (`render_servers_entry`,
+- **The MCP servers are their provider's (Claude Code's or Codex's),
+  asked and changed through it, never run here; what is configured is
+  written only by the provider's own program** (`agent/server_config.rs`:
+  `claude mcp add/remove`, `codex mcp add/remove`), never by Norma
+  writing a file of theirs. MCP SERVERS, a row at the bottom of the
+  list of sessions, under the line and over a line (`ENTRY_LINE_HEIGHT`), ORCHESTRATION, a line and Agents (`render_servers_entry`,
   drawn by `render_agents`; `SERVERS_ENTRY_HEIGHT`, through
   `sessions_height`, clicked from the bottom of the window in
   `tests/ui/servers.rs`), and `/mcp` typed to
   Claude Code (taken in `send`, before anything else, during a turn
-  too, never sent: `is_servers_command`) open a sheet over the
+  too, never sent: `is_servers_command`) or to Codex (`local_command`,
+  which opens it on Codex's, `open_servers_on`, so no Claude Code is
+  started) open a sheet over the
   assistant, in place of what was said and of the message
   (`render_servers`); the row puts it away again. Nothing in the row
   under the message opens it. It is put away once another conversation
@@ -1368,14 +1736,49 @@ both (`default-members`).
   (`set_place`). Its filter has the keyboard, in the key context
   `ServersFilter` (raw keys, as the palette's; what edits the message
   or the file is swallowed); Escape and × put it away and give the
-  keyboard back to the message. At its head a button names the
-  provider and opens a menu of them (`choose_servers_provider`; the
-  menu is the sheet's own, `deferred`, put away by a press anywhere in
-  the sheet, not in `menu_is_open`): Ollama runs none, and the sheet
-  says so, starting nothing.
+  keyboard back to the message. At its head, left of the ×, a segmented
+  switch has one segment for each provider of `servers_providers`
+  (`choose_servers_provider`; no dropdown): Claude Code, Codex (only
+  where `codex_listed`) and Ollama; the sheet opens on Claude Code,
+  else on Codex where listed, else on Ollama. A line under the head
+  (`SERVERS_ABOUT_HEIGHT`, 32 px, so it can wrap to two rows) says what
+  the provider's servers are. **Ollama's empty state** is that line
+  alone ("Ollama models get no MCP tools: Norma is not an MCP client."):
+  no filter, no Add server, nothing started.
+  **Add server** (greyed while a change or a removal is under way, and
+  where the provider's servers are not listed) opens a form in place of
+  the list, in the key context `ServerForm` (raw keys, as the filter's:
+  Tab and Shift+Tab go from field to field, Enter adds, Escape puts it
+  away; what edits the message or the file is swallowed): Name, a
+  switch of how it is reached (Command, HTTP, and SSE for Claude Code
+  alone), the fields that kind needs (Command and Arguments; URL;
+  Environment and Headers, **one line each with the entries parted by
+  `;`**, so a value with a `;` can't be entered; Codex's HTTP takes the
+  name of a token variable in place of headers), and for Claude Code a
+  Scope (local, project, user; local with a folder open, else user;
+  Codex has none, its servers are for every folder). The values of
+  Environment and Headers are drawn as `•••` once their field is left,
+  and are in no state but the form's `TextField`s: dropping the form
+  forgets them. Add runs `server_config::add` on a background thread
+  (`add_server`; `check` is asked first and says what is wrong in plain
+  words, with nothing run); on success the form goes, "Added <name>."
+  is said, and the list is asked anew (`refresh_servers`: the sheet's
+  own Claude Code is ended and started again, since a running one does
+  not see what changed; Codex's servers are reloaded as Reconnect has
+  it); on failure the program's words, with every value replaced by
+  `•••`, are under the form, which stays filled. **Remove** is the last
+  button of a row that `server_config::removable` allows (Claude Code's
+  of scope local, project or user and not a plugin's; Codex's own;
+  never claude.ai's connectors, a plugin's or what is managed; a
+  local or project one only with the folder open), and asks on the row
+  (`ask_remove_server`: "Remove x? Cancel / Remove") before it runs
+  `server_config::remove`; nothing else is changed meanwhile, and the
+  list is asked anew as after Add. The switch, Add server and the form's
+  buttons are clicked where they were painted (`servers_spot`), as the
+  plan card's are.
 - **The setup of the orchestrator is a sheet like the servers'**
-  (`assistant/orchestration.rs`): ORCHESTRATION, a row under MCP
-  SERVERS and over the line and Agents (`render_orchestration_entry`,
+  (`assistant/orchestration.rs`): ORCHESTRATION, a row under MCP SERVERS and a line
+  and over the line and Agents (`render_orchestration_entry`,
   drawn by `render_agents`; `ORCHESTRATION_ENTRY_HEIGHT`, through
   `sessions_height`, clicked from the bottom of the window in
   `tests/ui/orchestration.rs`; MCP SERVERS is clicked over it), opens
@@ -1388,9 +1791,19 @@ both (`default-members`).
   then the sheet; a press in the sheet puts the menu away; another
   conversation shown and `leave` put the sheet away. The menu of a
   place (`deferred`, at the click, the sheet's own, not in
-  `menu_is_open`) lists Norma's choice, None for a fallback, then each
+  `menu_is_open`) lists None (default and fallback alike), then each
   provider's models (newer first) or why it has none; every row is
-  `MENU_ROW_HEIGHT` tall. A model not offered now is greyed on its
+  `MENU_ROW_HEIGHT` tall. **A model that lists levels of effort
+  (`Model::efforts`) does not close it**: the menu goes on to a second
+  step in its place (`Choosing::effort_of`, `sheet_menu_rows`), a
+  heading `<model> · effort`, Default effort and each level (for a
+  subagent of Claude Code's only those `claude_agents::takes_agent_effort`
+  takes, `efforts_for`); a row chosen there sets the place and closes
+  it, Escape closes it with nothing changed. A model that lists none
+  is set at once, as before. The model is ticked whatever its effort,
+  a level only as it is. A button with an effort says it after the
+  model's name (`Pick::label`: `Opus 5.5 · high`), and so do the rows
+  the tests read (`orchestration_rows`, `norma_agent_rows`). A model not offered now is greyed on its
   button, named as it was when chosen. **A choice is kept as it is
   made, for the whole app; nothing is changed until what was kept has
   been read** (`SetupKept::loaded`), or a setup of one choice would
@@ -1411,18 +1824,18 @@ both (`default-members`).
   they are clicked from its bottom (`SHEET_BOTTOM`, `context_step`
   over `minutes_step`); the rows over CONTEXT are clicked from the
   sheet's top, so it moved neither.
-- **The sheet has two sides, Norma and Claude Code**, (the Claude Code
+- **The sheet has three sides, Norma, Claude Code and Codex**, (the Claude Code
   side's intro ends in a link, How it works, which opens four lines under
   it, `CLAUDE_HOW`; shut, nothing under it moves) a switch in its
-  head left of the × (`SheetSide`, `SIDE_SWITCH_WIDTH` each, clicked by
+  head left of the × (`SheetSide`, `SIDE_SWITCH_WIDTH` each, 80, clicked by
   position in `tests/ui/orchestration.rs`, `side_button`); it opens on
   Norma, which is all that was there before, where it was. The Claude
   Code side is Claude Code's own way of handing out work, not Norma's
   runs: NORMA'S SUBAGENTS, On or Off (`set_claude_agents`, kept with
   the setup, so Reset turns it off), and a row for each of
   `claude_agents::norma_agents` with a button of its model, which opens
-  the sheet's menu (`Choosing::which` is `None` for it): Norma's
-  choice, Not given, then Claude Code's models only, never Ollama's
+  the sheet's menu (`Choosing::which` is `None` for it): Inherit chat
+  model, Not given (except for review), then Claude Code's models
   (`choose_agent_model`); these are the subagents' own, apart from the
   Norma side's places, which Claude Code can't run as they are (an
   Ollama model, a fallback tried after a failure); then THIS FOLDER and YOURS, the subagents of
@@ -1435,7 +1848,10 @@ both (`default-members`).
   tab closed, then the list read again; `delete_agent` is the method
   behind the question); New agent, at the right of THIS FOLDER, greyed
   with no folder open, makes one (`claude_agents::new_file`) and opens
-  it. **Only `main.rs` says where the user's are** (`use_claude_agents`,
+  it. Last, MODELS lists what Claude Code offers (not `default` or the
+  older ones), each with its note and its levels of effort, as the
+  Codex side lists Codex's (`render_offered_models`); it is under the
+  rows clicked from the top, so its length moves none of them. **Only `main.rs` says where the user's are** (`use_claude_agents`,
   `~/.claude/agents`), so the UI test never reads them. **Norma's
   subagents are given only to a conversation of Claude Code's, as it is
   started** (`AssistantPanel::start`, `Options::agents`, `--agents`,
@@ -1445,6 +1861,24 @@ both (`default-members`).
   started. The rows (`CLAUDE_AGENT_ROW_HEIGHT`), their buttons
   (`WORK_BUTTON_WIDTH`, at the right end) and On/Off
   (`AGENTS_TOGGLE_WIDTH`) are clicked from the sheet's top.
+- **The Codex side has its own subagent switch and model choices**
+  (`codex_agents`, `codex_agent_models`). Each role can inherit the
+  chat model or use a specific Codex model. All except the reviewer can
+  be omitted. New chats give Codex temporary TOML files for the selected
+  roles (`Setup::codex_roles`, a `CodexRole` each: its model and, where
+  chosen, `model_reasoning_effort`). Look and Review are read-only. Review stays available with the
+  chat model when the group is off. The task concurrency setting on the
+  Norma side applies to orchestrated work.
+  **The menu of a place on
+  the Norma side has Codex's section** (`models_rows`; only where
+  `codex_listed`, between Claude Code's and Ollama's, the providers by
+  name, as the menu of models has them); a
+  choice is a `Pick` kept as `{"provider":"codex",…}`, said `(not
+  there)` while Codex does not offer it (`is_offered` takes Codex's
+  models as its third; `Settings::codex`, `route`, `Schedule::new`).
+  The agents' menu of the Claude Code side stays Claude Code's only
+  (`set_agent_slot`). The rows are clicked from the sheet's top
+  (`tests/ui/orchestration.rs`, `codex_side`).
 - **The sheet has a Claude Code of its own** (`ServersSheet::session`,
   `start_servers`): started in the open folder as the sheet opens,
   with nothing said to it (no turn, no tokens), ended as the sheet is
@@ -1461,18 +1895,32 @@ both (`default-members`).
   **What Claude Code says of how a server is reached (`config`, which
   may hold a token) is never read**, and claude.ai's connectors never
   connected to (`neverConnected`) are left out, as its `/mcp` leaves
-  them. A plugin's are under Plugins by `source`, not `scope`.
+  them. A plugin's are under Plugins by `source`, not `scope`. For
+  Codex the sheet has a `codex app-server` of its own
+  (`Options::servers`), started in the open folder as it opens with an
+  ephemeral thread and nothing said, ended as it is put away; its
+  servers can be changed with no folder open (nothing is kept per
+  folder).
 - **A conversation with the orchestrator is one with
   `Provider::Orchestrator`** (`assistant/plan.rs`), never a provider
   switched under a conversation that said something: Orchestrator
   (Norma), the first row of the menu of models (`MenuRow::Orchestrator`; the menu
   opens upwards, so the rows the tests click from the bottom stay put),
-  makes the conversation shown one if nothing was said in it, else
-  opens a new one; **chosen again in a conversation with the
-  orchestrator, it turns it off** (the row then says so): that
-  conversation is Claude Code's again if nothing was said in it, else
-  a new one is opened for Claude Code, on the model that planned, and
-  the run's conversation stays as it was; `/orchestrate …` typed to Claude Code or Ollama
+  makes the conversation shown one, in place, unless it or an agent of
+  it is at work (then a new one is opened); **chosen again in a
+  conversation with the orchestrator, it turns it off** (the row then
+  says so): that conversation is Claude Code's again, on the model that
+  planned, in place; not while what a run changed (a file or more)
+  waits to be applied or let go, which it says under the message
+  (`APPLY_FIRST`), and while something is at work a new one is opened
+  and the run's stays as it was. **Switched after something was said, it says so (a
+  note) and what was said goes with the next message**
+  (`Chat::carries_earlier`, `agent::with_earlier`: the turns written
+  over the message, the newest up to `EARLIER_MOST`, 60,000 bytes), to
+  Claude Code or Codex once, as they are started with no `resume` in a
+  conversation a model answered in, and to the orchestrator's planner
+  with every plan, since it starts afresh for each; Ollama is sent what
+  was said as always (`Options::history`); `/orchestrate …` typed to Claude Code or Ollama
   opens one and says the rest to it (taken in `send`, first). A model
   of Claude Code's chosen in it is its planner (`set_model`), and its
   label is `Orchestrator (Norma) · <model>` (`ORCHESTRATOR`, which the
@@ -1486,14 +1934,53 @@ both (`default-members`).
   message** (`Chat::plan`, from `Event::Planned`; not a part of the
   conversation, whose own words already say the plan, and never kept):
   each task with its kind and the models it would be asked on, and the
-  files two tasks side by side both name; Run (`run_plan`) and Cancel
-  (`cancel_plan`, which stops the session's proposed plan and says so).
-  A message sent meanwhile is a new plan, and the card goes. Once Run
+  files two tasks side by side both name; Run (`run_plan`, which hands
+  the chat's Review switch to `Session::run`) at the right and Discard
+  plan at the left. **Discard plan asks first, in place**
+  (`ask_discard_plan`, `PlanCard::confirm_discard`): the first click
+  turns the row into `Keep · Discard this plan? · Discard`, Keep where
+  Discard plan was (`keep_plan`, so a double click keeps the plan), and
+  only the explicit Discard calls `cancel_plan`, which stops the
+  session's proposed plan and says so and asks nothing itself. The
+  question is forgotten when a task is edited, Run is clicked or a new
+  plan comes.
+  **Each task row has an Edit button** at its right end (shown under the
+  mouse, and while that task is edited; clicked again on the task being
+  edited it closes the editor; its place is noted apart from
+  the card's buttons, `plan_edit_buttons`, `plan_task_edit_button`):
+  under the row an editor (`TaskEdit`: the task, the provider shown,
+  whether older models are listed) shows **one provider at a time**
+  through a segmented switch, a segment each for Claude Code, Codex
+  (only where `codex_listed`) and Ollama (`edit_providers`, those not
+  missing; `show_task_edit_provider`), opening on the provider of the
+  model chosen, else of the first model the task's route has. Under it
+  "As the setup says" and that provider's models, the newer first, the
+  older behind a row "Show older models" (`show_older_task_models`; they
+  are listed already when one is the choice), up to eight rows tall and
+  scrolling, with, under the model chosen, effort chips (Default and
+  each level the model lists; a chip sets the effort, `Pick::with_effort`)
+  and, where the provider is being asked or failed, its note with Try
+  again (`ask_task_models_again`; opening the editor asks again for a
+  provider that failed, not only one not known). **A pick applies at
+  once** (`choose_task_model(Option<Pick>)`): it is kept in
+  `PlanCard::chosen` (by the task's id) and that task's route is worked
+  again, so the card shows what will run (`GPT-6-Luna · high`); "As the
+  setup says" takes the choice away. **Done** (`close_task_edit`) closes
+  the editor and keeps the choice; it is at the left, so nothing
+  destructive lands under the mouse when it closes. **While a task is
+  edited the Discard plan / Run row is not drawn at all**, for the same
+  reason. Opening an editor scrolls the card's list of tasks (up to
+  `TASKS_MOST`, 300) to the task. Run hands `chosen` to
+  `Session::run`, and it is the first model that task is asked on.
+  The review is the chat's Review switch as it is at Run, whether turned
+  on or off while the plan waited. A message sent meanwhile is a new plan, and the card goes. Once Run
   is clicked the card is not drawn; a run that could not begin (no
   repository: its turn fails) leaves it waiting again, any other end
   takes it away. The buttons note where they were painted
-  (`plan_buttons`), and `tests/ui/orchestrating.rs` clicks them there
-  (`plan_button`). Only `main.rs` says where runs keep their copies
+  in the last frame (`plan_buttons`), and `tests/ui/orchestrating.rs`
+  clicks them there (`plan_button`: `run`, `discard`, `keep`,
+  `confirm-discard`, `task-done`; `task_edit_rows` starts with the
+  switch, `[Claude Code] Codex Ollama`). Only `main.rs` says where runs keep their copies
   (`use_runs`, which clears away what runs that never ended left,
   listing them first); elsewhere they go into the temp folder.
 - **What a run changed reaches the folder only by Apply, and never over
@@ -1518,12 +2005,31 @@ both (`default-members`).
   and its unsaved text stays; so does that of a file typed in while
   the changes were applied (its revision moved), which is not read
   again. The buttons are clicked where they were
-  painted (`changes_button`).
+  painted (`changes_button`). **Apply (once `applied` has said what came
+  of it) and Discard turn the orchestrator off in place**
+  (`leave_orchestrator`, which `choose_orchestrator` turning it off
+  shares, on the chat at the index asked, which Apply's need not be the
+  one shown): the session goes, so the conversation is Claude Code's
+  again (the first provider there is where it is missing), and the next
+  message carries what was said, the Review block too
+  (`Chat::carries_earlier`); no SWITCHED note, since the run's own note
+  is the last. `Chat::deactivated` then draws a notice "Orchestrator
+  deactivated" just over the message (`render_composer`), with a × that
+  clears it (`dismiss_deactivated`; its painted place,
+  `deactivated_button`, is what the test clicks): typing does not clear
+  it, sending a message, a change of provider or model and choosing the
+  orchestrator again do. After an Apply whose `Changes::findings` was
+  over 0, `Chat::fix_hint` makes the empty message say the grey
+  placeholder "Fix review findings" (`hint_of`, `message_hint`) until
+  the same things clear it. Neither is kept.
 - **What can be done to a server is on its row** (`Server::changes`,
   each button `SERVER_BUTTON_WIDTH` wide, clicked by position in
   `tests/ui/servers.rs`, `click_row_button`): Connect for one turned
   off, Reconnect and Disconnect for one that failed, Sign in and
   Disconnect for one that needs a sign-in, Disconnect for the rest.
+  Codex's have no Connect or Disconnect (`Server::toggles` false):
+  Reconnect for one that failed (a reload of all of them), Sign in for
+  one that needs it, nothing for the rest.
   The requests are `mcp_toggle` (`serverName`, `enabled`) and
   `mcp_reconnect` (`serverName`), keyed `norma-mcpset-N`
   (`claude::CHANGE`), answered as `Event::ServerChanged`, and
@@ -1539,7 +2045,8 @@ both (`default-members`).
   given up on is nobody's. A server turned on that Claude Code refuses to reach
   because it waits for a sign-in ("needs-auth") is on all the same: no
   failure. **What is done is told to every conversation's own Claude
-  Code too** (`tell_conversations`), which otherwise goes on with the
+  Code too** (or Codex's, as a reload, by the sheet's provider;
+  `tell_conversations`), which otherwise goes on with the
   servers as they were when it started; what those answer is passed
   over (`heard`).
 - **Signing in is reaching the server again first** (`Change::SignIn`
@@ -1558,6 +2065,10 @@ both (`default-members`).
   page comes back to Claude Code itself (a port on localhost), which
   is why the sheet's Claude Code must stay while they sign in. The
   page's address is kept only while waiting, and written nowhere.
+  Codex is not reached first: Sign in asks for the page at once
+  (`Stage::Page`), opens it (http or https only), and waits for Codex
+  to say the page came back (`Waiting::login`, no polling), then
+  reloads.
 - **A conversation is identified by `ChatId`, not by its tab's place**,
   and what a provider says comes later, on its own threads: only that
   there is news crosses over (a channel), and the events are taken on
@@ -1860,7 +2371,9 @@ both (`default-members`).
   its items carry the entry itself (`OpenRecent`, an action with data,
   `no_json`), not its place in the list. The in-window menu draws a
   submenu in place, under its name.
-- The list shown with nothing open is drawn by the workspace over the
+- The editor starts hidden, opens for the first tab (including restored
+  tabs) and hides when the last tab in any pane closes. When explicitly
+  shown with nothing open, the workspace draws the recent list over the
   editor, under the row of tabs, so the buttons at its end stay there. It
   is shown only with no folder, no workspace file and no tab. Its rows
   are clicked by position in `tests/ui/recent.rs`
@@ -1927,8 +2440,11 @@ platform behaviour.
   runs `powershell` under ConPTY, and Ctrl+K is likely to wait for the
   second key of the pane shortcuts before it reaches the shell.
 - Git: the list shows, stages, unstages and discards, and what is staged
-  (or everything, when nothing is) is committed and pushed. There is no
-  pull or fetch and no amending. What changed in a file is a read-only
+  (or everything, when nothing is) is committed and pushed, and a pull
+  brings in only what fast-forwards (no merge, no rebase, no choosing
+  between them: a diverged branch shows git's own error). There is no
+  fetch on its own, so "Pull ↓N" counts what was last fetched, which
+  only a pull (or git elsewhere) brings up to date, and no amending. What changed in a file is a read-only
   unified view with no selection, copy or find, read again when git is
   (not at each key); the marks in the gutter are against the raw staged
   text (no filters or LFS), lag typing by one comparison, and a new file
@@ -1936,7 +2452,15 @@ platform behaviour.
   message of a commit is one line, typed in a field with the limits of
   the sidebar's name field. A commit is made with the user's own git
   settings (identity, signing, hooks); what git says when it fails is
-  shown as it is. A push that needs a name or a password that is kept
+  shown as it is. A pull that git can't do over changed files that are
+  in its way fails the same way; one with unsaved changes in an open
+  file of the repository is refused before git is asked, naming the
+  files, and a file changed in the editor while a pull runs is not
+  read again (nothing of it is lost). Pull was tried only against a
+  local remote, in the model's tests and the headless window; a remote
+  that asks for a name or a password fails as a push does. A pull that
+  brings a file the editor has open as a conflict-free change is read
+  again, but a file deleted or renamed by it is left to the watcher. A push that needs a name or a password that is kept
   nowhere fails instead of asking; one over ssh with a passphrase and no
   agent may ask in the terminal the app was started from, or fail. Only
   the commit and push to a local repository were tried, in the headless
@@ -2016,7 +2540,64 @@ platform behaviour.
   when a model that lacks it is chosen. Ollama's own switch for
   thinking is not offered. The effort button's place was never
   clicked by a real mouse.
-- Assistant: two providers. Claude Code is an agent in the open folder
+- Effort of the setup's places and subagents: a worker's effort was
+  only tried against the stand-ins (`a_workers_effort_is_the_one_its_place_was_set_to`:
+  Claude Code's `--effort`, Codex's `turn/start`), never against a real
+  one. A Codex role's `model_reasoning_effort` in its config file was
+  never tried against the real Codex (the key is from the schema the
+  installed Codex generates). The levels a subagent of Claude Code's
+  may be given are the five the real 2.1.348 took in `--agents`; a
+  later Claude Code that takes more is not offered them, and one that
+  takes fewer would refuse all of Norma's subagents. A place of Claude
+  Code's on the Norma side is offered every level the model lists, as
+  a conversation is. An effort chosen for a model is kept when that
+  model no longer lists it, and passed on as it is. The plan card
+  names the effort a model is chosen with (`Pick::label`, `· high`); the
+  `**Spent**` table names the model alone, not its effort. The
+  second step was only seen in the headless window, in the dark
+  colours.
+- Codex in a run: a worker on a model of Codex's was only tried against
+  a stand-in (`a_task_given_to_a_model_of_codexs_is_done_by_the_codex_program`,
+  a task that looks) and in the headless window; never a real task, a
+  change to a copy, or an approval of one, by hand. It is started in
+  the task's copy under the user's own Codex settings (Norma sets
+  neither approvals nor sandbox), so with the usual `on-request` and a
+  sandbox that only reads each command or change a task wants asks
+  leave of the user, and what it asks that way is shown as Codex says
+  it (no path for a change); the run never answers it itself. For the
+  planner and tasks that look, no tool is taken away (Claude Code is
+  given `Read` and `Bash` only): Codex works under its own policy, the
+  planner in the user's folder, not a copy. Its time is not limited
+  (as Claude Code's isn't), and a Codex task is counted as one at a time
+  as set on its side of the sheet. What a Codex worker spent is what
+  `thread/tokenUsage/updated` says, with the doubts of Codex's above.
+- Codex: built against the schema `codex app-server
+  generate-json-schema` wrote for codex-cli 0.179.0-alpha.5.1, and
+  tried against the real one only from a probe that asked
+  `initialize`, `model/list` (GPT-6-Luna and GPT-5.6-Luna) and an
+  ephemeral `thread/start` (no turn, no tokens). A turn, its words, a
+  command or a change asking leave, Stop, what it spent, resuming a
+  thread and pictures were only tried against a stand-in that answers
+  as the schema says; never by hand in the window. Its own subagents
+  (`collabAgentToolCall`, `subAgentActivity`) are shown by thread, with
+  their prompts and results where reported by the parent. Direct child
+  thread events remain separate and are ignored. Its plans,
+  reasoning, hooks, reviews and web results are not shown (a web
+  search is a card with its query). Leave to change its permissions
+  (`item/permissions/requestApproval`), questions for the user
+  (`item/tool/requestUserInput`), MCP elicitations and the legacy
+  approvals are refused with an error, which may fail what asked. No
+  Allow for the session, no amendments of its rules; Allow all answers
+  its questions as it does Claude Code's. Its skills and slash
+  commands are not looked at (its MCP servers are, in the sheet: see
+  MCP servers). What it spent counts the thread's
+  totals from when it was opened, so a resumed thread's first turn
+  carries all it spent before; whether `inputTokens` holds the cached
+  ones is not known. The model and effort chosen take from the next
+  turn. Windows untried (it would be `codex.exe` or `codex.cmd` on the
+  path, ended by closing what it reads).
+- Assistant: three providers (Codex's gaps are above; the rest of this
+  is of the other two). Claude Code is an agent in the open folder
   (the first one, of several); Ollama is a chat that is told the path of
   the folder (a system message, kept up to date when the first folder
   changes) and, if the model uses tools, can list, read and search it,
@@ -2030,8 +2611,13 @@ platform behaviour.
   but is told by its name alone: a key pasted into a file called
   anything else is read like any other, and a source file with
   "secret" in its name is asked about each time and passed over by a
-  search of its folder. A search is of the text as it is (no regular expression), a
-  file is read 100,000 bytes at a time (the model has to ask for the
+  search of its folder. A search is of the text as it is (no regular expression; whether a
+  model asks for the lines around, or for a part of a file by its
+  lines, in place of reading all of it was never tried with a real
+  one, nor what time it saves a run), a
+  file is read 100,000 bytes at a time (32,000 for a run's worker, which
+  is also sent `keep_alive` 30m; a single line longer than that is still
+  given whole up to 100,000) (the model has to ask for the
   next part by its line; a line longer than that is cut and its rest
   can't be read), and one over 2 MB or not
   UTF-8 not at all. A chat opened again from the list is sent what was
@@ -2042,7 +2628,7 @@ platform behaviour.
   the model is given at once is Ollama's own setting, not looked at
   here: past it Ollama leaves out the start of what was said without
   a word (only a run's workers are refused instead). Ollama is not started by the app: its server has
-  to be running. No other provider yet (see the next steps). Nothing of
+  to be running. No other provider but Codex yet (see the next steps). Nothing of
   a conversation's provider outlives it: closing its tab, opening
   another folder or quitting ends it, without asking, even while it
   works (what was said is kept, the answer under way is cut where it
@@ -2069,8 +2655,8 @@ platform behaviour.
   Whether a model sees is not asked beforehand; what the server answers
   is shown. Pasting was tried with the test's clipboard only, never
   the system's (a real screenshot, a TIFF from Preview, a bitmap on
-  Windows). Slash commands are only suggested for Claude Code (none for
-  Ollama), and before a conversation of Claude Code's has started in
+  Windows). Slash commands are suggested for Claude Code and, Norma's
+  own, for Codex (none for Ollama), and before a conversation of Claude Code's has started in
   the folder, only its own and the user's are listed, not the folder's
   (`.claude/commands`, its skills): those come once one has started.
   A command is sent as a message (but `/mcp`, which opens the sheet
@@ -2122,7 +2708,12 @@ platform behaviour.
   any words) does not say it, and a chat opened again from the list
   has forgotten it. Each second's tick also redraws the workspace,
   which observes the panel. A wide block of code moves sideways only by a sideways
-  movement (two fingers, or Shift and the wheel): it has no scrollbar. The text of a conversation is selected with the mouse only
+  movement (two fingers, or Shift and the wheel): it has no scrollbar.
+  A table wider than an answer moves sideways the same way (its
+  columns as wide as their longest unbroken word needs). What is
+  selected in a scrolled block is by the text's painted place, tried
+  only with a double click in the headless window
+  (`assistant::wide_blocks`). The text of a conversation is selected with the mouse only
   (drag, double and triple click, Shift+click) and copied as plain
   text, the marks of lists put back but not bold, links or headings;
   no Select All there, no keys that move the selection, and a drag
@@ -2130,8 +2721,7 @@ platform behaviour.
   of a tool's card, the marks of a list and the name of a block's
   language are not selectable. A line break
   inside a paragraph is kept, not joined as Markdown has it; no nested
-  styles across links, no footnotes, no HTML, a table's columns are all
-  as wide. A link to a file, and code that looks like a path or a name, goes there:
+  styles across links, no footnotes, no HTML. A link to a file, and code that looks like a path or a name, goes there:
 the file from any of the open folders (or by the end of its path), at
 its line and column if they are written, or where the name is declared,
 as Go to Definition goes (no language server; `Type::name` prefers the
@@ -2175,10 +2765,86 @@ The first click of a double click follows the link. The model chosen, the panel'
   the session, each turn is counted again). It is the session's totals
   when the turn ended, not what the turn cost, and nothing says what it
   costs in money.
-- MCP servers: Claude Code's only; Ollama is in the sheet's menu of
+- Providers set up: Claude Code and Codex are "there" if their program
+  is found, whether or not they are signed in or work; Ollama only while
+  its server answers, so one started after Norma is seen when the menu
+  of models or the orchestration sheet opens, or by Check again. The
+  detection in `main.rs` was only compiled; everything else was tried
+  in the headless window with `set_presence`, never by hand (Check
+  again is clicked in no scenario). A provider uninstalled while Norma
+  runs is not noticed until looked for again (only missing ones are).
+  Where a provider is missing and a default chosen by hand is the model
+  Norma's fallback would be, the fallback goes on to another provider's
+  model.
+- Limits (`agent/usage.rs`): not drawn in the profile yet. Claude
+  Code's are read from the text of its `/usage` (the real 2.1.353,
+  about 2 s), which may change between versions; Codex's from
+  `account/rateLimits/read` of the real Codex app's codex-cli (two
+  windows, 5h and week, about 2 s), as `the_real_limits_are_asked`
+  (ignored) shows; several buckets, a window of no length, an error
+  and a Codex that says nothing only against stand-ins. Codex's reset
+  is said as a time from when it was read, not a date. The asking from
+  `main.rs` was only compiled, and `/status` only seen in the headless
+  window, with `set_usage` and `set_signed`. `/status` is a note of the
+  panel's, kept with the chat as notes are; a chat of nothing else is
+  not empty, so its message goes to the bottom. Codex's commands are
+  three: no `/model` (the menu of models opens at a click's place),
+  nothing of Codex's own TUI commands, and anything else typed after a
+  slash is sent to Codex as before.
+- Profile's limits: only seen in the headless window, in the dark
+  colours, fed by `set_usage`; asking from the sheet (open, Check again)
+  was only compiled. Claude Code's reset is its own text, as read;
+  Codex's is counted from `resets_at` as drawn, but the sheet is drawn
+  again only when something else changes, so it can lag by minutes.
+  The percent is not asked again while the sheet stays open.
+- Profile: it only says how each provider is; there is no Sign in or
+  Sign out yet. Claude Code's answer was read from the real 2.1.348
+  signed in, and Codex's from the real 0.179 signed out ("Not logged
+  in", exit 1); what Claude Code says signed out, or with a key, and
+  what Codex says signed in, were written for the tests from their
+  help, not seen. A key in the environment that a program does not
+  count as a sign-in shows as signed out. Asking runs each program once
+  (about as long as it takes to start), also as the app starts; one
+  that takes over 10 s is not known. A sign-in or sign-out made
+  elsewhere is seen when the menu of models or the profile next opens,
+  or by Check again, not before. A provider signed out is still handed
+  work by a run and still chosen for new conversations, where it fails
+  with its own error. `account::look` was run once against the real programs
+  (`the_real_programs_are_asked`, ignored: Claude Code in, Codex out,
+  about a second); the asking in `main.rs` was only compiled, and the
+  sheet and the menu's heading were only seen in the headless window, in the dark colours, with
+  `set_signed`; Check again is clicked in no scenario. Norma's mark is
+  the constellation in one colour, not the app's coloured icon. In a
+  narrow panel a long status is cut.
+- Model test: the export of run 3 (Codex) was tried only on real
+  threads that were not runs and on a made-up run; how Codex's agents'
+  threads are linked to the run's is a guess at the format.
+  `scripts/model-test.sh` was only run with `--dry-run`: no real step
+  was made from it. The `orchestrate` example was run to its end only
+  against a stand-in for Claude Code (a plan of a look and a task that
+  writes a file git ignores, applied). `stream.py` was fed lines written
+  by hand in the shapes of `claude -p --output-format stream-json` and
+  `codex exec --json` (the latter's names of events and items are from
+  memory of its format, not read from this Codex), and run 1's export
+  from such a chat read a real session's figures; whether a `codex exec`
+  thread's rollout holds the prompt as `export.py` looks for it is not
+  known. Whether `--allowedTools` rules such as
+  `Bash(mkdir -p investigations:*)` and `Write(investigations/**)` let
+  the runs do what they need, and no more, was not tried.
+- MCP servers: Codex's are listed as they are in the sheet's own
+  ephemeral thread; none can be turned off or on (no way that keeps to
+  the folder; the global `config.toml` is left alone); Reconnect
+  reloads all of them; Cancel and the time limit stop only the sheet's
+  wait, not Codex's sign-in, which still reloads if it ends later, and
+  closing the sheet ends the Codex that waits for the page; a status
+  Codex does not say is shown as Connecting…; `/mcp` typed to Codex
+  opens the sheet on Codex's. Tried against the real 0.179 only from a probe
+  (the list in an ephemeral thread, a reload); a sign-in, a reload
+  from the sheet and telling a conversation only against a stand-in.
+  The rest of this is of Claude Code's: Ollama is in the sheet's menu of
   providers and has none (Norma is no MCP client, so a model of
   Ollama's gets no MCP tools). A server can be connected, disconnected,
-  reconnected and signed in to; nothing can be added or removed, and a
+  reconnected and signed in to, and added and removed (see below), and a
   server's tools or error can't be opened (no chevrons). What is
   disconnected stays so for that folder in every later Claude Code
   there, as Claude Code's own `/mcp` keeps it; with no folder open
@@ -2205,9 +2871,27 @@ The first click of a double click follows the link. The model chosen, the panel'
   list is asked when the sheet opens, after a change and while a
   server connects, not again after. While the sheet is open, the
   conversation is out of sight under it, a card that asks Allow or
-  Deny too. The menu of providers opens where it was clicked, partly
-  over the ×. In a list of sessions dragged narrow the row's name is
-  cut.
+  Deny too. In a list of sessions dragged narrow the row's name is
+  cut. Adding and removing: **Add and Remove were only run against
+  stand-ins (a shell script as `claude`, as `codex`), never the real
+  `claude mcp add/remove` or `codex mcp add/remove` from the sheet**:
+  Claude Code's argument order (name, then `-e` or `-H`, then `--` and
+  the command, always `-t stdio|http|sse`) is from `claude mcp add
+  --help`, Codex's from its description, not a real Codex (none was
+  installed where it was written). Codex's adds go to its global
+  `config.toml`, so they are for every folder, and a removal there
+  touches that file too; a Claude Code server of scope local or project
+  is for the folder it was run in (`project` writes `.mcp.json`
+  there). **A conversation already started sees a new Claude Code
+  server only when its own Claude Code next starts**; it is told of
+  nothing added or removed (`tell_conversations` is for toggles). What
+  the provider's program says on a failure is shown (values hidden); one
+  not ended in 20 s is killed and said so. A value with `;` can't be
+  entered in Environment or Headers, and an argument with blanks needs
+  quotes. A server set up in more than one scope is removed from the
+  scope its row names. Not covered by a scenario: the first-time empty
+  state, Scope with no folder open and a failed Remove. Seen only in
+  the headless window, in the dark colours.
 - Claude Code's subagents (the sheet's Claude Code side): listed from
   their files only, at the top of `.claude/agents/` (no subfolders, no
   plugins' agents, not Claude Code's built-in ones, which a line names),
@@ -2323,6 +3007,24 @@ The first click of a double click follows the link. The model chosen, the panel'
   A file git ignores is carried only if a task names it exactly, as a
   path from the open folder on: one written elsewhere, a folder or a
   pattern is left in the copy.
+  What a conversation switched to or from the orchestrator carries is
+  its words only (no tools, notes or pictures), written into the
+  message, not given as the provider's own history; the planner is sent
+  it again with every plan, which costs tokens each time. Only tried
+  against the stand-in, in the headless window.
+  The review's table is only asked of the model: a reviewer that ignores
+  it is wrapped (its words under a row that says so, counted as one
+  finding), and a table whose severities are read wrongly counts wrongly.
+  The plan card's editor sets a model and its effort, and a pick applies
+  at once. Not covered by a scenario: scrolling the card's list of
+  tasks (plans there have two), Show older models (no stand-in model is
+  older) and Try again with its asking again after a failure. The Edit
+  button, the switch of providers, the effort chips, the two-step Discard
+  plan, the notice, the hint and Apply or Discard turning the
+  orchestrator off were only seen in the headless window, in the dark
+  colours, against the stand-ins. A run with Review off was only tried
+  against stand-ins; with it off the changes carry no findings, so the
+  hint "Fix review findings" is never drawn.
 - Export: only what was asked and answered, with no date and no name
   of the model. Pictures are not exported (a message of pictures alone
   is "(a picture)"; pictures said with words are left out without a
@@ -2364,10 +3066,26 @@ The first click of a double click follows the link. The model chosen, the panel'
   be selected, and it is not made larger when the pane is, only smaller.
   The Markdown is read as the
   assistant's answers are (a line break in a paragraph is kept, no
-  HTML, no pictures, no footnotes, a table's columns all as wide), and
+  HTML, no pictures, no footnotes), and
   drawn by a copy of the assistant's drawing (`markdown_view`), not the
-  same one. Nothing in a preview can be selected or copied but a block
-  of code. A link to `#a-heading` is not followed. A preview follows
+  same one. Its text (paragraphs, headings, items of lists, quotes,
+  cells, code, and the Markdown of a spec's descriptions) is selected
+  with the mouse and copied as plain text, the marks of lists put back;
+  diagrams, pictures and SVG previews are not, nor what a spec draws
+  outside its descriptions' Markdown (method, path, an operation's
+  summary, names, types, servers, and the descriptions of parameters,
+  bodies, responses and properties); no Select All, no keys that move
+  the selection, the first click of a double click on a link follows
+  it, and a drag past the top or bottom scrolls only while the mouse
+  moves. Selecting was only tried in the headless window
+  (`previewing::selecting`), in the dark colours. Code blocks and tables wider than the pane move sideways,
+  by a sideways movement only (two fingers, or Shift and the wheel),
+  with no scrollbar; a table's columns are as wide as their longest
+  word needs, so a cell of plain words may not wrap before it scrolls.
+  A long word in a paragraph still wraps by character. Only seen in the
+  headless window (`previewing::wide_blocks`, which compares pixels
+  before and after a sideways wheel); never with a real trackpad. A
+  link to `#a-heading` is not followed. A preview follows
   its text one way only (scrolling the preview does not scroll the
   text), puts the part of the line at its top (never in the middle),
   and goes by the parts of the top of a document: a line inside a long
@@ -2414,6 +3132,11 @@ The first click of a double click follows the link. The model chosen, the panel'
   missing when it was opened is not watched once it appears. If the
   system refuses to watch, nothing says so. Every save of the editor's
   own makes one more reading of that folder.
+- Sheets' text size: a model's name in the two columns of the setup is
+  cut at the button's width (132) whatever the size; a note under a row's
+  name is cut to one line, so at large sizes it shows less. The welcome
+  keeps its share of the panel's height, so at very large sizes its top
+  line is cut. Seen only in the headless window (`profile::sheets_follow_the_font_size`).
 - Font size: whole sizes from 8 to 32, one for files, comparisons,
   terminals and the assistant's conversation together (no size of the
   terminal's own) and no font family; 8 to 20 for the sidebar and for
@@ -2555,15 +3278,18 @@ The first click of a double click follows the link. The model chosen, the panel'
    the tabs are (`session.rs`).
 3. More languages for the colouring; the search, the first lexing and the
    wrapping of a large file off the UI thread.
-4. Git: pull and fetch, a message of several lines, selection and find in
+4. Git: fetch (and a pull that merges or rebases, by choice), a message of several lines, selection and find in
    the view of what changed. Split downwards.
 5. Go: a language server behind `symbols::search` (the question and the
    list of places it answers with stay as they are), for the languages
    whose server is installed, with the name search for the rest;
    a preview of the places, Go to Symbol, places kept as text moves.
-6. Assistant: other agents through the Agent Client Protocol (Codex,
-   Gemini, Copilot and OpenCode speak it over stdio, some through an
-   adapter), as one more provider beside the two in `model::agent`,
-   written against a real one that is installed. Then Claude Code's kept
+6. Assistant: try Codex by hand (a turn, a command and a change asked
+   about, Stop, a resumed thread) and show its subagents; then other
+   agents through the Agent Client Protocol (Gemini, Copilot and
+   OpenCode speak it over stdio, some through an adapter; Codex does
+   not, it speaks its own `app-server`), as one more provider beside
+   the three in `model::agent`, written against a real one that is
+   installed. Then Claude Code's kept
    conversations, keeping the pictures of a chat (as files beside it),
    pictures from files and by dragging, and remembering the model chosen.

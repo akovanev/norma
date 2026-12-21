@@ -70,6 +70,9 @@ pub struct Changes {
     /// The tasks whose work collided and was put in by the integrator, by
     /// title.
     pub settled: Vec<String>,
+    /// How many findings the review of the whole made (0 where there was
+    /// none, or it found nothing).
+    pub findings: usize,
 }
 
 impl Changes {
@@ -118,6 +121,7 @@ pub fn put_together(
             files,
             left_out,
             settled: Vec::new(),
+            findings: 0,
         },
         left,
     })

@@ -97,6 +97,9 @@ pub struct Workspace {
     pub(crate) editor: Entity<Editor>,
     /// Draw the menus inside the window (the OS has no global menu bar).
     pub(crate) in_window_menu: bool,
+    /// No provider of the assistant is set up, as it last said: Add to
+    /// Chat is greyed out and does nothing.
+    no_assistant: bool,
     /// Index of the in-window menu that is dropped down, if any.
     pub(crate) open_menu: Option<usize>,
     /// The system pickers that have been shown, oldest first.
@@ -194,10 +197,22 @@ impl Workspace {
         .detach();
         // What is open in it is remembered when tabs are opened, closed,
         // moved or switched, or the zoom changes: not at every key.
-        cx.observe(&editor, |this, editor, cx| {
+        let mut had_tabs = false;
+        cx.observe_in(&editor, window, move |this, editor, window, cx| {
             let mark = editor.read(cx).layout_mark();
             if mark != this.layout_mark {
                 this.layout_mark = mark;
+                // Include restored tabs, but leave an explicitly hidden editor
+                // alone when its existing tabs change.
+                let has_tabs = editor.read(cx).has_tabs();
+                if has_tabs != had_tabs {
+                    had_tabs = has_tabs;
+                    if has_tabs {
+                        this.show_editor(cx);
+                    } else {
+                        this.update_empty_editor(window, cx);
+                    }
+                }
                 this.save_session(true, cx);
             }
             // The menu of a tab needs the rest of the window covered while
@@ -228,6 +243,7 @@ impl Workspace {
                 SidebarEvent::FoldersChanged => {
                     window.set_window_title(&this.title(cx));
                     this.watch_folders(cx);
+                    this.update_empty_editor(window, cx);
                     // The same terminals, of other folders now.
                     this.save_session(false, cx);
                 }
@@ -257,8 +273,9 @@ impl Workspace {
         let assistant = cx.new(AssistantPanel::new);
         // What it shows is drawn here too (the list of sessions), and
         // its row of tabs has the buttons while the editor is hidden.
-        cx.observe(&assistant, |this, _, cx| {
+        cx.observe(&assistant, |this, assistant, cx| {
             this.tell_sides(cx);
+            this.tell_no_assistant(assistant.read(cx).no_provider(), cx);
             cx.notify();
         })
         .detach();
@@ -313,6 +330,7 @@ impl Workspace {
             // it without a Windows machine.
             in_window_menu: !cfg!(target_os = "macos")
                 || std::env::var_os("NORMA_MENU_BAR").is_some(),
+            no_assistant: false,
             open_menu: None,
             pickers_shown: Vec::new(),
             watcher: None,
@@ -439,6 +457,18 @@ impl Workspace {
         }
     }
 
+    /// An empty editor shows recent entries until a folder or workspace opens.
+    fn update_empty_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.read(cx).has_tabs() {
+            return;
+        }
+        if self.workspace_file.is_none() && self.sidebar.read(cx).tree().roots().is_empty() {
+            self.show_editor(cx);
+        } else if self.editor_open {
+            self.toggle_editor(window, cx);
+        }
+    }
+
     /// Gives the keyboard to the text: the file's, or, while the editor
     /// is hidden, the message to the assistant.
     pub(crate) fn focus_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -456,6 +486,25 @@ impl Workspace {
     /// hidden are shown, for the buttons at the end of its last row of
     /// tabs that hide and show them; and the assistant, which has those
     /// buttons while the editor is hidden.
+    /// The assistant says whether no provider of it is set up: the menus
+    /// are made again, and the text's menu let open, only when that
+    /// changes (the assistant is heard every second of a turn).
+    fn tell_no_assistant(&mut self, none: bool, cx: &mut Context<Self>) {
+        if self.no_assistant == none {
+            return;
+        }
+        self.no_assistant = none;
+        self.editor
+            .update(cx, |editor, _| editor.set_chat_available(!none));
+        self.update_menus(cx);
+    }
+
+    /// Whether no provider of the assistant is set up, as the menus have
+    /// it. For tests.
+    pub fn no_assistant(&self) -> bool {
+        self.no_assistant
+    }
+
     fn tell_sides(&mut self, cx: &mut Context<Self>) {
         let sides = Sides {
             sessions: self.sessions_open,
@@ -523,7 +572,7 @@ impl Workspace {
     /// the UI test never starts either.
     pub fn use_agents(&mut self, cx: &mut Context<Self>) {
         self.assistant
-            .update(cx, |assistant, _| assistant.use_installed());
+            .update(cx, |assistant, cx| assistant.use_installed(cx));
     }
 
     /// Shows the assistant with a conversation in which nothing was said
@@ -1100,6 +1149,7 @@ impl Workspace {
             word_wrap: editor.wraps_words(),
             wrap_tabs: editor.wraps_tabs(),
             recent: self.recent().to_vec(),
+            no_assistant: self.no_assistant,
         }));
         cx.notify();
     }
@@ -1504,6 +1554,7 @@ impl Workspace {
             .update(cx, |sidebar, cx| sidebar.set_workspace_name(name, cx));
         window.set_window_title(&self.title(cx));
         self.watch_folders(cx);
+        self.update_empty_editor(window, cx);
         // The terminals are remembered for what is open now.
         self.save_session(false, cx);
         cx.notify();

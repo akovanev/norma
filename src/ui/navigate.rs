@@ -31,6 +31,10 @@ impl Workspace {
     /// (the selection's, or the part under the caret or the right click)
     /// attached to the assistant's message, which takes the keyboard.
     pub fn add_to_chat(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // With no provider set up there is no chat to give them to.
+        if self.no_assistant() {
+            return;
+        }
         let Some(lines) = self
             .editor
             .update(cx, |editor, cx| editor.take_chat_lines(cx))

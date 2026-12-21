@@ -266,7 +266,7 @@ const RUN_GAP: f32 = 8.;
 
 /// Where to click a button at the right of the bottom row of the card in
 /// the part at `index`: `from_right` from the card's right edge.
-fn card_button(ui: &mut Ui, index: usize, from_right: f32) -> (f32, f32) {
+pub(crate) fn card_button(ui: &mut Ui, index: usize, from_right: f32) -> (f32, f32) {
     let bounds = ui
         .assistant(|assistant, _, _| assistant.part_bounds(index))
         .expect("the part is in view");
@@ -1025,8 +1025,8 @@ pub fn models() {
             "Orchestrator",
             "[Claude Code]",
             "Default (recommended)",
-            "Opus 5.5",
             "Haiku 5.5",
+            "Opus 5.5",
             "More…",
             "[Ollama]",
             "llama3.2:3b",
@@ -1043,7 +1043,7 @@ pub fn models() {
     open_menu(&mut ui);
     let more = menu_row(&mut ui, 5, 9);
     ui.click(more.0, more.1);
-    assert_eq!(menu(&mut ui)[5], "Opus 4.6");
+    assert_eq!(menu(&mut ui)[4], "Opus 4.6");
     ui.screenshot("menu-more");
     ui.workspace(|workspace, _, cx| {
         workspace
@@ -1054,7 +1054,7 @@ pub fn models() {
     // A model chosen before anything is said is what Claude Code is
     // started with.
     open_menu(&mut ui);
-    let haiku = menu_row(&mut ui, 4, 9);
+    let haiku = menu_row(&mut ui, 3, 9);
     ui.click(haiku.0, haiku.1);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
     assert_eq!(label(&mut ui), "Haiku 5.5");
@@ -1067,7 +1067,7 @@ pub fn models() {
     );
     // One chosen later is what the same conversation goes on with.
     open_menu(&mut ui);
-    let opus = menu_row(&mut ui, 3, 9);
+    let opus = menu_row(&mut ui, 4, 9);
     ui.click(opus.0, opus.1);
     assert_eq!(label(&mut ui), "Opus 5.5");
     ui.type_text("say hello");
@@ -1865,7 +1865,8 @@ pub fn history_kept() {
         .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
         .collect::<String>();
     assert!(written.contains("One, two"), "{written}");
-    click_at(&mut ui, SEND);
+    // The empty editor has closed, so Stop is next to the sidebar.
+    ui.click(EDITOR_RIGHT - PANEL_RIGHT + SEND.0, SEND.1);
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     // It was said last: it is first now.
     assert_eq!(history(&mut ui), ["say hello", "hello"]);
@@ -2106,6 +2107,12 @@ pub fn hiding_sides() {
     assert!(editor(&mut ui));
     ui.key("escape");
     ui.screenshot("editor-back");
+    ui.action(norma::app::actions::CloseFile);
+    assert!(editor(&mut ui));
+    ui.action(norma::app::actions::CloseFile);
+    assert!(!editor(&mut ui));
+    ui.click_row("README.md");
+    assert!(editor(&mut ui));
 }
 
 /// In a window with room for them, the parts are as wide as they start:
@@ -2116,8 +2123,10 @@ pub fn parts() {
     use norma::ui::layout::{SESSIONS_WIDTH, SIDEBAR_WIDTH};
     let (width, height) = (1700., 900.);
     let mut ui = Ui::as_started_in("assistant-parts", width, height);
+    assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     let root = ui.project();
     ui.open_folders(&[&root]);
+    assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     let row = ui.row_y("README.md");
     ui.click(width - SIDEBAR_WIDTH + 60., row);
     let half = (width - SESSIONS_WIDTH - SIDEBAR_WIDTH) / 2.;
@@ -2164,6 +2173,18 @@ pub fn parts() {
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
         Some(half - 100.)
     );
+    // The terminal still has the keyboard; Close File there closes the
+    // terminal. Give it back to the text to close its last tab.
+    ui.click(editor_left + 40., crate::harness::line_y(0));
+    ui.action(norma::app::actions::CloseFile);
+    assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
+    ui.workspace(|workspace, _, cx| {
+        workspace.sidebar().update(cx, |sidebar, cx| {
+            let root = sidebar.tree().rows()[0].root;
+            sidebar.remove_folder(root, cx);
+        });
+    });
+    assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
 }
 
 /// What was said is selected with the mouse and copied.
@@ -2903,6 +2924,7 @@ fn spent(uses: &[(&str, u64, u64)]) -> Spent {
                 output,
                 cache_read: 0,
                 cache_written: 0,
+                ..Use::default()
             })
             .collect(),
         millis: 0,
@@ -3137,4 +3159,46 @@ pub fn tab_menu() {
     assert_eq!(titles(&mut ui), ["New chat"]);
     assert!(transcript(&mut ui).is_empty());
     ui.screenshot("closed-all");
+}
+
+/// A block of code and a table wider than an answer move sideways by a
+/// sideways movement only, and what is selected there is still what is
+/// under the mouse.
+pub fn wide_blocks() {
+    let mut ui = Ui::new("assistant-wide-blocks");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+    ui.toggle_assistant();
+    let code = "let wide = \"a very long line of code that goes on and on past the edge of the answer, and further still\";";
+    let answer = format!(
+        "Here:\n\n```rust\n{code}\n```\n\n| Name | Note |\n|---|---|\n| a | AVeryLongCellWordThatCannotBeBrokenAnywhere_and_goes_on_and_on_and_on_past_the_edge |\n"
+    );
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m1/0", &answer)], cx));
+    ui.draw();
+    ui.screenshot("before");
+    // The code is the second block, the table the third.
+    let x = PANEL_LEFT + 100.;
+    let mut moved = Vec::new();
+    for y in [139., 208.] {
+        ui.mouse_move_free(x, y);
+        let before = ui.pixels();
+        ui.scroll(x, y, -60., 0.);
+        let after = ui.pixels();
+        moved.push((before, after));
+        ui.screenshot(&format!("scrolled-{y}"));
+    }
+    for (before, after) in moved {
+        if let (Some(before), Some(after)) = (before, after) {
+            assert_ne!(before, after, "a wide block did not move sideways");
+        }
+    }
+    // Selecting in the scrolled code takes the text under the mouse: a
+    // double click on a word that was out of view before.
+    ui.double_click(x + 120., 139.);
+    let selected = ui.assistant(|assistant, _, _| assistant.selected_said());
+    assert!(
+        !selected.is_empty() && code.contains(&selected),
+        "{selected:?}"
+    );
 }

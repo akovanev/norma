@@ -1,101 +1,35 @@
 # Norma
 
-Norma is my personal IDE project: a small, fast code editor written in Rust.
+Plan with one model, write code with another, and choose a third for review.
+Norma brings Claude Code, Codex, and local Ollama models together in a
+lightweight code editor for macOS and Windows.
 
-It keeps the feature set deliberately minimal and puts agents first: Claude Code
-and local models through Ollama work right beside the code.
+![Norma showing a chat, three active agents, and the code editor side by side](assets/screenshots/norma.png)
 
-**Small:** a ~16 MB app with no runtime to install.
+## Multi-model orchestration (experimental)
 
-![Norma: a Claude Code conversation running three agents in parallel, the code
-beside it, and the agents at work listed under the sessions](assets/screenshots/norma.png)
+1. **Review the plan.** Type `/orchestrate <task>` to break a feature into
+   tasks. Change the model and effort level for each task before you click **Run**.
+2. **Run agents in parallel.** Each agent works in its own copy of the Git
+   repository. Follow its progress, track token usage, or switch it to a
+   fallback model.
+3. **Get a second opinion.** Turn on **Review** to have another model check
+   the combined changes. Inspect the findings and file diffs, then apply or
+   discard the changes.
 
-## Agents
+## Models and tools
 
-- **Claude Code in a panel**: your own install, with your settings and hooks.
-  One conversation per tab, kept per workspace and listed as sessions.
-- **Multi-agent runs, live**: every agent a model starts is shown in a tree
-  with its model, tokens and time. Open any agent in its own read-only tab
-  to follow what it's doing.
-- **You decide what runs**: each tool asks with Allow / Deny, or use
-  "Allow all" for the folder until you turn it off.
-- **Answers link into the code**: click a path or a name to open the file
-  or jump to where it's declared.
-- **Local models via Ollama**, with read-only access to the folder.
-- Slash commands, effort level, pasted screenshots, export to Markdown/PDF.
+- **Local models.** Use Ollama to explore your codebase with read-only
+  file and search tools, or assign local models to tasks in a plan.
+- **MCP servers.** Check connection status, sign in, and reconnect servers
+  for Claude Code and Codex from one panel.
 
-## Orchestration
+## Run from source
 
-New: tried against stand-ins and one real model test
-([result](playground/model-test-experiment-result.md)), not yet on
-real coding tasks.
+Install Rust with [rustup](https://rustup.rs) and the tools for your platform.
 
-- **Orchestrator (Norma)**: pick it first in the model menu or type
-  `/orchestrate <task>`. A planner splits the work into tasks shown on a card;
-  nothing runs until you click Run.
-- **Separate copies**: each task works in its own git copy, never your folder,
-  on Claude Code or a local Ollama model, with a default and a fallback model.
-- **Changes come back on a card**: compare each file, then Apply (merged with
-  what you changed meanwhile, never over it) or Discard. What collides goes to
-  an integrator model.
-- **Workers live under Agents**: right-click one to stop it or give it to its
-  fallback model; a Spent table gives tokens and time per model.
-- **Norma's subagents** for Claude Code: norma-simple, -look, -medium, -hard,
-  each on a model you choose.
+- **macOS** — Xcode Command Line Tools (`xcode-select --install`)
+- **Windows** — Visual Studio 2022 Build Tools with the C++ workload and Windows SDK
 
-## Status
-
-- Runs on macOS and Windows.
-- No Run or Debug options — not yet.
-
-## macOS
-
-### Getting started
-
-```sh
-cargo run --release                 # launch the IDE
-cargo run --release -- <folder>...  # open folders
-cargo test                          # run all tests
-```
-
-### Install as an app
-
-```sh
-scripts/bundle.sh             # build target/release/Norma.app
-scripts/bundle.sh --install   # and copy it to /Applications
-```
-
-It's then started from Launchpad, Spotlight or the Dock like any other app,
-and takes the `PATH` of your login shell, so Claude Code and its tools find
-what they find in your terminal.
-
-## Windows
-
-### Build
-
-Install once:
-
-```powershell
-winget install Rustlang.Rustup
-winget install Microsoft.VisualStudio.2022.BuildTools --override "--passive --wait --add Microsoft.VisualStudio.Workload.VCTools --includeRecommended"
-```
-
-The C++ tools bring the Windows SDK, whose `fxc.exe` GPUI needs for its
-shaders. Then, in a new terminal:
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
-```
-
-It checks the tools and builds `dist\Norma\norma.exe` (and
-`dist\Norma.zip`), a standalone exe. It is unsigned, so SmartScreen warns
-on first start (More info → Run anyway).
-
-To run it without making an exe:
-
-```powershell
-cargo run --release                  # empty window
-cargo run --release -- C:\code\app   # open a folder
-```
-
-See [CLAUDE.md](CLAUDE.md) for the project layout, rules and known gaps.
+From the repository root, run `cargo run --release` or open a project directly with
+`cargo run --release -- <folder>`.

@@ -380,6 +380,10 @@ fn main() {
         ("previewing: Markdown beside its text", previewing::markdown),
         ("previewing: the Open Preview button", previewing::button),
         (
+            "previewing: dragged back onto its file",
+            previewing::preview_dragged_back,
+        ),
+        (
             "previewing: wide blocks move sideways",
             previewing::wide_blocks,
         ),

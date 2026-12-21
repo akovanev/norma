@@ -1359,11 +1359,16 @@ impl Editor {
         let theme = theme();
         let id = self.panes[index].id;
         let active = index == self.active_pane;
+        // As wide as its share of the row. The weights are scaled to add
+        // up to the number of panes: grow factors that add up to less than
+        // one leave the rest of the row empty, as the weights of the panes
+        // left do once a pane that was resized goes.
+        let all: f32 = self.panes.iter().map(|pane| pane.weight).sum();
+        let grow = self.panes[index].weight * self.panes.len() as f32 / all;
         let area = div()
             .id(("pane", id.0))
             .relative()
-            // As wide as its share of the row.
-            .flex_grow(self.panes[index].weight)
+            .flex_grow(grow)
             .flex_shrink(1.)
             .flex_basis(px(0.))
             .min_w_0()

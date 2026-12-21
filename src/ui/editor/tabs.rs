@@ -177,6 +177,12 @@ impl Editor {
         self.pane_tab_bounds(self.active_pane, index)
     }
 
+    /// Where in the window the row of tabs of the pane at `pane` was last
+    /// drawn (without the buttons after it). For tests.
+    pub fn pane_tab_row_bounds(&self, pane: usize) -> Option<Bounds<Pixels>> {
+        Some(self.panes.get(pane)?.tabs_scroll.bounds())
+    }
+
     /// Where in the window the tab at `index` of the pane at `pane` is
     /// drawn.
     pub fn pane_tab_bounds(&self, pane: usize, index: usize) -> Option<Bounds<Pixels>> {

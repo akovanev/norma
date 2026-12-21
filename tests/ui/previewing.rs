@@ -498,3 +498,46 @@ pub fn wide_blocks() {
     }
     ui.screenshot("wide-after");
 }
+
+/// The tab of a preview dragged back onto the pane of its file: the pane
+/// it leaves goes, and the one left has the whole width.
+pub fn preview_dragged_back() {
+    let mut ui = Ui::new("preview-dragged-back");
+    let root = folder(&ui);
+    ui.open_folders(&[&root]);
+    ui.click_row("README.md");
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    open_preview_keys(&mut ui);
+    assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 2);
+    wait_for_preview(&mut ui, "The end.");
+    // The file's pane made narrower than the preview's.
+    let line = (EDITOR_RIGHT) / 2.;
+    ui.drag((line - 2., 300.), (line - 150., 300.));
+    assert!(ui.editor(|editor, _, _| editor.pane_shares())[0] < 0.4);
+
+    let (left, _, y) = ui.pane_tab(1, 0);
+    let (_, right, _) = ui.pane_tab(0, 0);
+    ui.mouse_down(left + 10., y, false);
+    ui.mouse_move(left + 30., y);
+    ui.mouse_move(right - 10., y);
+    ui.mouse_up(right - 10., y);
+    ui.screenshot("dragged-back");
+    assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 1);
+    assert_eq!(ui.editor(|editor, _, _| editor.pane_shares()), [1.]);
+    // Drawn across the whole editor, not at the share it had.
+    let row = ui
+        .editor(|editor, _, _| editor.pane_tab_row_bounds(0))
+        .unwrap();
+    assert!(
+        f32::from(row.right()) > EDITOR_RIGHT / 2.,
+        "the row of tabs ends at {:?}",
+        row.right()
+    );
+
+    // The file's tab shown again.
+    assert_eq!(pane_titles(&mut ui, 0), ["README.md", "Preview README.md"]);
+    let (left, _, y) = ui.pane_tab(0, 0);
+    ui.click(left + 20., y);
+    ui.screenshot("text-again");
+    assert_eq!(ui.lines()[0], "# Previewed 😀");
+}

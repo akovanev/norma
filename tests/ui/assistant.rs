@@ -2173,6 +2173,9 @@ pub fn parts() {
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
         Some(half - 100.)
     );
+    // The terminal still has the keyboard; Close File there closes the
+    // terminal. Give it back to the text to close its last tab.
+    ui.click(editor_left + 40., crate::harness::line_y(0));
     ui.action(norma::app::actions::CloseFile);
     assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     ui.workspace(|workspace, _, cx| {

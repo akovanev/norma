@@ -460,6 +460,11 @@ impl Editor {
         self.shown().map(|(_, file)| file)
     }
 
+    /// Whether any pane still has a tab open.
+    pub fn has_tabs(&self) -> bool {
+        self.panes.iter().any(|pane| !pane.tabs.is_empty())
+    }
+
     /// The files open in the active pane, in the order of their tabs.
     pub fn files(&self) -> Vec<&OpenFile> {
         self.pane_files(self.active_pane)

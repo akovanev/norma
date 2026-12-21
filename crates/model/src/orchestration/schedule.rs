@@ -394,6 +394,7 @@ mod tests {
             provider,
             id: id.to_string(),
             name: id.to_string(),
+            effort: None,
         }
     }
 

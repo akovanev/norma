@@ -40,8 +40,14 @@ real coding tasks.
   an integrator model.
 - **Workers live under Agents**: right-click one to stop it or give it to its
   fallback model; a Spent table gives tokens and time per model.
-- **Norma's subagents** for Claude Code: norma-simple, -look, -medium, -hard,
-  each on a model you choose.
+- **Review** in the message input asks the read-only `norma-review` agent
+  to append independent findings after Claude Code or Codex changes code.
+  In orchestration it reviews the combined changes before Apply.
+- **Norma's subagents** for Claude Code and Codex let you choose a model
+  for each role, including `norma-simple`, `norma-look`, `norma-medium`,
+  `norma-hard` and `norma-review`. Set these in Orchestration before starting
+  a new chat. Turn on **Subagents** in the message input to request parallel
+  work on independent tasks. The model decides how many agents to start.
 
 ## Status
 

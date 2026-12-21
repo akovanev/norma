@@ -98,7 +98,14 @@ Steps are `opus`, `norma`, `codex`, `export`, `compare`, `result` (or `1`,
 `2`, `3`); with none, all. What run 2's workers ask leave for is asked on
 the terminal (`y`, `n`, `a` for all from now on); `--yes` allows it all but
 what may hold secrets. Set ORCHESTRATION in Norma first, as `run-norma.md`
-says: run 2 takes the setup as it is kept.
+says. To use a different setup for run 2, set `NORMA_SETUP` to the path of
+an orchestration JSON file. The run and its environment record use that file.
+
+Use `--dry-run` to validate prompts and preview commands without writing
+files. If a run fails, the remaining runs still go ahead. The script skips
+export, comparison and the result after a failure so an earlier test's
+files cannot stand in for a failed run. Rerun the failed step and any
+skipped steps when ready.
 
 The runs' conversations are kept in `investigations/.model-test/chats`, not
 among Norma's, and the export reads them there (`NORMA_CHATS`); the figures

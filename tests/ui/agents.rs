@@ -19,7 +19,7 @@ use crate::harness::Ui;
 /// assistant, half of what the sessions and the sidebar's 260 leave.
 const WINDOW: (f32, f32) = (1500., 700.);
 const SESSIONS_WIDTH: f32 = 280.;
-const PANEL_RIGHT: f32 = SESSIONS_WIDTH + (WINDOW.0 - SESSIONS_WIDTH - 260.) / 2.;
+const PANEL_RIGHT: f32 = WINDOW.0 - 260.;
 /// The button that counts the agents, while a turn is under way: left
 /// of Stop, which is some 60 wide, at the right end of the row under
 /// the message.

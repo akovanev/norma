@@ -102,8 +102,9 @@ fn choose(ui: &mut Ui, work: Work, which: Which, index: usize) {
 
 /// The − or the + of how many tasks of `provider` run at once.
 #[cfg(unix)]
-fn step(provider: Provider, more: bool) -> (f32, f32) {
-    let row = [Provider::Claude, Provider::Codex, Provider::Ollama]
+fn step(ui: &mut Ui, provider: Provider, more: bool) -> (f32, f32) {
+    let row = ui
+        .assistant(|assistant, _, _| assistant.orchestration_at_once_rows())
         .iter()
         .position(|it| *it == provider)
         .unwrap();
@@ -228,6 +229,7 @@ pub fn set_up() {
             "Medium tasks · Sonnet 5.5 · Opus 5.5",
             "Hard tasks · Opus 5.5 · none",
             "Integrator · Opus 5.5 · Sonnet 5.5",
+            "Review · Opus 5.5 · Sonnet 5.5",
         ]
     );
     assert_eq!(at_once(&mut ui), Some((3, 1)));
@@ -292,13 +294,13 @@ pub fn set_up() {
 
     // How many run at once, from one to eight: Ollama's − does nothing
     // at one.
-    let (x, y) = step(Provider::Claude, true);
+    let (x, y) = step(&mut ui, Provider::Claude, true);
     ui.click(x, y);
     assert_eq!(at_once(&mut ui), Some((4, 1)));
-    let (x, y) = step(Provider::Ollama, false);
+    let (x, y) = step(&mut ui, Provider::Ollama, false);
     ui.click(x, y);
     assert_eq!(at_once(&mut ui), Some((4, 1)));
-    let (x, y) = step(Provider::Ollama, true);
+    let (x, y) = step(&mut ui, Provider::Ollama, true);
     ui.click(x, y);
     assert_eq!(at_once(&mut ui), Some((4, 2)));
     ui.screenshot("chosen");
@@ -372,6 +374,7 @@ pub fn set_up() {
             "Medium tasks · Sonnet 5.5 · Opus 5.5",
             "Hard tasks · Opus 5.5 · none",
             "Integrator · Opus 5.5 · Sonnet 5.5",
+            "Review · Opus 5.5 · Sonnet 5.5",
         ]
     );
     assert_eq!(at_once(&mut ui), Some((3, 1)));
@@ -487,8 +490,7 @@ pub fn claude_side() {
             "mine · inherit · all tools · user"
         ]
     );
-    // Norma's are off, each on a model of its own as Norma starts it,
-    // apart from the Norma side (whose simple tasks are Ollama's).
+    // Norma's are off and inherit the chat model by default.
     let norma = |ui: &mut Ui| {
         ui.assistant(|assistant, _, _| assistant.norma_agent_rows())
             .unwrap()
@@ -496,10 +498,11 @@ pub fn claude_side() {
     assert_eq!(
         norma(&mut ui),
         [
-            "norma-simple · Haiku 5.5",
-            "norma-look · Haiku 5.5",
-            "norma-medium · Sonnet 5.5",
-            "norma-hard · Opus 5.5",
+            "norma-simple · Inherit chat model",
+            "norma-look · Inherit chat model",
+            "norma-medium · Inherit chat model",
+            "norma-hard · Inherit chat model",
+            "norma-review · Inherit chat model",
         ]
     );
     let on = |ui: &mut Ui| {
@@ -510,7 +513,7 @@ pub fn claude_side() {
     ui.screenshot("claude-side");
 
     // The model of a subagent is chosen on its row, from Claude Code's
-    // models only, or not given at all.
+    // models, the chat model, or not given at all.
     let agent_button = |row: usize| {
         (
             PANEL_RIGHT - 12. - WORK_BUTTON_WIDTH / 2.,
@@ -522,7 +525,7 @@ pub fn claude_side() {
     assert_eq!(
         menu(&mut ui).unwrap(),
         [
-            "Norma's choice · Haiku 5.5",
+            "Inherit chat model",
             "Not given",
             "Claude Code",
             "Default (recommended)",
@@ -542,11 +545,19 @@ pub fn claude_side() {
         norma(&mut ui),
         [
             "norma-simple · Sonnet 5.5",
-            "norma-look · Haiku 5.5",
-            "norma-medium · Sonnet 5.5",
+            "norma-look · Inherit chat model",
+            "norma-medium · Inherit chat model",
             "norma-hard · Not given",
+            "norma-review · Inherit chat model",
         ]
     );
+    // The menu can restore inheritance after an explicit model choice.
+    let (x, y) = agent_button(0);
+    ui.click(x, y);
+    ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 0.5);
+    assert_eq!(norma(&mut ui)[0], "norma-simple · Inherit chat model");
+    ui.click(x, y);
+    ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 6.5);
     // The Norma side is as it was.
     let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
     assert_eq!(*setup.slot(Work::Hard, Which::Default), Slot::Start);
@@ -555,7 +566,7 @@ pub fn claude_side() {
     ui.click(
         PANEL_RIGHT - 200.,
         CLAUDE_ROWS_TOP
-            + CLAUDE_AGENT_ROW_HEIGHT * 4.
+            + CLAUDE_AGENT_ROW_HEIGHT * 5.
             + AT_ONCE_HEADING_HEIGHT
             + CLAUDE_AGENT_ROW_HEIGHT / 2.,
     );
@@ -568,7 +579,7 @@ pub fn claude_side() {
     // a template, opens it and lists it.
     ui.click(
         PANEL_RIGHT - 12. - 20.,
-        CLAUDE_ROWS_TOP + CLAUDE_AGENT_ROW_HEIGHT * 4. + AT_ONCE_HEADING_HEIGHT - 12.,
+        CLAUDE_ROWS_TOP + CLAUDE_AGENT_ROW_HEIGHT * 5. + AT_ONCE_HEADING_HEIGHT - 12.,
     );
     ui.wait_until("the new subagent shown", |ui| {
         shown(ui) == Some(agents.join("new-agent.md"))
@@ -592,7 +603,7 @@ pub fn claude_side() {
     ui.mouse_move_free(
         PANEL_RIGHT - 200.,
         CLAUDE_ROWS_TOP
-            + CLAUDE_AGENT_ROW_HEIGHT * 4.
+            + CLAUDE_AGENT_ROW_HEIGHT * 5.
             + AT_ONCE_HEADING_HEIGHT
             + CLAUDE_AGENT_ROW_HEIGHT / 2.,
     );
@@ -666,6 +677,10 @@ pub fn claude_side() {
     );
     assert!(!json.contains("norma-hard"), "{json}");
     assert!(
+        agent("norma-review").contains(r#""model":"inherit""#),
+        "{json}"
+    );
+    assert!(
         agent("norma-look").contains(r#""tools":["Read","Grep","Glob"]"#),
         "{json}"
     );
@@ -704,7 +719,8 @@ pub fn codex_side() {
         Some("Not looked at.".to_string())
     );
 
-    // Where it may, its models come last, under Ollama's.
+    // Where it may, its models come between Claude Code's and Ollama's,
+    // the providers in the order of their names.
     ui.assistant(|assistant, _, _| assistant.set_codex_program("/bin/sh", &["-c", CODEX]));
     let (x, y) = side_button(SheetSide::Norma);
     ui.click(x, y);
@@ -715,11 +731,20 @@ pub fn codex_side() {
     let (x, y) = place(Work::Medium, Which::Fallback);
     ui.click(x, y);
     let rows = menu(&mut ui).unwrap();
+    let codex = rows.iter().position(|row| row == "Codex").unwrap();
     assert_eq!(
-        rows[rows.len() - 3..],
-        ["Codex", "GPT-6-Luna", "GPT-5.6-Luna"],
+        rows[codex..],
+        [
+            "Codex",
+            "GPT-6-Luna",
+            "GPT-5.6-Luna",
+            "Ollama",
+            "llama3.2:3b",
+            "qwen"
+        ],
         "{rows:?}"
     );
+    assert!(rows[..codex].contains(&"Claude Code".to_string()));
     ui.click(x, y);
 
     // One is chosen for a place, and is there.
@@ -727,6 +752,7 @@ pub fn codex_side() {
         provider: Provider::Codex,
         id: "gpt-6-luna".to_string(),
         name: "GPT-6-Luna".to_string(),
+        effort: None,
     };
     let chosen = luna.clone();
     ui.assistant(move |assistant, _, cx| {
@@ -739,6 +765,7 @@ pub fn codex_side() {
         provider: Provider::Codex,
         id: "gone".to_string(),
         name: "Gone".to_string(),
+        effort: None,
     };
     ui.assistant(move |assistant, _, cx| {
         assistant.choose_for(Work::Hard, Which::Fallback, Slot::Model(gone), cx);
@@ -757,6 +784,45 @@ pub fn codex_side() {
         ui.assistant(|assistant, _, _| assistant.codex_status()),
         Some("Installed · 2 models".to_string())
     );
+    let top = CLAUDE_ROWS_TOP + AT_ONCE_HEADING_HEIGHT + AT_ONCE_ROW_HEIGHT;
+    ui.click(
+        PANEL_RIGHT - 12. - AGENTS_TOGGLE_WIDTH / 2.,
+        top - AT_ONCE_ROW_HEIGHT / 2.,
+    );
+    let x = PANEL_RIGHT - 12. - WORK_BUTTON_WIDTH / 2.;
+    let y = top + CLAUDE_AGENT_ROW_HEIGHT / 2.;
+    ui.click(x, y);
+    assert_eq!(
+        menu(&mut ui).unwrap(),
+        [
+            "Inherit chat model",
+            "Not given",
+            "Codex",
+            "GPT-6-Luna",
+            "GPT-5.6-Luna"
+        ]
+    );
+    ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 3.5);
+    // It lists levels of effort: the menu stays, on them.
+    assert_eq!(
+        menu(&mut ui).unwrap(),
+        [
+            "GPT-6-Luna · effort",
+            "Default effort",
+            "low",
+            "medium",
+            "high"
+        ]
+    );
+    ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 1.5);
+    assert_eq!(menu(&mut ui), None);
+    let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
+    assert!(setup.codex_agents());
+    assert_eq!(
+        setup.codex_agent_slot(Work::Simple),
+        &Slot::Model(luna.clone())
+    );
+    assert_eq!(setup.agent_slot(Work::Simple), &Slot::Start);
     ui.screenshot("codex-side");
     // Its side has no count of tasks at once: that is on the Norma side,
     // a row under RUNNING AT ONCE, between Claude Code's and Ollama's.
@@ -766,7 +832,7 @@ pub fn codex_side() {
         ui.assistant(|assistant, _, _| assistant.orchestration_at_once_rows()),
         [Provider::Claude, Provider::Codex, Provider::Ollama]
     );
-    let (plus, y) = step(Provider::Codex, true);
+    let (plus, y) = step(&mut ui, Provider::Codex, true);
     let count = |ui: &mut Ui| {
         ui.assistant(|assistant, _, _| assistant.orchestration_setup())
             .at_once(Provider::Codex)
@@ -789,4 +855,157 @@ fn rows_of(ui: &mut Ui, work: Work) -> String {
     ui.click(x, y);
     let index = Work::ALL.iter().position(|it| *it == work).unwrap();
     rows(ui).unwrap().remove(index)
+}
+
+/// Stands in for Claude Code with models that list levels of effort:
+/// Opus all of them and one Claude Code does not take for a subagent
+/// (`ultra`), Sonnet none.
+#[cfg(unix)]
+const CLAUDE_EFFORTS: &str = r#"
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*) echo '{"type":"control_response","response":{"subtype":"success","request_id":"norma-initialize","response":{"commands":[],"models":[{"value":"default","resolvedModel":"claude-opus-5-5","displayName":"Default (recommended)"},{"value":"opus","resolvedModel":"claude-opus-5-5","displayName":"Opus 5.5","supportedEffortLevels":["low","medium","high","xhigh","max","ultra"]},{"value":"sonnet","resolvedModel":"claude-sonnet-5-5","displayName":"Sonnet 5.5"},{"value":"haiku","resolvedModel":"claude-haiku-5-5","displayName":"Haiku 5.5"}]}}}' ;;
+  esac
+done
+"#;
+
+/// A model that lists levels of effort is chosen for a place in two
+/// steps: the model, then how hard it is to think (or as Claude Code has
+/// it), which its button says; Escape on the second step changes
+/// nothing. A subagent of Claude Code's is offered only the levels
+/// Claude Code takes for one.
+#[cfg(unix)]
+pub fn efforts() {
+    let mut ui = Ui::new("orchestration-efforts");
+    let root = ui.project();
+    let server = ollama();
+    ui.assistant(|assistant, _, _| {
+        assistant.set_claude_program("/bin/sh", &["-c", CLAUDE_EFFORTS]);
+        assistant.set_ollama_host(&server);
+    });
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    ui.assistant(|assistant, _, cx| assistant.open_orchestration(cx));
+    ui.wait_until("the models", |ui| {
+        ui.assistant(|assistant, _, _| assistant.models_are_settled())
+    });
+
+    // Opus for the looks: its levels follow, all it lists.
+    let (x, y) = place(Work::Look, Which::Default);
+    ui.click(x, y);
+    assert_eq!(
+        menu(&mut ui).unwrap()[..6],
+        [
+            "Norma's choice · Haiku 5.5",
+            "Claude Code",
+            "Default (recommended)",
+            "Opus 5.5",
+            "Sonnet 5.5",
+            "Haiku 5.5"
+        ]
+    );
+    let row = |index: usize| {
+        (
+            x + 60.,
+            y + 1. + 4. + MENU_ROW_HEIGHT * (index as f32 + 0.5),
+        )
+    };
+    let (rx, ry) = row(3);
+    ui.click(rx, ry);
+    assert_eq!(
+        menu(&mut ui).unwrap(),
+        [
+            "Opus 5.5 · effort",
+            "Default effort",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max",
+            "ultra"
+        ]
+    );
+    ui.screenshot("effort-step");
+    let (rx, ry) = row(4);
+    ui.click(rx, ry);
+    assert_eq!(menu(&mut ui), None);
+    assert_eq!(
+        rows(&mut ui).unwrap()[2],
+        "Looking only · Opus 5.5 · high · Sonnet 5.5"
+    );
+    let high = Pick {
+        provider: Provider::Claude,
+        id: "opus".to_string(),
+        name: "Opus 5.5".to_string(),
+        effort: Some("high".to_string()),
+    };
+    let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
+    assert_eq!(
+        setup.slot(Work::Look, Which::Default),
+        &Slot::Model(high.clone())
+    );
+    ui.screenshot("effort-chosen");
+
+    // Escape on the second step puts the menu away and changes nothing.
+    ui.click(x, y);
+    let (rx, ry) = row(3);
+    ui.click(rx, ry);
+    assert!(menu(&mut ui).unwrap()[0].ends_with("· effort"));
+    ui.key("escape");
+    assert_eq!(menu(&mut ui), None);
+    assert!(rows(&mut ui).is_some(), "the sheet stays");
+    let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
+    assert_eq!(
+        setup.slot(Work::Look, Which::Default),
+        &Slot::Model(high.clone())
+    );
+    // A model that lists none is chosen at once, as before.
+    ui.click(x, y);
+    let (rx, ry) = row(4);
+    ui.click(rx, ry);
+    assert_eq!(menu(&mut ui), None);
+    assert_eq!(
+        rows(&mut ui).unwrap()[2],
+        "Looking only · Sonnet 5.5 · Sonnet 5.5"
+    );
+
+    // A subagent of Claude Code's is offered only the levels Claude
+    // Code takes in `--agents`.
+    let (sx, sy) = side_button(SheetSide::Claude);
+    ui.click(sx, sy);
+    let (x, y) = (
+        PANEL_RIGHT - 12. - WORK_BUTTON_WIDTH / 2.,
+        CLAUDE_ROWS_TOP + CLAUDE_AGENT_ROW_HEIGHT / 2.,
+    );
+    ui.click(x, y);
+    assert_eq!(menu(&mut ui).unwrap()[4], "Opus 5.5");
+    ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 4.5);
+    assert_eq!(
+        menu(&mut ui).unwrap(),
+        [
+            "Opus 5.5 · effort",
+            "Default effort",
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+        ]
+    );
+    ui.screenshot("agent-effort-step");
+    ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 6.5);
+    assert_eq!(menu(&mut ui), None);
+    let agents = ui
+        .assistant(|assistant, _, _| assistant.norma_agent_rows())
+        .unwrap();
+    assert_eq!(agents[0], "norma-simple · Opus 5.5 · max");
+    let setup = ui.assistant(|assistant, _, _| assistant.orchestration_setup());
+    assert_eq!(
+        setup.agent_slot(Work::Simple),
+        &Slot::Model(Pick {
+            effort: Some("max".to_string()),
+            ..high
+        })
+    );
+    ui.screenshot("agent-effort-chosen");
 }

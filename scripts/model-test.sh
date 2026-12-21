@@ -36,6 +36,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+SCRIPT="$ROOT/scripts/model-test.sh"
 cd "$ROOT"
 SKILLS=.claude/skills
 TEST=playground/orchestration
@@ -51,12 +52,19 @@ DRY=""
 STEPS=()
 while [ $# -gt 0 ]; do
   case "$1" in
+    --codex-model|--codex-effort|--planner)
+      if [ -z "${2:-}" ] || [[ "$2" = -* ]]; then
+        echo "Missing value for $1 (see --help)" >&2
+        exit 64
+      fi ;;
+  esac
+  case "$1" in
     --yes) YES=1 ;;
     --codex-model) CODEX_MODEL="$2"; shift ;;
     --codex-effort) CODEX_EFFORT="$2"; shift ;;
     --planner) PLANNER="$2"; shift ;;
     --dry-run) DRY=1 ;;
-    -h|--help) sed -n '2,36p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    -h|--help) sed -n '2,/^set -/ { /^#/p; }' "$SCRIPT" | sed 's/^# \{0,1\}//'; exit 0 ;;
     opus|1) STEPS+=(opus) ;;
     norma|orchestrator|2) STEPS+=(norma) ;;
     codex|3) STEPS+=(codex) ;;
@@ -87,9 +95,21 @@ run() {
   [ -n "$DRY" ] || "$@"
 }
 
-mkdir -p "$WORK" "$CHATS"
+[ -n "$DRY" ] || mkdir -p "$WORK" "$CHATS"
 export NORMA_CHATS="$ROOT/$CHATS"
-block() { python3 -I "$SKILLS/model-test-run/block.py" "$1"; }
+# Validate prompts in previews too, without replacing an earlier run's files.
+prepare_prompt() {
+  local prompt
+  prompt="$(python3 -I "$SKILLS/model-test-run/block.py" "$1")" || {
+    echo "$prompt" >&2
+    return 1
+  }
+  if [[ ! "$prompt" =~ [^[:space:]] ]]; then
+    echo "Empty prompt in $1" >&2
+    return 1
+  fi
+  [ -n "$DRY" ] || printf '%s\n' "$prompt" > "$2"
+}
 
 # The tools a `claude -p` step may use without asking (anything else is
 # refused, there being nobody to ask): reading, its subagents, and writing
@@ -101,7 +121,7 @@ WRITE_REPORTS="Edit(/$ROOT/investigations/**)"
 claude_step() {
   local file="$1" log="$2" tools="$3" keep="${4:-}"
   local prompt="$WORK/prompt-$(basename "$file" .md).txt"
-  block "$file" > "$prompt"
+  prepare_prompt "$file" "$prompt" || return 1
   local keep_args=()
   [ -n "$keep" ] && keep_args=(--keep "$CHATS" --prompt "$prompt")
   printf '\033[2m$ claude -p --model opus --output-format stream-json --verbose --allowedTools %s < %s\033[0m\n' "$tools" "$prompt"
@@ -113,8 +133,6 @@ claude_step() {
       --allowedTools "${rules[@]}" < "$prompt" \
     | python3 -I "$SKILLS/model-test-run/stream.py" claude ${keep_args[@]+"${keep_args[@]}"} \
     | tee "$log"
-  local status=("${PIPESTATUS[@]}")
-  [ "${status[0]}" -eq 0 ] && [ "${status[1]}" -eq 0 ]
 }
 
 # What the test ran on, written for step 4 (result.md) to read: the machine,
@@ -127,7 +145,14 @@ write_environment() {
     echo
     case "$(uname -s)" in
       Darwin)
-        echo "- Machine: $(sysctl -n machdep.cpu.brand_string), $(( $(sysctl -n hw.memsize) / 1073741824 )) GB memory, $(sysctl -n hw.ncpu) cores, macOS $(sw_vers -productVersion)" ;;
+        local cpu memory cores
+        if cpu="$(sysctl -n machdep.cpu.brand_string 2>/dev/null)" &&
+           memory="$(sysctl -n hw.memsize 2>/dev/null)" &&
+           cores="$(sysctl -n hw.ncpu 2>/dev/null)" && [[ "$memory" =~ ^[0-9]+$ ]]; then
+          echo "- Machine: $cpu, $(( memory / 1073741824 )) GB memory, $cores cores, macOS $(sw_vers -productVersion)"
+        else
+          echo "- Machine: $(uname -m), macOS $(sw_vers -productVersion)"
+        fi ;;
       Linux)
         echo "- Machine: $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2 | xargs), $(( $(awk '/MemTotal/ {print $2}' /proc/meminfo) / 1048576 )) GB memory, $(nproc) cores, $(uname -sr)" ;;
       *) echo "- Machine: $(uname -sm)" ;;
@@ -136,6 +161,7 @@ write_environment() {
       echo "- Ollama: $(ollama --version 2>&1 | tail -1)"
     fi
     echo
+    if [ -n "$PLANNER" ]; then echo "- Planner override: $PLANNER"; fi
     echo "## Setup (ORCHESTRATION, what was chosen; unset places go as Norma starts)"
     python3 -I - "${NORMA_SETUP:-}" <<'PY'
 import json, os, sys
@@ -150,12 +176,14 @@ try:
 except Exception as error:
     print(f"- The setup could not be read: {error}"); raise SystemExit
 def pick(slot):
+    if slot is None:
+        return "none"
     if not isinstance(slot, dict) or not slot.get("provider"):
         return "as Norma starts"
     return f'{slot.get("name") or slot.get("id")} ({slot["provider"]})'
 for work, slots in (setup.get("work") or {}).items():
-    print(f'- {work}: {pick(slots.get("default"))}; fallback {pick(slots.get("fallback"))}')
-for key in ("at_once", "ollama_minutes", "ollama_context", "claude_agents"):
+    print(f'- {work}: {pick(slots.get("default", "unset"))}; fallback {pick(slots.get("fallback", "unset"))}')
+for key in ("at_once", "ollama_minutes", "ollama_context", "claude_agents", "agent_models", "codex_agents", "codex_agent_models"):
     if key in setup:
         print(f"- {key}: {json.dumps(setup[key])}")
 PY
@@ -163,7 +191,7 @@ PY
       echo
       echo "## Ollama's models on this machine (ollama list)"
       echo '```'
-      ollama list 2>&1 | head -20
+      ollama list 2>&1 | head -20 || true
       echo '```'
     fi
   } > "$ENVIRONMENT"
@@ -193,17 +221,20 @@ run_opus() {
 
 run_norma() {
   say "Run 2: Norma's orchestrator ($TEST/run-norma.md)"
-  echo "The setup is ORCHESTRATION's, as the sheet in Norma keeps it."
-  run cargo build --release -q -p norma-model --example orchestrate
+  echo "Setup: ${NORMA_SETUP:-ORCHESTRATION in Norma}"
   local prompt="$WORK/prompt-run-norma.txt"
-  block "$TEST/run-norma.md" > "$prompt"
+  prepare_prompt "$TEST/run-norma.md" "$prompt" || return 1
+  # step invokes us in a conditional, where Bash ignores errexit.
+  run cargo build --release -q -p norma-model --example orchestrate || return 1
   local args=(--folder "$ROOT" --chats "$CHATS")
   [ -n "$YES" ] && args+=(--yes)
+  [ -n "${NORMA_SETUP:-}" ] && args+=(--setup "$NORMA_SETUP")
   [ -n "$PLANNER" ] && args+=(--planner "$PLANNER")
   printf '\033[2m$ target/release/examples/orchestrate %s %s\033[0m\n' "${args[*]}" "$prompt"
   [ -n "$DRY" ] && return 0
+  write_environment || return 1
   target/release/examples/orchestrate "${args[@]}" "$prompt" 2>&1 | tee "$WORK/$DATE-run2.log"
-  local status="${PIPESTATUS[0]}"
+  local status=$?
   note_loaded
   return "$status"
 }
@@ -212,7 +243,7 @@ run_codex() {
   say "Run 3: Codex ($TEST/run-codex.md)"
   if [ -z "$CODEX" ]; then echo "Codex is not installed."; return 1; fi
   local prompt="$WORK/prompt-run-codex.txt"
-  block "$TEST/run-codex.md" > "$prompt"
+  prepare_prompt "$TEST/run-codex.md" "$prompt" || return 1
   local args=(exec --json -C "$ROOT" --sandbox workspace-write --subagents)
   [ -n "$CODEX_MODEL" ] && args+=(--model "$CODEX_MODEL")
   [ -n "$CODEX_EFFORT" ] && args+=(-c "model_reasoning_effort=\"$CODEX_EFFORT\"")
@@ -221,8 +252,6 @@ run_codex() {
   "$CODEX" "${args[@]}" - < "$prompt" \
     | python3 -I "$SKILLS/model-test-run/stream.py" codex --keep "$CHATS" --prompt "$prompt" \
     | tee "$WORK/$DATE-run3.log"
-  local status=("${PIPESTATUS[@]}")
-  [ "${status[0]}" -eq 0 ] && [ "${status[1]}" -eq 0 ]
 }
 
 run_export() {
@@ -247,11 +276,14 @@ run_result() {
     "$READ_TOOLS,Edit(/$ROOT/$TEST/model-test-experiment-result.md)"
 }
 
-say "Environment"
-write_environment
-
 for s in opus norma codex export compare result; do
-  wants "$s" && step "$s" "run_$s"
+  wants "$s" || continue
+  # The later steps pick the newest files, which could be from an older test.
+  if [ ${#FAILED[@]} -gt 0 ] && [[ "$s" = export || "$s" = compare || "$s" = result ]]; then
+    echo "Skipping $s because a previous step failed."
+    continue
+  fi
+  step "$s" "run_$s"
 done
 
 say "Done"

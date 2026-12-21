@@ -99,8 +99,12 @@ both (`default-members`).
     unset or out of range, so a file from before them reads 13), kept
     in a JSON file between runs.
   - `git.rs` — what git says of a folder: runs the `git` program
-    (`status --porcelain=v2`), and stages, unstages, discards, commits
-    and pushes; and the text git keeps of a file, staged or committed
+    (`status --porcelain=v2`), and stages, unstages, discards, commits,
+    pushes and pulls (`pull`: `pull --ff-only --no-rebase`, so never a
+    merge commit or a rebase, whatever git is set to; a branch that
+    follows none is refused with a plain error, `RepoStatus::can_pull`
+    says whether one does; what git says when it can't fast-forward is
+    the error); and the text git keeps of a file, staged or committed
     (`file_text`, through `cat-file --batch`), and of the file on disk
     (`working_text`); and, for a run's copies, a snapshot of a work tree
     as it is (`snapshot`: `stash create`, kept nowhere; the commit
@@ -140,7 +144,12 @@ both (`default-members`).
     `docs/orchestration/orchestrator-plan.md`; no conversation runs it yet): for each kind of
     work (`Work`: planner, simple, look, medium, hard, integrator) a
     default and a fallback model (`Slot`: as Norma starts it, none, or
-    a `Pick` of any of the three providers), and how many tasks of each
+    a `Pick` of any of the three providers, with how hard it is to
+    think: `effort`, one of the levels the model listed, none as its
+    provider has it; written as `"effort"` only when set, so an older
+    file reads as before; `Pick::same_model` is the model whatever the
+    effort, which `route`, `resolve` and the menus' ticks go by, while
+    `==` takes the effort too, so a change of effort alone is kept), and how many tasks of each
     provider run at once (1 to 8; 3 for Claude Code and 1 for Ollama
     and for Codex as it starts; Codex's is kept as `at_once.codex`), and how many minutes a model of Ollama's is given for one
     piece of work (`ollama_minutes`, 5 to 240, 20 as it starts or when
@@ -152,9 +161,9 @@ both (`default-members`).
     and whether a conversation of Claude Code's is given Norma's
     subagents (`claude_agents`, off as it starts, kept only when on),
     and the model of each (`agent_slot`, `resolve_agent`, kept as
-    `agent_models`: by `AGENT_KINDS`, simple, look, medium, hard, as
-    Norma starts it `haiku`, `haiku`, `sonnet`, `opus`, not given, or a
-    model of Claude Code's only; apart from the places of a run).
+    `agent_models`: by `AGENT_KINDS`, simple, look, medium, hard, review, as
+    inherited from the chat by default, not given, or pinned to a Claude
+    Code model; apart from the places of a run).
     What is
     not set is worked out from the models offered when
     asked (`Setup::resolve`), from a list of starts for each place
@@ -275,6 +284,11 @@ both (`default-members`).
     model takes at once** (`worker_options`: `Options::whole`, and
     `Options::context` from the setup), which fails its work, so it
     goes to the next model; a conversation is sent as it always was.
+    **A worker thinks as hard as its place's `Pick::effort` says**
+    (`worker_options`: `Options::effort`, Claude Code's `--effort` and
+    Codex's `effort` with each `turn/start`; never Ollama's); the
+    conversation's planner, named by its id alone, takes the effort of
+    the Planner's default where it is that model (`route`).
     When nothing
     is left to start, what each task came to is said and the work is put
     together (`put_together`). A task's patch carries the files its plan
@@ -437,10 +451,14 @@ both (`default-members`).
     from a template (`new_file`: `new-agent.md`, `new-agent-2.md`…,
     `create_new`, never over a file); and Norma's (`norma_agents`: one
     for each kind of task of a plan, `norma-simple`, `-look`, `-medium`,
-    `-hard`, on the model the setup has for its subagent, never the
-    places of a run; left out when not given; `norma-look` only
-    reads), as Claude Code is given them (`agents_json`, for
-    `--agents`). Claude Code adds those to the files' (read from the
+    `-hard`, `-review`, on the model the setup has for its subagent, never the
+    places of a run), as Claude Code is given them (`agents_json`, for
+    `--agents`, with `effort` only if it is one of
+    `CLAUDE_AGENT_EFFORTS`, `low` to `max`: the real 2.1.348 refuses the
+    whole of `--agents` for any other). Only read tools are available to `norma-look` and
+    `norma-review`. The chat registers the reviewer even without a
+    configured role so Review can be switched on mid-conversation.
+    It inherits the chat model in that case. Claude Code adds those to the files' (read from the
     real 2.1.348's answer to `initialize`). Blocking.
   - `chats.rs` — the conversations with the assistant, kept for each
     workspace (or set of folders) as `session.rs` keeps the terminals:
@@ -533,7 +551,18 @@ both (`default-members`).
     `DraggedFile` (by path), which the assistant takes. `tree_actions.rs` is its context menu
     and what the items do. `git_view.rs` is the colours git gives the
     names in the tree, the list of staged and changed files with its own
-    items of that menu, and the message and buttons that commit and push;
+    items of that menu, and the message and buttons that commit, pull
+    and push (Pull, "Pull ↓N" when behind, sits between Commit and Push
+    and is enabled when the branch follows one and git is idle; **a pull
+    is refused with an alert while an open file of the repository has
+    unsaved changes, else it holds the editor's writes to the
+    repository's open files** (`hold_writes`, `writes_settled`, as a
+    discard does) **and reads them again after** (`read_again`, which
+    skips a file typed in meanwhile, so its next save finds it changed on
+    disk and asks), and Stage All / Unstage All at the right end of the
+    headings Changes and Staged Changes (`stage_section`, through
+    `set_staged`, so a staged rename goes back whole; no button on an
+    empty Changes; greyed while git is busy);
     a click on a row shows what changed in its file (`open_git_row`), a
     double click or the menu shows the file.
   - `search_view.rs` — the sidebar's third view, Search (Find in Files):
@@ -606,7 +635,7 @@ both (`default-members`).
     button that counts them, and an agent's own tab
     (`open_agent_tab`), `assistant/effort.rs` is the button beside the model's that
     says how hard it is to think, and its menu, `assistant/subagents.rs`
-    is the Subagents switch after it (Claude Code only), whose tooltip
+    is the Subagents switch after it (Claude Code and Codex), whose tooltip
     (`Hint`, which wraps at 280 px) says whether it is on and what a
     click does, `assistant/servers.rs`
     is the sheet of MCP servers over the assistant, the Claude Code it
@@ -614,7 +643,7 @@ both (`default-members`).
     `assistant/orchestration.rs` is the sheet of the orchestrator's
     setup (a default and a fallback model for each kind of work, how
     many run at once, Ollama's time limit, Reset to defaults), its
-    Claude Code side (Norma's subagents and those of the files) and the
+    Claude Code and Codex sides (per-role model choices) and the
     row ORCHESTRATION
     that opens it, `assistant/plan.rs` is a conversation with the
     orchestrator: choosing it (`choose_orchestrator`, the first row of
@@ -1274,9 +1303,11 @@ both (`default-members`).
   and its models are asked, of one started in the temp folder and
   ended at once, when the menu of models opens (`ask_codex`). **Its
   section of the menu is there only where it may be asked**
-  (`codex_listed`: installed, or a stand-in), after Ollama's, so the
-  rows the scenarios click from the bottom and the lists they compare
-  are as they were. A model's levels of effort are offered as Claude
+  (`codex_listed`: installed, or a stand-in), between Claude Code's and
+  Ollama's: the providers are in the order of their names
+  (`Provider::CHAT`), so with Ollama there its note or models are the
+  rows at the bottom (`tests/ui/codex.rs` sets Ollama missing to click
+  Codex's from there). A model's levels of effort are offered as Claude
   Code's are, and told with each turn. What a question shows is the
   question's own tool, which replaces what the card showed of the use
   (Codex asks apart from using), so what is allowed is what is
@@ -1291,6 +1322,10 @@ both (`default-members`).
   started in the temp folder and ended at once (`claude::offered`):
   when the menu of models opens, or a slash is typed at the start of a
   message to Claude Code.
+- The chat model menu sorts display names alphabetically within each
+  provider, including older models when expanded, and the providers by
+  name: Claude Code, Codex, Ollama (`Provider::CHAT`). Provider defaults
+  and orchestration choices keep the provider's original order.
 - **The menu of commands is read from the message as it is drawn**
   (`suggestions`, through `slash::typed`), never kept open or shut by
   what happened: however the text changed, it follows. Only the row
@@ -1568,7 +1603,17 @@ both (`default-members`).
   place (`deferred`, at the click, the sheet's own, not in
   `menu_is_open`) lists Norma's choice, None for a fallback, then each
   provider's models (newer first) or why it has none; every row is
-  `MENU_ROW_HEIGHT` tall. A model not offered now is greyed on its
+  `MENU_ROW_HEIGHT` tall. **A model that lists levels of effort
+  (`Model::efforts`) does not close it**: the menu goes on to a second
+  step in its place (`Choosing::effort_of`, `sheet_menu_rows`), a
+  heading `<model> · effort`, Default effort and each level (for a
+  subagent of Claude Code's only those `claude_agents::takes_agent_effort`
+  takes, `efforts_for`); a row chosen there sets the place and closes
+  it, Escape closes it with nothing changed. A model that lists none
+  is set at once, as before. The model is ticked whatever its effort,
+  a level only as it is. A button with an effort says it after the
+  model's name (`Pick::label`: `Opus 5.5 · high`), and so do the rows
+  the tests read (`orchestration_rows`, `norma_agent_rows`). A model not offered now is greyed on its
   button, named as it was when chosen. **A choice is kept as it is
   made, for the whole app; nothing is changed until what was kept has
   been read** (`SetupKept::loaded`), or a setup of one choice would
@@ -1599,8 +1644,8 @@ both (`default-members`).
   runs: NORMA'S SUBAGENTS, On or Off (`set_claude_agents`, kept with
   the setup, so Reset turns it off), and a row for each of
   `claude_agents::norma_agents` with a button of its model, which opens
-  the sheet's menu (`Choosing::which` is `None` for it): Norma's
-  choice, Not given, then Claude Code's models only, never Ollama's
+  the sheet's menu (`Choosing::which` is `None` for it): Inherit chat
+  model, Not given (except for review), then Claude Code's models
   (`choose_agent_model`); these are the subagents' own, apart from the
   Norma side's places, which Claude Code can't run as they are (an
   Ollama model, a fallback tried after a failure); then THIS FOLDER and YOURS, the subagents of
@@ -1613,7 +1658,10 @@ both (`default-members`).
   tab closed, then the list read again; `delete_agent` is the method
   behind the question); New agent, at the right of THIS FOLDER, greyed
   with no folder open, makes one (`claude_agents::new_file`) and opens
-  it. **Only `main.rs` says where the user's are** (`use_claude_agents`,
+  it. Last, MODELS lists what Claude Code offers (not `default` or the
+  older ones), each with its note and its levels of effort, as the
+  Codex side lists Codex's (`render_offered_models`); it is under the
+  rows clicked from the top, so its length moves none of them. **Only `main.rs` says where the user's are** (`use_claude_agents`,
   `~/.claude/agents`), so the UI test never reads them. **Norma's
   subagents are given only to a conversation of Claude Code's, as it is
   started** (`AssistantPanel::start`, `Options::agents`, `--agents`,
@@ -1623,16 +1671,18 @@ both (`default-members`).
   started. The rows (`CLAUDE_AGENT_ROW_HEIGHT`), their buttons
   (`WORK_BUTTON_WIDTH`, at the right end) and On/Off
   (`AGENTS_TOGGLE_WIDTH`) are clicked from the sheet's top.
-- **The Codex side shows only what Norma knows of Codex**
-  (`render_codex_side`, `codex_status`): CODEX, one line (`Not
-  looked at.` where it may not be asked, `Asking Codex…`, why it
-  failed, or `Installed · N models`), MODELS (each with its note and
-  its levels of effort; to be chosen on the Norma side, which says so),
-  and a note on what Norma leaves to Codex (its count of tasks at
-  once is on the Norma side, clicked there in `codex_side`). No list of
-  Codex subagents: nothing here reads them. **The menu of a place on
-  the Norma side ends with Codex's section** (`models_rows`; only where
-  `codex_listed`, after Ollama's, so the rows others click stay); a
+- **The Codex side has its own subagent switch and model choices**
+  (`codex_agents`, `codex_agent_models`). Each role can inherit the
+  chat model or use a specific Codex model. All except the reviewer can
+  be omitted. New chats give Codex temporary TOML files for the selected
+  roles (`Setup::codex_roles`, a `CodexRole` each: its model and, where
+  chosen, `model_reasoning_effort`). Look and Review are read-only. Review stays available with the
+  chat model when the group is off. The task concurrency setting on the
+  Norma side applies to orchestrated work.
+  **The menu of a place on
+  the Norma side has Codex's section** (`models_rows`; only where
+  `codex_listed`, between Claude Code's and Ollama's, the providers by
+  name, as the menu of models has them); a
   choice is a `Pick` kept as `{"provider":"codex",…}`, said `(not
   there)` while Codex does not offer it (`is_offered` takes Codex's
   models as its third; `Settings::codex`, `route`, `Schedule::new`).
@@ -2067,7 +2117,9 @@ both (`default-members`).
   its items carry the entry itself (`OpenRecent`, an action with data,
   `no_json`), not its place in the list. The in-window menu draws a
   submenu in place, under its name.
-- The list shown with nothing open is drawn by the workspace over the
+- The editor starts hidden, opens for the first tab (including restored
+  tabs) and hides when the last tab in any pane closes. When explicitly
+  shown with nothing open, the workspace draws the recent list over the
   editor, under the row of tabs, so the buttons at its end stay there. It
   is shown only with no folder, no workspace file and no tab. Its rows
   are clicked by position in `tests/ui/recent.rs`
@@ -2134,8 +2186,11 @@ platform behaviour.
   runs `powershell` under ConPTY, and Ctrl+K is likely to wait for the
   second key of the pane shortcuts before it reaches the shell.
 - Git: the list shows, stages, unstages and discards, and what is staged
-  (or everything, when nothing is) is committed and pushed. There is no
-  pull or fetch and no amending. What changed in a file is a read-only
+  (or everything, when nothing is) is committed and pushed, and a pull
+  brings in only what fast-forwards (no merge, no rebase, no choosing
+  between them: a diverged branch shows git's own error). There is no
+  fetch on its own, so "Pull ↓N" counts what was last fetched, which
+  only a pull (or git elsewhere) brings up to date, and no amending. What changed in a file is a read-only
   unified view with no selection, copy or find, read again when git is
   (not at each key); the marks in the gutter are against the raw staged
   text (no filters or LFS), lag typing by one comparison, and a new file
@@ -2143,7 +2198,15 @@ platform behaviour.
   message of a commit is one line, typed in a field with the limits of
   the sidebar's name field. A commit is made with the user's own git
   settings (identity, signing, hooks); what git says when it fails is
-  shown as it is. A push that needs a name or a password that is kept
+  shown as it is. A pull that git can't do over changed files that are
+  in its way fails the same way; one with unsaved changes in an open
+  file of the repository is refused before git is asked, naming the
+  files, and a file changed in the editor while a pull runs is not
+  read again (nothing of it is lost). Pull was tried only against a
+  local remote, in the model's tests and the headless window; a remote
+  that asks for a name or a password fails as a push does. A pull that
+  brings a file the editor has open as a conflict-free change is read
+  again, but a file deleted or renamed by it is left to the watcher. A push that needs a name or a password that is kept
   nowhere fails instead of asking; one over ssh with a passphrase and no
   agent may ask in the terminal the app was started from, or fail. Only
   the commit and push to a local repository were tried, in the headless
@@ -2223,6 +2286,21 @@ platform behaviour.
   when a model that lacks it is chosen. Ollama's own switch for
   thinking is not offered. The effort button's place was never
   clicked by a real mouse.
+- Effort of the setup's places and subagents: a worker's effort was
+  only tried against the stand-ins (`a_workers_effort_is_the_one_its_place_was_set_to`:
+  Claude Code's `--effort`, Codex's `turn/start`), never against a real
+  one. A Codex role's `model_reasoning_effort` in its config file was
+  never tried against the real Codex (the key is from the schema the
+  installed Codex generates). The levels a subagent of Claude Code's
+  may be given are the five the real 2.1.348 took in `--agents`; a
+  later Claude Code that takes more is not offered them, and one that
+  takes fewer would refuse all of Norma's subagents. A place of Claude
+  Code's on the Norma side is offered every level the model lists, as
+  a conversation is. An effort chosen for a model is kept when that
+  model no longer lists it, and passed on as it is. The plan card and
+  the `**Spent**` table name the model alone, not its effort. The
+  second step was only seen in the headless window, in the dark
+  colours.
 - Codex in a run: a worker on a model of Codex's was only tried against
   a stand-in (`a_task_given_to_a_model_of_codexs_is_done_by_the_codex_program`,
   a task that looks) and in the headless window; never a real task, a
@@ -2246,8 +2324,9 @@ platform behaviour.
   command or a change asking leave, Stop, what it spent, resuming a
   thread and pictures were only tried against a stand-in that answers
   as the schema says; never by hand in the window. Its own subagents
-  (`collabAgentToolCall`, `subAgentActivity`) are not shown as agents,
-  and what is said in their threads is passed over; its plans,
+  (`collabAgentToolCall`, `subAgentActivity`) are shown by thread, with
+  their prompts and results where reported by the parent. Direct child
+  thread events remain separate and are ignored. Its plans,
   reasoning, hooks, reviews and web results are not shown (a web
   search is a card with its query). Leave to change its permissions
   (`item/permissions/requestApproval`), questions for the user
@@ -2852,7 +2931,7 @@ The first click of a double click follows the link. The model chosen, the panel'
    the tabs are (`session.rs`).
 3. More languages for the colouring; the search, the first lexing and the
    wrapping of a large file off the UI thread.
-4. Git: pull and fetch, a message of several lines, selection and find in
+4. Git: fetch (and a pull that merges or rebases, by choice), a message of several lines, selection and find in
    the view of what changed. Split downwards.
 5. Go: a language server behind `symbols::search` (the question and the
    list of places it answers with stay as they are), for the languages

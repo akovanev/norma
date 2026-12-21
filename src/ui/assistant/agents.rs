@@ -126,8 +126,12 @@ fn agent_name(one: &Agent) -> String {
 
 impl AssistantPanel {
     /// The name a model is listed by, for what its provider calls it.
-    fn model_name(&self, resolved: &str) -> String {
-        let known = match &self.claude {
+    fn model_name(&self, provider: Provider, resolved: &str) -> String {
+        let offers = match provider {
+            Provider::Codex => &self.codex,
+            _ => &self.claude,
+        };
+        let known = match offers {
             Offers::Known(models) => models
                 .iter()
                 .find(|model| model.resolved == resolved && model.id != "default"),
@@ -176,7 +180,9 @@ impl AssistantPanel {
                     name: agent_name(one),
                     state: one.state,
                     detail: detail([
-                        one.model.as_deref().map(|model| self.model_name(model)),
+                        one.model
+                            .as_deref()
+                            .map(|model| self.model_name(chat.provider, model)),
                         counted(one.tokens),
                         one.time(now).map(|time| agent::took(time.as_secs())),
                         // What it is at, while it is.

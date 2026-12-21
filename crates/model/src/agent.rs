@@ -62,8 +62,8 @@ impl Provider {
     pub const ALL: [Provider; 2] = [Provider::Claude, Provider::Ollama];
 
     /// The providers a conversation can be had with, in the order the
-    /// menu of models lists them.
-    pub const CHAT: [Provider; 3] = [Provider::Claude, Provider::Ollama, Provider::Codex];
+    /// menu of models lists them: by name.
+    pub const CHAT: [Provider; 3] = [Provider::Claude, Provider::Codex, Provider::Ollama];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -473,11 +473,17 @@ pub struct Options {
     /// (`--agents`), as JSON: Norma's, in a conversation, when the setup
     /// says so (`claude_agents::agents_json`); never a run's workers'.
     pub agents: Option<String>,
+    /// Codex chat roles and optional model overrides.
+    pub codex_roles: Vec<crate::orchestration::CodexRole>,
     /// The session only looks after the provider's MCP servers, for the
     /// sheet of them: nothing is said to it. Codex then starts a thread
     /// it keeps nowhere (`ephemeral`) in the folder, for the servers to
     /// be started in, asks for no models and takes no turn.
     pub servers: bool,
+    /// Register Norma’s reviewer in an interactive chat.
+    pub reviewer: bool,
+    /// Start a dedicated Codex review with read-only permissions.
+    pub read_only: bool,
 }
 
 impl Options {
@@ -499,7 +505,10 @@ impl Options {
             context: None,
             run: None,
             agents: None,
+            codex_roles: Vec::new(),
             servers: false,
+            reviewer: false,
+            read_only: false,
         }
     }
 }

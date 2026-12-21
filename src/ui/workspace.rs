@@ -197,10 +197,22 @@ impl Workspace {
         .detach();
         // What is open in it is remembered when tabs are opened, closed,
         // moved or switched, or the zoom changes: not at every key.
-        cx.observe(&editor, |this, editor, cx| {
+        let mut had_tabs = false;
+        cx.observe_in(&editor, window, move |this, editor, window, cx| {
             let mark = editor.read(cx).layout_mark();
             if mark != this.layout_mark {
                 this.layout_mark = mark;
+                // Include restored tabs, but leave an explicitly hidden editor
+                // alone when its existing tabs change.
+                let has_tabs = editor.read(cx).has_tabs();
+                if has_tabs != had_tabs {
+                    had_tabs = has_tabs;
+                    if has_tabs {
+                        this.show_editor(cx);
+                    } else {
+                        this.update_empty_editor(window, cx);
+                    }
+                }
                 this.save_session(true, cx);
             }
             // The menu of a tab needs the rest of the window covered while
@@ -231,6 +243,7 @@ impl Workspace {
                 SidebarEvent::FoldersChanged => {
                     window.set_window_title(&this.title(cx));
                     this.watch_folders(cx);
+                    this.update_empty_editor(window, cx);
                     // The same terminals, of other folders now.
                     this.save_session(false, cx);
                 }
@@ -441,6 +454,18 @@ impl Workspace {
             self.editor_open = true;
             self.tell_sides(cx);
             cx.notify();
+        }
+    }
+
+    /// An empty editor shows recent entries until a folder or workspace opens.
+    fn update_empty_editor(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.read(cx).has_tabs() {
+            return;
+        }
+        if self.workspace_file.is_none() && self.sidebar.read(cx).tree().roots().is_empty() {
+            self.show_editor(cx);
+        } else if self.editor_open {
+            self.toggle_editor(window, cx);
         }
     }
 
@@ -1529,6 +1554,7 @@ impl Workspace {
             .update(cx, |sidebar, cx| sidebar.set_workspace_name(name, cx));
         window.set_window_title(&self.title(cx));
         self.watch_folders(cx);
+        self.update_empty_editor(window, cx);
         // The terminals are remembered for what is open now.
         self.save_session(false, cx);
         cx.notify();

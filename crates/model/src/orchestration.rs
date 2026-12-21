@@ -24,11 +24,14 @@
 //!   "ollama_minutes": 20,
 //!   "ollama_context": 64,
 //!   "claude_agents": true,
-//!   "agent_models": { "simple": { "provider": "claude", "id": "sonnet", "name": "Sonnet 5.5" } }
+//!   "agent_models": {
+//!     "simple": { "provider": "claude", "id": "sonnet", "name": "Sonnet 5.5", "effort": "high" }
+//!   }
 //! }
 //! ```
 //!
-//! A place that is missing is as Norma starts it, and `null` is none. A
+//! A place that is missing is as Norma starts it, and `null` is none; a
+//! model's `"effort"` is there only when one was chosen. A
 //! file that is missing, or that can't be understood, is the setup as
 //! Norma starts it; a part of it that can't be understood is passed over,
 //! and the rest is kept.
@@ -69,17 +72,20 @@ pub enum Work {
     Hard,
     /// Puts the tasks' changes together and settles what collided.
     Integrator,
+    /// Reviews the combined changes before they are offered.
+    Review,
 }
 
 impl Work {
     /// In the order they are listed.
-    pub const ALL: [Work; 6] = [
+    pub const ALL: [Work; 7] = [
         Work::Planner,
         Work::Simple,
         Work::Look,
         Work::Medium,
         Work::Hard,
         Work::Integrator,
+        Work::Review,
     ];
 
     /// What names it in the file.
@@ -91,6 +97,7 @@ impl Work {
             Work::Medium => "medium",
             Work::Hard => "hard",
             Work::Integrator => "integrator",
+            Work::Review => "review",
         }
     }
 
@@ -103,6 +110,7 @@ impl Work {
             Work::Medium => "Medium tasks",
             Work::Hard => "Hard tasks",
             Work::Integrator => "Integrator",
+            Work::Review => "Review",
         }
     }
 
@@ -115,6 +123,7 @@ impl Work {
             Work::Medium => "Changes that need some thought",
             Work::Hard => "Design, and the tricky parts",
             Work::Integrator => "Puts the changes together",
+            Work::Review => "Reviews the combined changes before Apply",
         }
     }
 }
@@ -147,31 +156,58 @@ impl Which {
 }
 
 /// A model chosen: whose it is, what its provider is asked for it by,
-/// and what it was called when it was chosen, to show while its provider
-/// is not there to say.
+/// what it was called when it was chosen, to show while its provider
+/// is not there to say, and how hard it is to think (one of the levels
+/// the model listed, [`Model::efforts`]; none is as its provider has it).
+///
+/// Two picks are equal only with the same effort; whether they are the
+/// same model is [`Pick::same_model`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Pick {
     pub provider: Provider,
     pub id: String,
     pub name: String,
+    pub effort: Option<String>,
 }
 
 impl Pick {
+    /// `model`, thinking as its provider has it.
     pub fn of(model: &Model) -> Self {
         Self {
             provider: model.provider,
             id: model.id.clone(),
             name: model.name.clone(),
+            effort: None,
         }
     }
 
-    /// Whether it is `model`.
+    /// Whether it is `model`, whatever the effort.
     pub fn is(&self, model: &Model) -> bool {
         self.provider == model.provider && self.id == model.id
     }
 
+    /// Whether the two are the same model, whatever the effort.
+    pub fn same_model(&self, other: &Pick) -> bool {
+        self.provider == other.provider && self.id == other.id
+    }
+
+    /// The same model thinking as hard as `effort` says.
+    pub fn with_effort(mut self, effort: Option<String>) -> Self {
+        self.effort = effort;
+        self
+    }
+
+    /// Its name, with the effort after it where one is set: `Opus 5.5 ·
+    /// high`.
+    pub fn label(&self) -> String {
+        match &self.effort {
+            Some(effort) => format!("{} · {effort}", self.name),
+            None => self.name.clone(),
+        }
+    }
+
     fn to_json(&self) -> Value {
-        json!({
+        let mut kept = json!({
             "provider": match self.provider {
                 Provider::Claude => "claude",
                 Provider::Ollama => "ollama",
@@ -180,7 +216,11 @@ impl Pick {
             },
             "id": self.id,
             "name": self.name,
-        })
+        });
+        if let Some(effort) = &self.effort {
+            kept["effort"] = json!(effort);
+        }
+        kept
     }
 
     fn from_json(value: &Value) -> Option<Self> {
@@ -200,10 +240,17 @@ impl Pick {
             .map(str::trim)
             .filter(|name| !name.is_empty())
             .unwrap_or(id);
+        let effort = value
+            .get("effort")
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|effort| !effort.is_empty())
+            .map(str::to_string);
         Some(Self {
             provider,
             id: id.to_string(),
             name: name.to_string(),
+            effort,
         })
     }
 }
@@ -218,6 +265,27 @@ pub enum Slot {
     Nothing,
     /// The model the user chose.
     Model(Pick),
+}
+
+impl Slot {
+    /// Whether the two hold the same choice, whatever the effort of a
+    /// model: for the tick of a menu of models.
+    pub fn same_choice(&self, other: &Slot) -> bool {
+        match (self, other) {
+            (Slot::Model(one), Slot::Model(other)) => one.same_model(other),
+            (one, other) => one == other,
+        }
+    }
+}
+
+/// A role Codex is given as a conversation of its is started: for which
+/// kind of work, the model (none: the conversation's), and how hard it
+/// is to think (none: as Codex has it).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CodexRole {
+    pub work: Work,
+    pub model: Option<String>,
+    pub effort: Option<String>,
 }
 
 /// The fewest and the most tasks of one provider that may run at once.
@@ -301,10 +369,10 @@ const HAIKU: &str = "haiku";
 fn starting(work: Work, which: Which) -> &'static [Start] {
     use Start::{Claude, CodexDefault, CodexOther, NothingWithClaude, OllamaFirst};
     match (work, which) {
-        (Work::Planner | Work::Integrator, Which::Default) => {
+        (Work::Planner | Work::Integrator | Work::Review, Which::Default) => {
             &[Claude(OPUS), CodexDefault, OllamaFirst]
         }
-        (Work::Planner | Work::Integrator, Which::Fallback) => {
+        (Work::Planner | Work::Integrator | Work::Review, Which::Fallback) => {
             &[Claude(SONNET), CodexOther, CodexDefault, OllamaFirst]
         }
         (Work::Simple, Which::Default) => &[OllamaFirst, Claude(HAIKU), CodexDefault],
@@ -387,7 +455,7 @@ impl Start {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Setup {
     /// By [`Work::ALL`], then [`Which::BOTH`].
-    slots: [[Slot; 2]; 6],
+    slots: [[Slot; 2]; Work::ALL.len()],
     claude_at_once: u32,
     ollama_at_once: u32,
     codex_at_once: u32,
@@ -399,24 +467,22 @@ pub struct Setup {
     /// Whether a conversation of Claude Code's is given Norma's
     /// subagents (`claude_agents`): off as Norma starts.
     claude_agents: bool,
+    codex_agents: bool,
+    codex_agent_slots: [Slot; AGENT_KINDS.len()],
     /// The model of each of those, by [`AGENT_KINDS`]: their own, apart
     /// from the places of a run; a model of Claude Code's only.
-    agent_slots: [Slot; 4],
+    agent_slots: [Slot; AGENT_KINDS.len()],
 }
 
 /// The kinds of work Norma gives Claude Code a subagent for: the tasks of
-/// a plan. The conversation's own model plans and puts the work together.
-pub const AGENT_KINDS: [Work; 4] = [Work::Simple, Work::Look, Work::Medium, Work::Hard];
-
-/// What Norma starts the subagent of a kind on: Claude Code's own name
-/// for a model, which it takes whatever the model is now.
-fn starting_agent(work: Work) -> &'static str {
-    match work {
-        Work::Simple | Work::Look => HAIKU,
-        Work::Medium => SONNET,
-        Work::Planner | Work::Hard | Work::Integrator => OPUS,
-    }
-}
+/// a plan and independent review. The conversation's own model plans and puts the work together.
+pub const AGENT_KINDS: [Work; 5] = [
+    Work::Simple,
+    Work::Look,
+    Work::Medium,
+    Work::Hard,
+    Work::Review,
+];
 
 fn agent_index(work: Work) -> Option<usize> {
     AGENT_KINDS.iter().position(|it| *it == work)
@@ -432,6 +498,8 @@ impl Default for Setup {
             ollama_seconds: u64::from(STARTING_MINUTES) * 60,
             ollama_context: None,
             claude_agents: false,
+            codex_agents: false,
+            codex_agent_slots: Default::default(),
             agent_slots: Default::default(),
         }
     }
@@ -531,15 +599,58 @@ impl Setup {
         self.claude_agents = on;
     }
 
+    pub fn codex_agents(&self) -> bool {
+        self.codex_agents
+    }
+
+    pub fn set_codex_agents(&mut self, on: bool) {
+        self.codex_agents = on;
+    }
+
+    /// Codex inherits the conversation model unless explicitly pinned.
+    pub fn codex_agent_slot(&self, work: Work) -> &Slot {
+        agent_index(work).map_or(&Slot::Nothing, |at| &self.codex_agent_slots[at])
+    }
+
+    pub fn set_codex_agent_slot(&mut self, work: Work, slot: Slot) {
+        if let Some(at) = agent_index(work) {
+            self.codex_agent_slots[at] = match slot {
+                Slot::Model(pick) if pick.provider != Provider::Codex => Slot::Start,
+                slot => slot,
+            };
+        }
+    }
+
+    /// Only enabled roles are passed to an interactive Codex process.
+    pub fn codex_roles(&self) -> Vec<CodexRole> {
+        AGENT_KINDS
+            .into_iter()
+            .filter(|_| self.codex_agents)
+            .filter_map(|work| match self.codex_agent_slot(work) {
+                Slot::Nothing => None,
+                Slot::Start => Some(CodexRole {
+                    work,
+                    model: None,
+                    effort: None,
+                }),
+                Slot::Model(pick) => Some(CodexRole {
+                    work,
+                    model: Some(pick.id.clone()),
+                    effort: pick.effort.clone(),
+                }),
+            })
+            .collect()
+    }
+
     /// What the subagent of `work` is set to run on (none for a kind
-    /// that has no subagent): as Norma starts it, not given, or a model.
+    /// that has no subagent): inherit the chat model, omit, or pin a model.
     pub fn agent_slot(&self, work: Work) -> &Slot {
         const NONE: &Slot = &Slot::Nothing;
         agent_index(work).map_or(NONE, |at| &self.agent_slots[at])
     }
 
     /// Sets what the subagent of `work` runs on. Only a model of Claude
-    /// Code's can be one's; another is taken as Norma starts it.
+    /// Code's can be pinned; another is taken as inheritance.
     pub fn set_agent_slot(&mut self, work: Work, slot: Slot) {
         let Some(at) = agent_index(work) else {
             return;
@@ -550,26 +661,19 @@ impl Setup {
         };
     }
 
-    /// The model the subagent of `work` runs on with the models Claude
-    /// Code offers, or none when it is not given.
+    /// The model to pass to Claude Code for the subagent of `work`,
+    /// including its `inherit` value, or none when it is not given.
     pub fn resolve_agent(&self, work: Work, claude: Offered) -> Option<Pick> {
         match self.agent_slot(work) {
             Slot::Nothing => None,
             Slot::Model(pick) => Some(pick.clone()),
-            Slot::Start => {
-                let id = starting_agent(work);
-                match claude {
-                    // Claude Code's subagents are none without it.
-                    Offered::Missing => None,
-                    Offered::Known(models) => Some(
-                        models
-                            .iter()
-                            .find(|model| model.id == id)
-                            .map_or_else(|| claude_alias(id), Pick::of),
-                    ),
-                    Offered::Unknown | Offered::Absent => Some(claude_alias(id)),
-                }
-            }
+            Slot::Start if matches!(claude, Offered::Missing) => None,
+            Slot::Start => Some(Pick {
+                provider: Provider::Claude,
+                id: "inherit".into(),
+                name: "Inherit chat model".into(),
+                effort: None,
+            }),
         }
     }
 
@@ -623,9 +727,9 @@ impl Setup {
                 for start in starts {
                     match start.with(claude, ollama, codex) {
                         Came::To(pick) => {
-                            let again = default.as_ref().is_some_and(|default| {
-                                default.provider == pick.provider && default.id == pick.id
-                            });
+                            let again = default
+                                .as_ref()
+                                .is_some_and(|default| default.same_model(&pick));
                             if !again {
                                 return Some(pick);
                             }
@@ -674,20 +778,25 @@ impl Setup {
         if self.claude_agents {
             kept["claude_agents"] = json!(true);
         }
-        let mut agents = Map::new();
-        for kind in AGENT_KINDS {
-            match self.agent_slot(kind) {
-                Slot::Start => {}
-                Slot::Nothing => {
-                    agents.insert(kind.key().to_string(), Value::Null);
-                }
-                Slot::Model(pick) => {
-                    agents.insert(kind.key().to_string(), pick.to_json());
-                }
-            }
+        if self.codex_agents {
+            kept["codex_agents"] = json!(true);
         }
-        if !agents.is_empty() {
-            kept["agent_models"] = Value::Object(agents);
+        for (key, slots) in [
+            ("agent_models", &self.agent_slots),
+            ("codex_agent_models", &self.codex_agent_slots),
+        ] {
+            let mut agents = Map::new();
+            for (kind, slot) in AGENT_KINDS.into_iter().zip(slots) {
+                let value = match slot {
+                    Slot::Start => continue,
+                    Slot::Nothing => Value::Null,
+                    Slot::Model(pick) => pick.to_json(),
+                };
+                agents.insert(kind.key().to_string(), value);
+            }
+            if !agents.is_empty() {
+                kept[key] = Value::Object(agents);
+            }
         }
         kept
     }
@@ -733,14 +842,27 @@ impl Setup {
         if let Some(on) = value.get("claude_agents").and_then(Value::as_bool) {
             setup.set_claude_agents(on);
         }
-        if let Some(agents) = value.get("agent_models").and_then(Value::as_object) {
+        setup.codex_agents = value
+            .get("codex_agents")
+            .and_then(Value::as_bool)
+            .unwrap_or_default();
+        for (key, set) in [
+            (
+                "agent_models",
+                Setup::set_agent_slot as fn(&mut Setup, Work, Slot),
+            ),
+            ("codex_agent_models", Setup::set_codex_agent_slot),
+        ] {
+            let Some(agents) = value.get(key).and_then(Value::as_object) else {
+                continue;
+            };
             for kind in AGENT_KINDS {
                 let slot = match agents.get(kind.key()) {
                     None => Slot::Start,
                     Some(Value::Null) => Slot::Nothing,
                     Some(pick) => Pick::from_json(pick).map_or(Slot::Start, Slot::Model),
                 };
-                setup.set_agent_slot(kind, slot);
+                set(&mut setup, kind, slot);
             }
         }
         setup
@@ -758,6 +880,7 @@ fn claude_alias(id: &str) -> Pick {
         provider: Provider::Claude,
         id: id.to_string(),
         name,
+        effort: None,
     }
 }
 
@@ -918,6 +1041,7 @@ mod tests {
                 "medium: Sonnet 5.5 / Opus 5.5",
                 "hard: Opus 5.5 / none",
                 "integrator: Opus 5.5 / Sonnet 5.5",
+                "review: Opus 5.5 / Sonnet 5.5",
             ]
         );
         // Claude Code takes its own names whatever it offers, so they
@@ -932,6 +1056,7 @@ mod tests {
                 "medium: Sonnet / Opus",
                 "hard: Opus / none",
                 "integrator: Opus / Sonnet",
+                "review: Opus / Sonnet",
             ]
         );
         let planner = setup
@@ -1012,6 +1137,7 @@ mod tests {
             provider: Provider::Ollama,
             id: "gone:1b".to_string(),
             name: "gone".to_string(),
+            effort: None,
         };
         assert_eq!(
             is_offered(
@@ -1145,41 +1271,45 @@ mod tests {
                 })
                 .collect()
         };
-        assert_eq!(
-            names(&setup),
-            ["Haiku 5.5", "Haiku 5.5", "Sonnet 5.5", "Opus 5.5"]
-        );
+        assert_eq!(names(&setup), ["Inherit chat model"; 5]);
         // Apart from the places of a run: Ollama there changes nothing.
         setup.set(
             Work::Simple,
             Which::Default,
             Slot::Model(Pick::of(&ollama[0])),
         );
-        assert_eq!(names(&setup)[0], "Haiku 5.5");
+        assert_eq!(names(&setup)[0], "Inherit chat model");
         // A model, not given, and never one of Ollama's.
         setup.set_agent_slot(Work::Simple, Slot::Model(Pick::of(&claude[3])));
         setup.set_agent_slot(Work::Hard, Slot::Nothing);
         setup.set_agent_slot(Work::Look, Slot::Model(Pick::of(&ollama[0])));
         assert_eq!(
             names(&setup),
-            ["Sonnet 5.5", "Haiku 5.5", "Sonnet 5.5", "none"]
+            [
+                "Sonnet 5.5",
+                "Inherit chat model",
+                "Inherit chat model",
+                "none",
+                "Inherit chat model"
+            ]
         );
         assert_eq!(*setup.agent_slot(Work::Look), Slot::Start);
         // No subagent for the planner; setting one does nothing.
         setup.set_agent_slot(Work::Planner, Slot::Model(Pick::of(&claude[1])));
         assert_eq!(*setup.agent_slot(Work::Planner), Slot::Nothing);
+        setup.set_agent_slot(Work::Review, Slot::Model(Pick::of(&claude[3])));
         // Kept and read back; a file from before them reads as started.
         assert!(!setup.is_as_started());
         assert_eq!(Setup::from_json(&setup.to_json()), setup);
         assert!(Setup::from_json(&json!({})).agent_slot(Work::Simple) == &Slot::Start);
-        // Claude Code's names stand while its models are not known.
+        // Inheritance also works before Claude Code lists its models.
         let fresh = Setup::default();
         assert_eq!(
             fresh
                 .resolve_agent(Work::Medium, Offered::Unknown)
                 .unwrap()
-                .name,
-            "Sonnet"
+                .id,
+            "inherit"
         );
     }
 
@@ -1205,6 +1335,7 @@ mod tests {
             provider: Provider::Codex,
             id: "gpt-6-luna".to_string(),
             name: "GPT-6-Luna".to_string(),
+            effort: None,
         };
         setup.set(Work::Medium, Which::Fallback, Slot::Model(luna.clone()));
         setup.set_at_once(Provider::Codex, 2);
@@ -1247,6 +1378,7 @@ mod tests {
                 provider: Provider::Claude,
                 id: "fable".to_string(),
                 name: "fable".to_string(),
+                effort: None,
             })
         );
         assert_eq!(setup.at_once(Provider::Claude), 3);
@@ -1318,6 +1450,7 @@ mod tests {
             "medium: Sonnet 5.5 / Opus 5.5",
             "hard: Opus 5.5 / none",
             "integrator: Opus 5.5 / Sonnet 5.5",
+            "review: Opus 5.5 / Sonnet 5.5",
         ];
         assert_eq!(started(claude, ollama, codex), all);
         // Claude Code and Ollama: the same.
@@ -1332,6 +1465,7 @@ mod tests {
                 "medium: Sonnet 5.5 / Opus 5.5",
                 "hard: Opus 5.5 / none",
                 "integrator: Opus 5.5 / Sonnet 5.5",
+                "review: Opus 5.5 / Sonnet 5.5",
             ]
         );
         // Claude Code alone: the same.
@@ -1349,6 +1483,7 @@ mod tests {
                 "medium: GPT-6-Luna / GPT-5.6-Luna",
                 "hard: GPT-6-Luna / GPT-5.6-Luna",
                 "integrator: GPT-6-Luna / GPT-5.6-Luna",
+                "review: GPT-6-Luna / GPT-5.6-Luna",
             ]
         );
         // Codex and Ollama: Ollama for simple work, Codex for the rest.
@@ -1361,6 +1496,7 @@ mod tests {
                 "medium: GPT-6-Luna / GPT-5.6-Luna",
                 "hard: GPT-6-Luna / GPT-5.6-Luna",
                 "integrator: GPT-6-Luna / GPT-5.6-Luna",
+                "review: GPT-6-Luna / GPT-5.6-Luna",
             ]
         );
         // Codex with one model and Ollama: Ollama's is the fallback, but
@@ -1375,6 +1511,7 @@ mod tests {
                 "medium: GPT-6-Luna / qwen3.6",
                 "hard: GPT-6-Luna / none",
                 "integrator: GPT-6-Luna / qwen3.6",
+                "review: GPT-6-Luna / qwen3.6",
             ]
         );
         // Ollama alone: its first model, and no fallback.
@@ -1387,6 +1524,7 @@ mod tests {
                 "medium: qwen3.6 / none",
                 "hard: qwen3.6 / none",
                 "integrator: qwen3.6 / none",
+                "review: qwen3.6 / none",
             ]
         );
         // None: nothing anywhere.
@@ -1419,6 +1557,7 @@ mod tests {
                     "medium: Sonnet / Opus",
                     "hard: Opus / none",
                     "integrator: Opus / Sonnet",
+                    "review: Opus / Sonnet",
                 ]
             );
         }
@@ -1520,8 +1659,12 @@ mod tests {
                 _ => None,
             };
             match (work, which) {
-                (Work::Planner | Work::Integrator, Which::Default) => Some(alias(OPUS)),
-                (Work::Planner | Work::Integrator, Which::Fallback) => Some(alias(SONNET)),
+                (Work::Planner | Work::Integrator | Work::Review, Which::Default) => {
+                    Some(alias(OPUS))
+                }
+                (Work::Planner | Work::Integrator | Work::Review, Which::Fallback) => {
+                    Some(alias(SONNET))
+                }
                 (Work::Simple, Which::Default) => first_of_ollama(),
                 (Work::Simple, Which::Fallback) => Some(alias(HAIKU)),
                 (Work::Look, Which::Default) => Some(alias(HAIKU)),
@@ -1567,5 +1710,111 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn an_effort_is_kept_only_where_it_was_set() {
+        let claude = claude_models();
+        let opus = Pick::of(&claude[1]);
+        let high = opus.clone().with_effort(Some("high".to_string()));
+        assert_eq!(high.label(), "Opus 5.5 · high");
+        assert_eq!(opus.label(), "Opus 5.5");
+        // The same model, whatever its effort, but not the same choice.
+        assert!(high.same_model(&opus));
+        assert_ne!(high, opus);
+        assert!(Slot::Model(high.clone()).same_choice(&Slot::Model(opus.clone())));
+        assert!(!Slot::Model(high.clone()).same_choice(&Slot::Start));
+
+        let mut setup = Setup::default();
+        setup.set(Work::Hard, Which::Default, Slot::Model(high.clone()));
+        setup.set(Work::Look, Which::Default, Slot::Model(opus.clone()));
+        setup.set_agent_slot(
+            Work::Medium,
+            Slot::Model(Pick::of(&claude[3]).with_effort(Some("max".to_string()))),
+        );
+        setup.set_codex_agent_slot(
+            Work::Simple,
+            Slot::Model(
+                Pick::of(&model(Provider::Codex, "gpt-6-luna", "GPT-6-Luna", false))
+                    .with_effort(Some("low".to_string())),
+            ),
+        );
+        assert!(!setup.is_as_started());
+        let json = setup.to_json();
+        assert_eq!(json["work"]["hard"]["default"]["effort"], "high");
+        // Written only when set.
+        assert!(json["work"]["look"]["default"].get("effort").is_none());
+        assert_eq!(json["agent_models"]["medium"]["effort"], "max");
+        assert_eq!(json["codex_agent_models"]["simple"]["effort"], "low");
+        assert_eq!(Setup::from_json(&json), setup);
+
+        // A file from before efforts reads as it did; an effort that is
+        // no word is none.
+        let old = json!({"work": {"hard": {"default": {"provider": "claude", "id": "opus", "name": "Opus 5.5"}}}});
+        assert_eq!(
+            Setup::from_json(&old).slot(Work::Hard, Which::Default),
+            &Slot::Model(opus.clone())
+        );
+        let blank = json!({"work": {"hard": {"default": {"provider": "claude", "id": "opus", "name": "Opus 5.5", "effort": "  "}}}});
+        assert_eq!(
+            Setup::from_json(&blank).slot(Work::Hard, Which::Default),
+            &Slot::Model(opus.clone())
+        );
+        let number = json!({"work": {"hard": {"default": {"provider": "claude", "id": "opus", "effort": 3}}}});
+        assert!(matches!(
+            Setup::from_json(&number).slot(Work::Hard, Which::Default),
+            Slot::Model(Pick { effort: None, .. })
+        ));
+
+        // A role of Codex's carries its effort.
+        setup.set_codex_agents(true);
+        let simple = setup
+            .codex_roles()
+            .into_iter()
+            .find(|role| role.work == Work::Simple)
+            .unwrap();
+        assert_eq!(simple.model.as_deref(), Some("gpt-6-luna"));
+        assert_eq!(simple.effort.as_deref(), Some("low"));
+
+        // Reset is as Norma starts, efforts and all.
+        setup = Setup::default();
+        assert!(setup.is_as_started());
+    }
+
+    #[test]
+    fn a_fallback_norma_starts_is_not_the_defaults_model_whatever_its_effort() {
+        let claude = claude_models();
+        let codex = codex_models();
+        let mut setup = Setup::default();
+        // Claude Code missing: Codex's first model plans, with an
+        // effort; the fallback Norma starts is still Codex's other.
+        setup.set(
+            Work::Planner,
+            Which::Default,
+            Slot::Model(Pick::of(&codex[0]).with_effort(Some("high".to_string()))),
+        );
+        let fallback = setup.resolve(
+            Work::Planner,
+            Which::Fallback,
+            Offered::Missing,
+            Offered::Missing,
+            Offered::Known(&codex),
+        );
+        assert_eq!(
+            fallback.map(|pick| pick.id),
+            Some("gpt-5.6-luna".to_string())
+        );
+        // And a place set to a model with an effort is offered as that
+        // model is.
+        let high = Pick::of(&claude[1]).with_effort(Some("high".to_string()));
+        assert_eq!(
+            is_offered(
+                &high,
+                Offered::Known(&claude),
+                Offered::Absent,
+                Offered::Absent
+            ),
+            Some(true)
+        );
     }
 }

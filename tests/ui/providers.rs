@@ -117,7 +117,7 @@ pub fn one_not_set_up_is_not_offered() {
     open_models(&mut ui);
     assert_eq!(
         headings(&mut ui).unwrap(),
-        ["Orchestrator", "Claude Code", "Ollama", "Codex"]
+        ["Orchestrator", "Claude Code", "Codex", "Ollama"]
     );
     close_models(&mut ui);
 
@@ -178,6 +178,7 @@ pub fn one_not_set_up_is_not_offered() {
             "Medium tasks · GPT-6-Luna · GPT-5.6-Luna",
             "Hard tasks · GPT-6-Luna · GPT-5.6-Luna",
             "Integrator · GPT-6-Luna · GPT-5.6-Luna",
+            "Review · GPT-6-Luna · GPT-5.6-Luna",
         ]
     );
     // No Claude Code side, and only Codex's row under RUNNING AT ONCE.

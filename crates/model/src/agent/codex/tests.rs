@@ -1112,3 +1112,111 @@ fn every_start_of_an_answer_about_servers_is_read() {
         }
     }
 }
+
+#[test]
+fn codex_chat_roles_follow_the_saved_setup() {
+    use crate::orchestration::{Pick, Setup, Slot};
+    let mut setup = Setup::default();
+    let mut chat = options();
+    chat.reviewer = true;
+    let fallback = roles(&chat).unwrap();
+    assert_eq!(fallback.len(), 1);
+    assert_eq!(fallback[0].work, Work::Review);
+    setup.set_codex_agent_slot(Work::Simple, Slot::Nothing);
+    setup.set_codex_agent_slot(
+        Work::Review,
+        Slot::Model(Pick {
+            id: "chosen".into(),
+            name: "Chosen".into(),
+            effort: Some("high".into()),
+            provider: Provider::Codex,
+        }),
+    );
+    assert!(setup.codex_roles().is_empty());
+    setup.set_codex_agents(true);
+    let saved = Setup::from_json(&setup.to_json());
+    assert_eq!(setup, saved);
+    chat.codex_roles = saved.codex_roles();
+    let configured = roles(&chat).unwrap();
+    assert_eq!(configured.len(), 4);
+    for role in configured {
+        assert_ne!(role.work, Work::Simple);
+        let text = std::fs::read_to_string(role.file.path()).unwrap();
+        assert_eq!(
+            text.contains("sandbox_mode = \"read-only\""),
+            matches!(role.work, Work::Look | Work::Review)
+        );
+        assert_eq!(
+            text.contains("model = \"chosen\""),
+            role.work == Work::Review
+        );
+        // Its effort as Codex's own key, only where one was chosen.
+        assert_eq!(
+            text.contains("model_reasoning_effort = \"high\""),
+            role.work == Work::Review
+        );
+        assert_eq!(
+            text.contains("model_reasoning_effort"),
+            role.work == Work::Review
+        );
+    }
+}
+
+#[test]
+fn parallel_agents_keep_separate_rows_and_transcripts() {
+    use crate::agent::agents::{Agents, State};
+    let mut talk = ready();
+    let mut agents = Agents::default();
+    let mut tab = Vec::new();
+    let mut receive = |item: Value, agents: &mut Agents| {
+        let line = json!({"method":"item/completed","params":{"threadId":"t-1","item":item}});
+        for event in said(talk.heard(&line.to_string())) {
+            agents.hear(&event, std::time::Instant::now());
+            match event {
+                Event::Subagent { tool, event } => match *event {
+                    Event::Told { text } | Event::Said { text, .. } => tab.push((tool, text)),
+                    _ => panic!("unexpected agent event"),
+                },
+                Event::AgentStarted { .. }
+                | Event::AgentModel { .. }
+                | Event::AgentEnded { .. } => (),
+                _ => panic!("child event leaked into the parent"),
+            }
+        }
+    };
+    for id in ["one", "two"] {
+        receive(
+            json!({"type":"subAgentActivity","id":format!("activity-{id}"),"kind":"started","agentThreadId":id,"agentPath":format!("/root/{id}"),"model":"resolved"}),
+            &mut agents,
+        );
+        receive(
+            json!({"type":"collabAgentToolCall","id":format!("spawn-{id}"),"tool":"spawnAgent","status":"completed","receiverThreadIds":[id],"prompt":format!("ask {id}"),"model":"requested","agentsStates":{(id):{"status":"running"}}}),
+            &mut agents,
+        );
+    }
+    assert_eq!(agents.live(), 2);
+    assert_eq!(
+        agents.get("one").unwrap().model.as_deref(),
+        Some("resolved")
+    );
+    receive(
+        json!({"type":"subAgentActivity","id":"finished","kind":"completed","agentThreadId":"two","agentPath":"/root/two"}),
+        &mut agents,
+    );
+    assert_eq!(agents.live(), 1);
+    let wait = json!({"type":"collabAgentToolCall","id":"wait","tool":"wait","receiverThreadIds":["two","one"],"agentsStates":{"two":{"status":"completed","message":"done"},"one":{"status":"errored","message":"failed"}}});
+    receive(wait.clone(), &mut agents);
+    receive(wait, &mut agents);
+    assert_eq!(agents.live(), 0);
+    assert_eq!(agents.get("two").unwrap().state, State::Done);
+    assert_eq!(agents.get("one").unwrap().state, State::Failed);
+    assert_eq!(
+        tab,
+        [
+            ("one".into(), "ask one".into()),
+            ("two".into(), "ask two".into()),
+            ("two".into(), "done".into()),
+            ("one".into(), "failed".into())
+        ]
+    );
+}

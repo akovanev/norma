@@ -198,6 +198,14 @@ fn main() {
             source_control::committing,
         ),
         (
+            "source control: Stage All and Unstage All",
+            source_control::staging_all,
+        ),
+        (
+            "source control: pull, with an open file",
+            source_control::pulling,
+        ),
+        (
             "changes: marks beside the lines that differ from git's",
             changes::gutter_marks,
         ),
@@ -433,6 +441,11 @@ fn main() {
         (
             "assistant: Codex's models for the places, and its own side",
             orchestration::codex_side,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: a model's effort for a place and a subagent",
+            orchestration::efforts,
         ),
         #[cfg(unix)]
         (

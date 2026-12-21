@@ -54,6 +54,8 @@ pub struct Chat {
     /// when on.
     #[serde(default, skip_serializing_if = "is_false")]
     pub subagents: bool,
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub review: bool,
     /// What the provider goes on with the conversation by, for one that
     /// keeps it (Claude Code's session, Codex's thread).
     #[serde(default)]
@@ -342,6 +344,7 @@ mod tests {
             }),
             effort: Some("high".to_string()),
             subagents: true,
+            review: false,
             resume: Some("session-1".to_string()),
             created: updated,
             updated,

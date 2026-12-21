@@ -1025,8 +1025,8 @@ pub fn models() {
             "Orchestrator",
             "[Claude Code]",
             "Default (recommended)",
-            "Opus 5.5",
             "Haiku 5.5",
+            "Opus 5.5",
             "More…",
             "[Ollama]",
             "llama3.2:3b",
@@ -1043,7 +1043,7 @@ pub fn models() {
     open_menu(&mut ui);
     let more = menu_row(&mut ui, 5, 9);
     ui.click(more.0, more.1);
-    assert_eq!(menu(&mut ui)[5], "Opus 4.6");
+    assert_eq!(menu(&mut ui)[4], "Opus 4.6");
     ui.screenshot("menu-more");
     ui.workspace(|workspace, _, cx| {
         workspace
@@ -1054,7 +1054,7 @@ pub fn models() {
     // A model chosen before anything is said is what Claude Code is
     // started with.
     open_menu(&mut ui);
-    let haiku = menu_row(&mut ui, 4, 9);
+    let haiku = menu_row(&mut ui, 3, 9);
     ui.click(haiku.0, haiku.1);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
     assert_eq!(label(&mut ui), "Haiku 5.5");
@@ -1067,7 +1067,7 @@ pub fn models() {
     );
     // One chosen later is what the same conversation goes on with.
     open_menu(&mut ui);
-    let opus = menu_row(&mut ui, 3, 9);
+    let opus = menu_row(&mut ui, 4, 9);
     ui.click(opus.0, opus.1);
     assert_eq!(label(&mut ui), "Opus 5.5");
     ui.type_text("say hello");
@@ -1865,7 +1865,8 @@ pub fn history_kept() {
         .map(|file| std::fs::read_to_string(file.unwrap().path()).unwrap())
         .collect::<String>();
     assert!(written.contains("One, two"), "{written}");
-    click_at(&mut ui, SEND);
+    // The empty editor has closed, so Stop is next to the sidebar.
+    ui.click(EDITOR_RIGHT - PANEL_RIGHT + SEND.0, SEND.1);
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     // It was said last: it is first now.
     assert_eq!(history(&mut ui), ["say hello", "hello"]);
@@ -2106,6 +2107,12 @@ pub fn hiding_sides() {
     assert!(editor(&mut ui));
     ui.key("escape");
     ui.screenshot("editor-back");
+    ui.action(norma::app::actions::CloseFile);
+    assert!(editor(&mut ui));
+    ui.action(norma::app::actions::CloseFile);
+    assert!(!editor(&mut ui));
+    ui.click_row("README.md");
+    assert!(editor(&mut ui));
 }
 
 /// In a window with room for them, the parts are as wide as they start:
@@ -2116,8 +2123,10 @@ pub fn parts() {
     use norma::ui::layout::{SESSIONS_WIDTH, SIDEBAR_WIDTH};
     let (width, height) = (1700., 900.);
     let mut ui = Ui::as_started_in("assistant-parts", width, height);
+    assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     let root = ui.project();
     ui.open_folders(&[&root]);
+    assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     let row = ui.row_y("README.md");
     ui.click(width - SIDEBAR_WIDTH + 60., row);
     let half = (width - SESSIONS_WIDTH - SIDEBAR_WIDTH) / 2.;
@@ -2164,6 +2173,15 @@ pub fn parts() {
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
         Some(half - 100.)
     );
+    ui.action(norma::app::actions::CloseFile);
+    assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
+    ui.workspace(|workspace, _, cx| {
+        workspace.sidebar().update(cx, |sidebar, cx| {
+            let root = sidebar.tree().rows()[0].root;
+            sidebar.remove_folder(root, cx);
+        });
+    });
+    assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
 }
 
 /// What was said is selected with the mouse and copied.

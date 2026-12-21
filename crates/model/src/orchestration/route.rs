@@ -32,9 +32,9 @@ impl Route {
     }
 }
 
-/// Whether the two picks are the same model.
+/// Whether the two picks are the same model, whatever their effort.
 fn same(one: &Pick, other: &Pick) -> bool {
-    one.provider == other.provider && one.id == other.id
+    one.same_model(other)
 }
 
 /// The models to ask for `work`: `chosen` (the task's own choice) or the
@@ -59,9 +59,21 @@ pub fn route(
         }
         chosen => chosen,
     };
+    let default = setup.resolve(work, Which::Default, claude, ollama, codex);
     let first = match chosen {
+        // A choice that says no effort, of the default's model (the
+        // conversation's planner, named by its id alone), thinks as the
+        // default was set to.
+        Some(pick)
+            if pick.effort.is_none()
+                && default
+                    .as_ref()
+                    .is_some_and(|default| default.same_model(pick)) =>
+        {
+            default
+        }
         Some(pick) => Some(pick.clone()),
-        None => setup.resolve(work, Which::Default, claude, ollama, codex),
+        None => default,
     };
     let then = setup.resolve(work, Which::Fallback, claude, ollama, codex);
     for pick in [first, then].into_iter().flatten() {
@@ -171,6 +183,7 @@ mod tests {
             provider: Provider::Ollama,
             id: "gone:1b".to_string(),
             name: "gone".to_string(),
+            effort: None,
         };
         setup.set(Work::Simple, Which::Default, Slot::Model(gone));
         let simple = route(
@@ -290,5 +303,63 @@ mod tests {
         );
         assert_eq!(names(&planner.tries), ["GPT-6", "GPT-5"]);
         assert_eq!(names(&planner.passed), ["Opus 5.5"]);
+    }
+
+    #[test]
+    fn an_effort_goes_with_its_model_and_never_makes_another() {
+        let (claude, ollama) = (claude(), ollama());
+        let (claude, ollama) = (Offered::Known(&claude), Offered::Known(&ollama));
+        let high = |id: &str, name: &str| {
+            Pick {
+                provider: Provider::Claude,
+                id: id.to_string(),
+                name: name.to_string(),
+                effort: None,
+            }
+            .with_effort(Some("high".to_string()))
+        };
+        let mut setup = Setup::default();
+        setup.set(
+            Work::Planner,
+            Which::Default,
+            Slot::Model(high("opus", "Opus 5.5")),
+        );
+        // The conversation's planner names its model alone: it thinks as
+        // the place was set to.
+        let named = Pick {
+            provider: Provider::Claude,
+            id: "opus".to_string(),
+            name: "opus".to_string(),
+            effort: None,
+        };
+        let planner = route(
+            &setup,
+            Work::Planner,
+            Some(&named),
+            claude,
+            ollama,
+            Offered::Absent,
+        );
+        assert_eq!(planner.tries[0], high("opus", "Opus 5.5"));
+        assert_eq!(names(&planner.tries), ["Opus 5.5", "Sonnet 5.5"]);
+        // Another model chosen keeps its own.
+        let sonnet = route(
+            &setup,
+            Work::Planner,
+            Some(&Pick::of(&self::claude()[2])),
+            claude,
+            ollama,
+            Offered::Absent,
+        );
+        assert_eq!(sonnet.tries[0].effort, None);
+        // The same model as the fallback, at another effort, is asked
+        // once.
+        setup.set(
+            Work::Planner,
+            Which::Fallback,
+            Slot::Model(Pick::of(&self::claude()[0])),
+        );
+        let once = route(&setup, Work::Planner, None, claude, ollama, Offered::Absent);
+        assert_eq!(once.tries, [high("opus", "Opus 5.5")]);
     }
 }

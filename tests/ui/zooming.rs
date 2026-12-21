@@ -584,7 +584,7 @@ pub fn assistant_at_start() {
         ui.assistant(|assistant, _, _| assistant.transcript())
             .is_empty()
     );
-    // What was opened lately is still drawn where the text would be.
+    // What was opened lately is drawn where the text would be.
     ui.screenshot("nothing-open");
     // The keyboard is not taken from the window.
     assert!(!ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));

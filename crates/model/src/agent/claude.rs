@@ -903,8 +903,13 @@ fn command(options: &Options) -> io::Result<Command> {
     if let Some(resume) = &options.resume {
         command.args(["--resume", resume]);
     }
-    if let Some(agents) = &options.agents {
-        command.args(["--agents", agents]);
+    let agents = if options.reviewer {
+        Some(crate::review::claude_agents(options.agents.as_deref()))
+    } else {
+        options.agents.clone()
+    };
+    if let Some(agents) = agents {
+        command.arg("--agents").arg(agents);
     }
     if let Some(folder) = &options.folder {
         command.current_dir(folder);

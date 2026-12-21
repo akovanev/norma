@@ -330,6 +330,7 @@ impl Kept {
                 model: None,
                 effort: None,
                 subagents: false,
+                review: false,
                 resume: None,
                 created: now,
                 updated: now,
@@ -406,6 +407,7 @@ fn main() -> ExitCode {
     // away what it finds in its own as it starts.
     let runs = env::temp_dir().join(format!("norma-orchestrate-{}", std::process::id()));
     let settings = Settings {
+        review: false,
         setup,
         claude,
         ollama,

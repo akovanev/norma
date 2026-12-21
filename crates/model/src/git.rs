@@ -250,6 +250,13 @@ impl RepoStatus {
         }
     }
 
+    /// Whether a pull has somewhere to pull from: the branch follows one.
+    /// What it would bring is only known after asking the remote, so
+    /// `behind` may say 0 and a pull still bring something.
+    pub fn can_pull(&self) -> bool {
+        self.upstream.is_some()
+    }
+
     /// Whether `path` is inside this work tree (or is its top folder).
     pub fn contains(&self, path: &Path) -> bool {
         self.relative(path).is_some()
@@ -453,6 +460,25 @@ pub fn push(root: &Path) -> io::Result<()> {
             .ok_or_else(|| io::Error::other("There is no remote named origin to push to."))?,
     };
     done(online(root).args(["push", "--set-upstream", remote, &branch]))
+}
+
+/// Brings the commits of the branch followed into the branch being worked
+/// on, in the work tree at `root`, only if that is a fast-forward: never a
+/// merge commit and never a rebase, whatever git is set to do. When it is
+/// not possible (the branches have gone apart, or a changed file is in the
+/// way) nothing is changed and the error is what git says. Blocking, for as
+/// long as the network takes.
+pub fn pull(root: &Path) -> io::Result<()> {
+    let follows = run(git(root).args(["rev-parse", "--verify", "--quiet", "@{upstream}"]))?
+        .ok_or_else(no_git)?
+        .status
+        .success();
+    if !follows {
+        return Err(io::Error::other(
+            "This branch follows no remote branch to pull from.",
+        ));
+    }
+    done(online(root).args(["pull", "--ff-only", "--no-rebase"]))
 }
 
 /// Which of the texts git keeps of a file.
@@ -2338,6 +2364,83 @@ pub(crate) mod tests {
         do_git(&dir, &["checkout", "--quiet", "--detach"]);
         assert!(!status(&dir).unwrap().unwrap().can_push());
         assert!(push(&dir).is_err());
+        fs::remove_dir_all(&top).unwrap();
+    }
+
+    fn do_git_output(dir: &Path, args: &[&str]) -> String {
+        let output = git(dir).args(args).output().unwrap();
+        String::from_utf8_lossy(&output.stdout).trim().to_string()
+    }
+
+    #[test]
+    fn pulls_only_what_fast_forwards() {
+        let Some(top) = temp_dir("pull") else {
+            return;
+        };
+        let remote = top.join("remote.git");
+        fs::create_dir_all(&remote).unwrap();
+        do_git(
+            &remote,
+            &["init", "--quiet", "--bare", "--initial-branch=main"],
+        );
+        let dir = top.join("work");
+        fs::create_dir_all(&dir).unwrap();
+        do_git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+        write(&dir.join("a.txt"), "one\n");
+        commit_all(&dir, "first");
+
+        // No remote branch is followed: nothing to pull from.
+        assert!(!status(&dir).unwrap().unwrap().can_pull());
+        let error = pull(&dir).unwrap_err();
+        assert!(error.to_string().contains("follows no remote branch"));
+
+        do_git(&dir, &["remote", "add", "origin", remote.to_str().unwrap()]);
+        push(&dir).unwrap();
+        assert!(status(&dir).unwrap().unwrap().can_pull());
+
+        // Another clone sends a commit.
+        let other = top.join("other");
+        do_git(
+            &top,
+            &[
+                "clone",
+                "--quiet",
+                remote.to_str().unwrap(),
+                other.to_str().unwrap(),
+            ],
+        );
+        write(&other.join("b.txt"), "from elsewhere\n");
+        commit_all(&other, "second");
+        push(&other).unwrap();
+
+        pull(&dir).unwrap();
+        assert_eq!(messages(&dir, "main"), ["second", "first"]);
+        assert_eq!(
+            fs::read_to_string(dir.join("b.txt")).unwrap(),
+            "from elsewhere\n"
+        );
+        let pulled = status(&dir).unwrap().unwrap();
+        assert_eq!((pulled.ahead, pulled.behind), (0, 0));
+        // Nothing new is no failure.
+        pull(&dir).unwrap();
+
+        // The branches go apart: a commit on each side. Nothing is merged
+        // or moved, and git's own words are the error.
+        write(&other.join("c.txt"), "theirs\n");
+        commit_all(&other, "theirs");
+        push(&other).unwrap();
+        write(&dir.join("d.txt"), "mine\n");
+        commit_all(&dir, "mine");
+        let head = do_git_output(&dir, &["rev-parse", "HEAD"]);
+        let error = pull(&dir).unwrap_err();
+        assert!(!error.to_string().is_empty());
+        assert_eq!(do_git_output(&dir, &["rev-parse", "HEAD"]), head);
+        assert_eq!(messages(&dir, "main"), ["mine", "second", "first"]);
+        assert!(!dir.join("c.txt").exists());
+        // Even where git is set to rebase.
+        do_git(&dir, &["config", "pull.rebase", "true"]);
+        assert!(pull(&dir).is_err());
+        assert_eq!(do_git_output(&dir, &["rev-parse", "HEAD"]), head);
         fs::remove_dir_all(&top).unwrap();
     }
 

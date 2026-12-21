@@ -288,9 +288,10 @@ struct Chat {
     /// How hard the model is told to think; `None` for as the provider
     /// has it set.
     effort: Option<String>,
-    /// Whether each message asks Claude Code to prefer subagents
+    /// Whether each message asks Claude Code or Codex to prefer subagents
     /// (`subagents.rs`).
     subagents: bool,
+    review: bool,
     /// The model the last turn ran on, as the provider names it.
     running: Option<String>,
     /// The tokens of the model's last call: what it read and wrote.
@@ -308,6 +309,8 @@ struct Chat {
     agent_of: Option<AgentOf>,
     /// The provider's end of it, from the first message on.
     session: Option<Session>,
+    /// The roles passed to this Codex process stay fixed until it restarts.
+    codex_hint: String,
     /// Hears from the session's threads that there is news.
     _woken: Option<Task<()>>,
     /// What the conversation can be gone on with if its program ends.
@@ -635,12 +638,14 @@ impl AssistantPanel {
             model: self.chosen.clone(),
             effort: self.chosen_effort.clone(),
             subagents: self.chosen_subagents,
+            review: false,
             running: None,
             tokens: 0,
             agents: Agents::default(),
             agent_said: HashMap::new(),
             agent_of: None,
             session: None,
+            codex_hint: String::new(),
             _woken: None,
             resume: None,
             resuming: false,
@@ -1350,6 +1355,7 @@ impl AssistantPanel {
         // What was said before, but not what was just said, which is sent.
         options.history = chat.said_before();
         options.leave = self.leave.clone();
+        options.reviewer = matches!(chat.provider, Provider::Claude | Provider::Codex);
         let stands_in = match chat.provider {
             Provider::Claude | Provider::Codex => options.program.is_some(),
             Provider::Ollama => options.host.is_some(),
@@ -1365,6 +1371,8 @@ impl AssistantPanel {
         // Norma's subagents, on the setup's models, where it says so.
         if chat.provider == Provider::Claude {
             options.agents = self.norma_agents_json();
+        } else if chat.provider == Provider::Codex {
+            options.codex_roles = self.orchestration_setup().codex_roles();
         }
         let id = chat.id;
         if !stands_in && !self.installed {
@@ -1380,6 +1388,9 @@ impl AssistantPanel {
         // The session's threads only say that there is news; what the
         // news is, is looked at on the main thread.
         let (woke, woken) = async_channel::bounded(1);
+        if options.provider == Provider::Codex {
+            self.chats[index].codex_hint = subagents::codex_hint(&options.codex_roles);
+        }
         let session = Session::start(options, move || {
             woke.try_send(()).ok();
         });
@@ -1942,8 +1953,10 @@ impl AssistantPanel {
                 }
                 Offers::Known(models) => {
                     let older = models.iter().any(|model| model.more);
-                    let listed = models.iter().filter(|model| more || !model.more);
-                    rows.extend(listed.cloned().map(MenuRow::Model));
+                    let mut listed: Vec<_> =
+                        models.iter().filter(|model| more || !model.more).collect();
+                    listed.sort_by_cached_key(|model| model.name.to_lowercase());
+                    rows.extend(listed.into_iter().cloned().map(MenuRow::Model));
                     if older && !more {
                         rows.push(MenuRow::More);
                     }
@@ -3462,7 +3475,8 @@ impl AssistantPanel {
                             .child(model)
                             // Nothing to tell a provider that is not there.
                             .children(self.render_effort_button(chat, cx).filter(|_| !none))
-                            .children(self.render_subagents_button(chat, cx).filter(|_| !none)),
+                            .children(self.render_subagents_button(chat, cx).filter(|_| !none))
+                            .children(self.render_review_button(chat, cx).filter(|_| !none)),
                     )
                     .child(
                         div()

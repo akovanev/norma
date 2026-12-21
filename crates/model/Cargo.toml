@@ -21,6 +21,7 @@ mermaid-rs-renderer = { version = "0.3", default-features = false }
 # How big an SVG is, for its preview (`svg.rs`). The one GPUI draws SVG
 # with, built already; none of its own features.
 usvg = { version = "0.49", default-features = false }
+tempfile = "3"
 trash = "5.4.2"
 # A conversation written out as a PDF (`chat_export.rs`): reads the
 # system's fonts to put the letters used into the file, and packs it.

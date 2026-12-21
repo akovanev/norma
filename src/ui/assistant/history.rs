@@ -196,6 +196,7 @@ impl AssistantPanel {
             model: chat.model.clone(),
             effort: chat.effort.clone(),
             subagents: chat.subagents,
+            review: chat.review,
             resume: chat.resume.clone(),
             created: chat.created,
             updated: chat.updated,
@@ -355,6 +356,7 @@ impl AssistantPanel {
         chat.model = kept.model;
         chat.effort = kept.effort;
         chat.subagents = kept.subagents;
+        chat.review = kept.review;
         chat.resume = kept.resume;
         chat.created = kept.created;
         chat.updated = kept.updated;

@@ -5,6 +5,7 @@
 //! codex-cli 0.179 says it would.
 
 use norma::model::agent::Provider;
+use norma::model::agent::presence::Presence;
 use norma::ui::assistant::{MENU_ROW_HEIGHT, MenuRow};
 
 use crate::assistant::{MODEL, SEND, card_button, is_busy, place, transcript};
@@ -31,7 +32,10 @@ while IFS= read -r line; do
       case "$line" in *'"model":"gpt-5.6-luna"'*) model=gpt-5.6-luna ;; *'"model":"gpt-6-luna"'*) model=gpt-6-luna ;; esac
       note turn/started ',"turn":{"id":"u-'$turn'","status":"inProgress"}'
       case "$line" in
-        *slow*) note item/agentMessage/delta ',"turnId":"u-'$turn'","itemId":"m-'$turn'","delta":"One, two"' ;;
+        *slow*) for child in docs code; do
+                  note item/completed ',"turnId":"u-'$turn'","item":{"type":"collabAgentToolCall","id":"spawn-'$child'","tool":"spawnAgent","status":"completed","receiverThreadIds":["'$child'"],"prompt":"Check '$child'","model":"gpt-6-luna","agentsStates":{"'$child'":{"status":"running"}}}'
+                done
+                note item/agentMessage/delta ',"turnId":"u-'$turn'","itemId":"m-'$turn'","delta":"One, two"' ;;
         *tool*) note item/started ',"turnId":"u-'$turn'","item":{"type":"commandExecution","id":"c-'$turn'","command":"ls -la","status":"inProgress"}'
                 echo '{"id":'$turn',"method":"item/commandExecution/requestApproval","params":{"threadId":"t-1","turnId":"u-'$turn'","itemId":"c-'$turn'","command":"ls -la"}}' ;;
         *) message 1 "Hello **there**, from $model"
@@ -104,16 +108,32 @@ pub fn talking_to_codex() {
     ui.assistant(|assistant, _, _| assistant.set_codex_program("/bin/sh", &["-c", CODEX]));
     open_menu(&mut ui);
     let rows = menu(&mut ui);
+    // The providers are in the order of their names.
+    let codex = rows.iter().position(|row| row == "[Codex]").unwrap();
     assert_eq!(
-        rows[rows.len() - 3..],
-        ["[Codex]", "GPT-6-Luna", "GPT-5.6-Luna"],
+        rows[codex..],
+        [
+            "[Codex]",
+            "GPT-5.6-Luna",
+            "GPT-6-Luna",
+            "[Ollama]",
+            "(Ollama is not running.)"
+        ],
         "{rows:?}"
     );
+    assert!(rows[..codex].contains(&"[Claude Code]".to_string()));
     ui.screenshot("menu");
+    // With Ollama not set up, Codex's models are the last rows, clicked
+    // from the bottom.
+    ui.assistant(|assistant, _, cx| {
+        assistant.close_menu(cx);
+        assistant.set_presence(Provider::Ollama, Presence::Missing, cx);
+    });
+    open_menu(&mut ui);
 
     // A model of Codex's chosen before anything is said is what the
     // conversation is had with.
-    let luna = last_rows(&mut ui, 1);
+    let luna = last_rows(&mut ui, 0);
     ui.click(luna.0, luna.1);
     assert!(!ui.assistant(|assistant, _, _| assistant.menu_is_open()));
     assert_eq!(label(&mut ui), "GPT-6-Luna");
@@ -155,7 +175,7 @@ pub fn talking_to_codex() {
 
     // Another model of Codex's goes on with the same conversation.
     open_menu(&mut ui);
-    let older = last_rows(&mut ui, 0);
+    let older = last_rows(&mut ui, 1);
     ui.click(older.0, older.1);
     assert_eq!(label(&mut ui), "GPT-5.6-Luna");
     ui.type_text("say hello");
@@ -174,6 +194,16 @@ pub fn talking_to_codex() {
             .last()
             .is_some_and(|last| last == "answer: One, two")
     });
+    // The parent and both concurrent children count while the turn runs.
+    assert_eq!(ui.assistant(|panel, _, cx| panel.active_agents(cx)), 3);
+    let rows = ui.assistant(|panel, _, cx| panel.shown_agent_rows(cx));
+    for name in ["Check docs", "Check code"] {
+        assert!(
+            rows.iter()
+                .any(|row| row.contains(name) && row.contains("GPT-6-Luna")),
+            "{rows:?}"
+        );
+    }
     let send = place(&mut ui, SEND);
     ui.click(send.0, send.1);
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));

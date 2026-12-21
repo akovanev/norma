@@ -20,6 +20,13 @@ fn row_y(index: usize) -> f32 {
 /// Where to click the button that commits, and the one that pushes.
 const COMMIT: (f32, f32) = (SIDEBAR_LEFT + 80., 28. + 30. + 22. * 2. + 11.);
 const PUSH: (f32, f32) = (SIDEBAR_LEFT + 215., 28. + 30. + 22. * 2. + 11.);
+/// The button that pulls, between those two.
+const PULL: (f32, f32) = (SIDEBAR_LEFT + 140., 28. + 30. + 22. * 2. + 11.);
+/// The button at the right end of a heading of the list: Stage All, or
+/// Unstage All.
+fn heading_button(index: usize) -> (f32, f32) {
+    (SIDEBAR_LEFT + 235., row_y(index))
+}
 
 /// The messages of the commits on `branch` of the repository at `folder`,
 /// newest first.
@@ -416,4 +423,143 @@ pub fn committing() {
     // With nothing more to send, the button does nothing.
     ui.click(PUSH.0, PUSH.1);
     assert!(!ui.sidebar(|sidebar, _, _| sidebar.git_is_busy()));
+}
+
+pub fn staging_all() {
+    if !has_git() {
+        println!("     (no git here: skipped)");
+        return;
+    }
+    let mut ui = Ui::new("stage-all");
+    let root = ui.project();
+    ui.git(&root, &["init"]);
+    ui.git(&root, &["add", "."]);
+    ui.git(&root, &["commit", "-m", "first"]);
+    fs::write(root.join("README.md"), "# Norma\n\nchanged\n").unwrap();
+    fs::write(root.join("notes.txt"), "less\n").unwrap();
+    fs::write(root.join("src/new.rs"), "// new\n").unwrap();
+    // A rename staged: both names go back together.
+    ui.git(&root, &["mv", "tabs.go", "moved.go"]);
+
+    ui.open_folders(&[&root]);
+    ui.click(SHOW_GIT.0, SHOW_GIT.1);
+    ui.wait_until("the changes to be listed", |ui| {
+        ui.git_rows()
+            .first()
+            .is_some_and(|row| row == "project on main")
+            && ui.git_rows().contains(&"U src/new.rs".to_string())
+    });
+    let before = ui.git_rows();
+    assert!(before.contains(&"staged: 1".to_string()), "{before:?}");
+    assert!(before.contains(&"changes: 3".to_string()), "{before:?}");
+    ui.screenshot("stage-all-before");
+
+    // Rows: the repository 0, the message 1, the buttons 2, Staged Changes
+    // 3, its file 4, Changes 5.
+    ui.click(heading_button(5).0, heading_button(5).1);
+    ui.wait_until("everything to be staged", |ui| {
+        ui.git_rows().contains(&"staged: 4".to_string())
+            && ui.git_rows().contains(&"changes: 0".to_string())
+    });
+    ui.screenshot("stage-all-staged");
+    let staged = String::from_utf8(
+        std::process::Command::new("git")
+            .current_dir(&root)
+            .args(["diff", "--cached", "--no-renames", "--name-only"])
+            .output()
+            .unwrap()
+            .stdout,
+    )
+    .unwrap();
+    for name in [
+        "README.md",
+        "notes.txt",
+        "src/new.rs",
+        "moved.go",
+        "tabs.go",
+    ] {
+        assert!(staged.lines().any(|line| line == name), "{name}: {staged}");
+    }
+
+    // Nothing is left under Changes, so it has no button; Staged Changes
+    // gives everything back, the rename's old name too.
+    ui.click(heading_button(3).0, heading_button(3).1);
+    ui.wait_until("everything to be unstaged", |ui| {
+        ui.git_rows().contains(&"changes: 5".to_string())
+            && !ui.git_rows().iter().any(|row| row.starts_with("staged"))
+    });
+    let staged = std::process::Command::new("git")
+        .current_dir(&root)
+        .args(["diff", "--cached", "--no-renames", "--name-only"])
+        .output()
+        .unwrap()
+        .stdout;
+    assert!(staged.is_empty());
+    ui.screenshot("stage-all-unstaged");
+}
+
+pub fn pulling() {
+    if !has_git() {
+        println!("     (no git here: skipped)");
+        return;
+    }
+    let mut ui = Ui::new("pull");
+    let root = ui.project();
+    ui.git(&root, &["init"]);
+    ui.git(&root, &["add", "."]);
+    ui.git(&root, &["commit", "-m", "first"]);
+    let remote = ui.temp.join("remote.git");
+    ui.git(&ui.temp, &["init", "--bare", remote.to_str().unwrap()]);
+    ui.git(
+        &root,
+        &["remote", "add", "origin", remote.to_str().unwrap()],
+    );
+    ui.git(&root, &["push", "--set-upstream", "origin", "main"]);
+    // Another copy sends a change to a file that is open here.
+    let other = ui.temp.join("other");
+    ui.git(
+        &ui.temp,
+        &["clone", remote.to_str().unwrap(), other.to_str().unwrap()],
+    );
+    fs::write(other.join("notes.txt"), "from elsewhere\n").unwrap();
+    fs::write(other.join("brought.txt"), "new\n").unwrap();
+    ui.git(&other, &["add", "."]);
+    ui.git(&other, &["commit", "-m", "second"]);
+    ui.git(&other, &["push"]);
+
+    ui.open_folders(&[&root]);
+    ui.click(SHOW_EXPLORER.0, SHOW_EXPLORER.1);
+    ui.click_row("notes.txt");
+    ui.wait_until("the file to be read", |ui| {
+        ui.file()
+            .is_some_and(|file| file.starts_with("notes.txt: ") && !file.contains("loading"))
+    });
+    assert_ne!(ui.file().unwrap(), "notes.txt: from elsewhere");
+    ui.click(SHOW_GIT.0, SHOW_GIT.1);
+    ui.wait_until("git to be read", |ui| {
+        !ui.sidebar(|s, _, _| s.git_is_reading())
+    });
+
+    ui.click(PULL.0, PULL.1);
+    ui.wait_until("the pull to be made", |ui| {
+        !ui.sidebar(|sidebar, _, _| sidebar.git_is_busy() || sidebar.git_is_reading())
+    });
+    assert_eq!(log(&root, "main"), ["second", "first"]);
+    assert_eq!(
+        fs::read_to_string(root.join("brought.txt")).unwrap(),
+        "new\n"
+    );
+    // The open file shows what was pulled, and is not changed.
+    ui.wait_until("the open file to be read again", |ui| {
+        ui.file().as_deref() == Some("notes.txt: from elsewhere|")
+    });
+    assert!(!ui.is_dirty(&root.join("notes.txt")));
+    ui.screenshot("pulled");
+
+    // With nothing more to pull the button still pulls, and changes nothing.
+    ui.click(PULL.0, PULL.1);
+    ui.wait_until("the second pull to be made", |ui| {
+        !ui.sidebar(|sidebar, _, _| sidebar.git_is_busy() || sidebar.git_is_reading())
+    });
+    assert_eq!(log(&root, "main"), ["second", "first"]);
 }

@@ -20,7 +20,7 @@
 //! requestApproval`, `item/fileChange/requestApproval`) is asked of the
 //! user and answered `accept` or `decline`, never for the session. Every
 //! other request is refused with an error, so that Codex never waits on
-//! it.
+//! it. A dedicated reviewer starts with read-only permissions.
 //!
 //! Its MCP servers are asked of one that only looks after them
 //! ([`Options::servers`]): a thread it keeps nowhere (`ephemeral`) is
@@ -55,10 +55,11 @@ use std::{
 use serde_json::{Map, Value, json};
 
 use super::{
-    Asks, Event, Image, Inbox, Model, Options, Provider, Spent, Tool, Use, locked,
+    AgentEnd, Asks, Event, Image, Inbox, Model, Options, Provider, Spent, Tool, Use, locked,
     servers::{Change, Server, SignIn},
     tool,
 };
+use crate::{claude_agents, orchestration::Work};
 
 /// What is said when the program is not there.
 pub const NOT_INSTALLED: &str = "Codex is not installed, or not where programs are looked for. \
@@ -177,6 +178,13 @@ impl Count {
     }
 }
 
+#[derive(Default)]
+struct Child {
+    ended: bool,
+    reported: bool,
+    resolved_model: bool,
+}
+
 /// The talk with one `codex app-server`, as data: what each line it
 /// writes and each thing asked of it come to. It does nothing itself, so
 /// it is tried without a program.
@@ -215,6 +223,9 @@ pub(crate) struct Talk {
     changes: HashMap<String, Value>,
     /// The words of each message, so far.
     words: HashMap<String, String>,
+    /// Both activity notices and collaboration calls report the same
+    /// child. A wait can also report several children in one call.
+    children: HashMap<String, Child>,
     /// What the thread had spent when it last said.
     counted: Count,
     spent: Spent,
@@ -263,6 +274,7 @@ impl Talk {
             asks: HashMap::new(),
             changes: HashMap::new(),
             words: HashMap::new(),
+            children: HashMap::new(),
             counted: Count::default(),
             spent: Spent::default(),
             has_spent: false,
@@ -828,6 +840,7 @@ impl Talk {
         self.stop_wanted = false;
         self.failure = None;
         self.words.clear();
+        self.children.clear();
         self.changes.clear();
         let mut done = Vec::new();
         if self.has_spent {
@@ -838,11 +851,138 @@ impl Talk {
         done
     }
 
+    /// The stable key for an agent tab is its thread, not the individual
+    /// tool call, which changes between spawn, wait and follow-up.
+    fn collaboration(&mut self, item: &Value) -> Vec<Do> {
+        let activity = text(item, "agentThreadId");
+        let tool = text(item, "tool");
+        let states = item.get("agentsStates").and_then(Value::as_object);
+        let mut ids = Vec::new();
+        if let Some(id) = activity {
+            ids.push(id);
+        } else {
+            for id in item
+                .get("receiverThreadIds")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .filter_map(Value::as_str)
+                .chain(
+                    states
+                        .into_iter()
+                        .flat_map(|states| states.keys().map(String::as_str)),
+                )
+            {
+                if !ids.contains(&id) {
+                    ids.push(id);
+                }
+            }
+        }
+        let mut done = Vec::new();
+        for id in ids {
+            if id.is_empty() || Some(id) == self.thread.as_deref() {
+                continue;
+            }
+            let state = states
+                .and_then(|states| states.get(id))
+                .unwrap_or(&Value::Null);
+            let status = text(state, "status").or_else(|| text(item, "kind"));
+            let spawn = tool == Some("spawnAgent");
+            let end = match (status, tool, text(item, "status")) {
+                (Some("completed"), _, _) => Some(AgentEnd::Done),
+                (Some("errored" | "notFound"), _, _) => Some(AgentEnd::Failed),
+                (Some("interrupted" | "shutdown"), _, _)
+                | (_, Some("closeAgent" | "interruptAgent"), Some("completed")) => {
+                    Some(AgentEnd::Stopped)
+                }
+                (_, Some("spawnAgent"), Some("failed")) => Some(AgentEnd::Failed),
+                (_, Some("spawnAgent"), Some("interrupted")) => Some(AgentEnd::Stopped),
+                _ => None,
+            };
+            let follow = matches!(tool, Some("followupTask" | "resumeAgent" | "sendInput"));
+            let prompt = text(item, "prompt").filter(|p| !p.is_empty());
+            let fresh = !self.children.contains_key(id);
+            if fresh
+                && !spawn
+                && !follow
+                && !matches!(status, Some("running" | "pendingInit" | "started"))
+            {
+                continue;
+            }
+            let child = self.children.entry(id.to_string()).or_default();
+            if fresh || (child.ended && (follow || status == Some("started")) && end.is_none()) {
+                *child = Child::default();
+                let name = text(item, "agentPath")
+                    .and_then(|path| path.rsplit('/').next())
+                    .filter(|name| !name.is_empty())
+                    .or(prompt)
+                    .unwrap_or(id);
+                done.push(Do::Say(Event::AgentStarted {
+                    id: id.into(),
+                    tool: id.into(),
+                    parent: None,
+                    name: name
+                        .lines()
+                        .next()
+                        .unwrap_or(id)
+                        .chars()
+                        .take(100)
+                        .collect(),
+                    kind: "Codex".into(),
+                    background: false,
+                }));
+            }
+            if let Some(model) = text(item, "model").filter(|model| !model.is_empty())
+                && (activity.is_some() || !child.resolved_model)
+            {
+                child.resolved_model = activity.is_some();
+                done.push(Do::Say(Event::AgentModel {
+                    id: id.into(),
+                    model: model.into(),
+                }));
+            }
+            let tab = |event| {
+                Do::Say(Event::Subagent {
+                    tool: id.into(),
+                    event: Box::new(event),
+                })
+            };
+            if let Some(prompt) = prompt {
+                done.push(tab(Event::Told {
+                    text: prompt.into(),
+                }));
+            }
+            if let Some(how) = end {
+                if !child.reported
+                    && let Some(message) = text(state, "message").filter(|m| !m.is_empty())
+                {
+                    child.reported = true;
+                    done.push(tab(Event::Said {
+                        block: block(text(item, "id").unwrap_or(id)),
+                        text: message.into(),
+                    }));
+                }
+                if !child.ended {
+                    child.ended = true;
+                    done.push(Do::Say(Event::AgentEnded {
+                        id: id.into(),
+                        how,
+                        tokens: None,
+                    }));
+                }
+            }
+        }
+        done
+    }
+
     fn item_started(&mut self, item: &Value) -> Vec<Do> {
         let Some(id) = text(item, "id") else {
             return Vec::new();
         };
         let used = match text(item, "type") {
+            Some("subAgentActivity") if text(item, "kind") == Some("started") => {
+                return self.collaboration(item);
+            }
             Some("commandExecution") => Some(command_tool(id, item, self.folder.as_deref())),
             Some("fileChange") => {
                 let changes = item.get("changes").cloned().unwrap_or(Value::Null);
@@ -894,6 +1034,7 @@ impl Talk {
             })]
         };
         match text(item, "type") {
+            Some("collabAgentToolCall" | "subAgentActivity") => self.collaboration(item),
             Some("agentMessage") => {
                 let words = text(item, "text").unwrap_or("");
                 self.words.insert(id.to_string(), words.to_string());
@@ -1235,8 +1376,65 @@ pub fn find() -> Option<PathBuf> {
         .find(|program| program.is_file())
 }
 
+/// Keep the files alive until Codex exits. An unpinned role inherits
+/// the chat model and editing roles keep the user's permissions.
+struct Role {
+    work: Work,
+    file: tempfile::NamedTempFile,
+}
+
+fn roles(options: &Options) -> io::Result<Vec<Role>> {
+    let mut roles = Vec::new();
+    let mut add = |work, model: Option<&str>, effort: Option<&str>| -> io::Result<()> {
+        let mut file = tempfile::Builder::new()
+            .prefix("norma-agent-")
+            .suffix(".toml")
+            .tempfile()?;
+        writeln!(file, "name = {}", json!(claude_agents::name_of(work)))?;
+        writeln!(
+            file,
+            "description = {}",
+            json!(claude_agents::description_of(work))
+        )?;
+        writeln!(
+            file,
+            "developer_instructions = {}",
+            json!(claude_agents::prompt_of(work))
+        )?;
+        if matches!(work, Work::Look | Work::Review) {
+            writeln!(
+                file,
+                r#"sandbox_mode = "read-only"
+approval_policy = "never""#
+            )?;
+        }
+        if let Some(model) = model {
+            writeln!(file, "model = {}", json!(model))?;
+        }
+        // One of the levels the model advertised, as it was chosen.
+        if let Some(effort) = effort.filter(|effort| !effort.trim().is_empty()) {
+            writeln!(file, "model_reasoning_effort = {}", json!(effort))?;
+        }
+        roles.push(Role { work, file });
+        Ok(())
+    };
+    for role in &options.codex_roles {
+        add(role.work, role.model.as_deref(), role.effort.as_deref())?;
+    }
+    // Review can be switched on mid-conversation.
+    if options.reviewer
+        && !options
+            .codex_roles
+            .iter()
+            .any(|role| role.work == Work::Review)
+    {
+        add(Work::Review, None, None)?;
+    }
+    Ok(roles)
+}
+
 /// The command that runs `codex app-server` in the folder of `options`.
-fn command(options: &Options) -> io::Result<Command> {
+fn command(options: &Options, roles: &[Role]) -> io::Result<Command> {
     let (program, first) = match &options.program {
         Some((program, first)) => (PathBuf::from(program), first.clone()),
         None => (
@@ -1245,7 +1443,28 @@ fn command(options: &Options) -> io::Result<Command> {
         ),
     };
     let mut command = Command::new(program);
-    command.args(first).arg("app-server");
+    command.args(first);
+    for role in roles {
+        let name = claude_agents::name_of(role.work);
+        command.args([
+            "-c",
+            &format!(
+                "agents.{name}.description={}",
+                json!(claude_agents::description_of(role.work))
+            ),
+            "-c",
+            &format!("agents.{name}.config_file={}", json!(role.file.path())),
+        ]);
+    }
+    if options.read_only {
+        command.args([
+            "-c",
+            "sandbox_mode=\"read-only\"",
+            "-c",
+            "approval_policy=\"never\"",
+        ]);
+    }
+    command.arg("app-server");
     if let Some(folder) = &options.folder {
         command.current_dir(folder);
     }
@@ -1394,7 +1613,16 @@ impl Drop for Process {
 /// Runs Codex to its end: starts it, has what it writes read on a thread
 /// of its own, and talks to it from here.
 fn run(options: &Options, shared: &Arc<Shared>, from: mpsc::Receiver<In>, to: mpsc::Sender<In>) {
-    let spawned = command(options).and_then(|mut command| command.spawn());
+    let roles = match roles(options) {
+        Ok(roles) => roles,
+        Err(error) => {
+            shared.inbox.push(Event::Ended {
+                why: format!("Could not prepare Codex subagents: {error}"),
+            });
+            return;
+        }
+    };
+    let spawned = command(options, &roles).and_then(|mut command| command.spawn());
     let mut child = match spawned {
         Ok(child) => child,
         Err(error) => {
@@ -1508,7 +1736,7 @@ pub fn offered(program: Option<&(String, Vec<String>)>) -> io::Result<Vec<Model>
     let mut options = Options::new(Provider::Codex);
     options.program = program.cloned();
     options.folder = Some(std::env::temp_dir());
-    let mut child = command(&options)?.spawn()?;
+    let mut child = command(&options, &[])?.spawn()?;
     let pid = child.id();
     let (Some(mut input), Some(output)) = (child.stdin.take(), child.stdout.take()) else {
         return Err(io::Error::other("Codex has nothing to write to"));

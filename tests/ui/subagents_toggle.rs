@@ -1,4 +1,4 @@
-//! The switch that has Claude Code prefer subagents: a request after each
+//! The switch that has Claude Code and Codex prefer subagents: a request after each
 //! message sent while it is on, never in what is shown, kept with the
 //! conversation, and not there for Ollama.
 
@@ -20,6 +20,7 @@ fn logging(log: &Path) -> String {
 turn=0
 while IFS= read -r line; do
   case "$line" in
+    *'"initialize"'*) echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"norma-initialize","response":{{"commands":[],"models":[]}}}}}}' ;;
     *'"type":"user"'*)
       turn=$((turn+1))
       printf '%s\n' "$line" >> '{}'
@@ -46,7 +47,7 @@ fn say(ui: &mut Ui, text: &str) {
     });
 }
 
-/// The lines Claude Code was sent, as written.
+/// The lines the provider was sent, as written.
 fn sent(log: &Path) -> Vec<String> {
     fs::read_to_string(log)
         .unwrap_or_default()
@@ -161,4 +162,64 @@ pub fn request() {
     ui.draw();
     assert_eq!(on(&mut ui), None);
     ui.screenshot("ollama");
+
+    // Codex gets just the roles configured when the process started.
+    let setup = ui.temp.join("orchestration.json");
+    fs::write(
+        &setup,
+        r#"{"codex_agents":true,"codex_agent_models":{"hard":null}}"#,
+    )
+    .unwrap();
+    let codex_log = ui.temp.join("codex.log");
+    let script = crate::codex::CODEX.replace(
+        "turn=$((turn+1))",
+        &format!(
+            "turn=$((turn+1))\nprintf '%s\\n' \"$line\" >> '{}'",
+            codex_log.display()
+        ),
+    );
+    ui.assistant(|assistant, window, cx| {
+        assistant.use_orchestration(Some(setup), cx);
+        assistant.set_codex_program("/bin/sh", &["-c", &script]);
+        assistant.choose_model(
+            Model {
+                provider: Provider::Codex,
+                id: "gpt-6-luna".into(),
+                name: "GPT-6-Luna".into(),
+                note: String::new(),
+                resolved: String::new(),
+                more: false,
+                efforts: Vec::new(),
+            },
+            window,
+            cx,
+        );
+        assistant.set_subagents(true, cx);
+    });
+    ui.wait_until("Codex roles", |ui| {
+        ui.assistant(|assistant, _, _| assistant.orchestration_loaded())
+    });
+    say(&mut ui, "first");
+    assert_eq!(transcript(&mut ui)[0], "me: first");
+    ui.assistant(|assistant, _, cx| assistant.use_orchestration(None, cx));
+    say(&mut ui, "second");
+    ui.assistant(|assistant, _, cx| assistant.set_subagents(false, cx));
+    say(&mut ui, "third");
+    let lines = sent(&codex_log);
+    assert_eq!(lines.len(), 3);
+    for line in &lines[..2] {
+        assert!(
+            line.contains("spawn subagents") && line.contains("in parallel"),
+            "{line}"
+        );
+        assert!(
+            line.contains("norma-simple") && line.contains("norma-look"),
+            "{line}"
+        );
+        assert!(
+            !line.contains("norma-hard") && !line.contains("norma-review"),
+            "{line}"
+        );
+    }
+    assert!(lines[2].contains(r#""text":"third""#), "{}", lines[2]);
 }

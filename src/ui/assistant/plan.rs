@@ -182,6 +182,7 @@ impl AssistantPanel {
     /// What a run hands its work out by, as things are now.
     pub(super) fn run_settings(&self) -> Settings {
         Settings {
+            review: false,
             setup: self.orchestration_kept.setup.clone(),
             claude: self.known_of(Provider::Claude, &self.claude),
             ollama: self.known_of(Provider::Ollama, &self.ollama),
@@ -275,7 +276,7 @@ impl AssistantPanel {
     /// Runs the plan that waits in the conversation shown, by the setup
     /// as it is now.
     pub fn run_plan(&mut self, cx: &mut Context<Self>) {
-        let settings = self.run_settings();
+        let mut settings = self.run_settings();
         let Some(chat) = self.shown_mut() else {
             return;
         };
@@ -286,6 +287,7 @@ impl AssistantPanel {
             return;
         }
         card.state = PlanState::Running;
+        settings.review = chat.review;
         if let Some(session) = &chat.session {
             session.set_run_settings(settings);
             session.run(HashMap::new());

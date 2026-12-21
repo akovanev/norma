@@ -21,11 +21,11 @@
 //!
 //! [`norma_agents`] is what Norma gives a conversation of Claude Code's
 //! when the setup says so (`Setup::claude_agents`): a subagent for each
-//! kind of task of a plan (simple, look, medium, hard), on the model the
+//! kind of task (simple, look, medium, hard, review), on the model the
 //! setup has for it, passed as `--agents`. Claude Code adds them to those
 //! of the files (tried with the real 2.1.348: a file's agent stays listed
-//! beside them). Only a model of Claude Code's can be one's model, so a
-//! kind whose default is Ollama's takes its fallback, or is left out.
+//! beside them). Each enabled subagent can inherit the chat model or
+//! use an explicit Claude model.
 //!
 //! Reading blocks; whatever a file holds, an answer, not a panic.
 
@@ -246,7 +246,7 @@ impl NormaAgent {
     }
 }
 
-fn name_of(work: Work) -> &'static str {
+pub fn name_of(work: Work) -> &'static str {
     match work {
         Work::Simple => "norma-simple",
         Work::Look => "norma-look",
@@ -254,11 +254,12 @@ fn name_of(work: Work) -> &'static str {
         Work::Hard => "norma-hard",
         Work::Planner => "norma-planner",
         Work::Integrator => "norma-integrator",
+        Work::Review => crate::review::NAME,
     }
 }
 
 /// When Claude Code is to hand a subagent work, as it is told.
-fn description_of(work: Work) -> &'static str {
+pub(crate) fn description_of(work: Work) -> &'static str {
     match work {
         Work::Simple => {
             "Small, plain changes: a rename, a typo, a short function, a test of something \
@@ -276,12 +277,13 @@ fn description_of(work: Work) -> &'static str {
             "Design and the tricky parts: a change across many files, a subtle bug, code \
              where a mistake costs much. Tell it the goal and the constraints."
         }
+        Work::Review => crate::review::DESCRIPTION,
         Work::Planner | Work::Integrator => "",
     }
 }
 
 /// What a subagent is told it is.
-fn prompt_of(work: Work) -> &'static str {
+pub(crate) fn prompt_of(work: Work) -> &'static str {
     match work {
         Work::Simple => {
             "You make small, plain changes to the code exactly as asked, and change nothing \
@@ -300,6 +302,7 @@ fn prompt_of(work: Work) -> &'static str {
              constraints you are given, and run the project's checks. Answer with what you \
              changed, why, and what is still open."
         }
+        Work::Review => crate::review::INSTRUCTIONS,
         Work::Planner | Work::Integrator => "",
     }
 }
@@ -319,8 +322,20 @@ pub fn norma_agents(setup: &Setup, claude: Offered) -> Vec<NormaAgent> {
         .collect()
 }
 
+/// The levels of effort Claude Code takes for a subagent given with
+/// `--agents` (read from the real 2.1.348): any other makes it refuse the
+/// whole of `--agents` ("Invalid --agents configuration"), so it is left
+/// out.
+pub const CLAUDE_AGENT_EFFORTS: [&str; 5] = ["low", "medium", "high", "xhigh", "max"];
+
+/// Whether Claude Code takes `effort` for a subagent.
+pub fn takes_agent_effort(effort: &str) -> bool {
+    CLAUDE_AGENT_EFFORTS.contains(&effort)
+}
+
 /// Norma's subagents as Claude Code is given them (`--agents`): those
-/// with a model, or none at all.
+/// with a model, or none at all; an effort only where Claude Code takes
+/// it ([`CLAUDE_AGENT_EFFORTS`]).
 pub fn agents_json(agents: &[NormaAgent]) -> Option<String> {
     let mut all = Map::new();
     for agent in agents {
@@ -339,7 +354,10 @@ pub fn agents_json(agents: &[NormaAgent]) -> Option<String> {
             "prompt": prompt_of(agent.work),
             "model": model,
         });
-        if agent.work == Work::Look {
+        if let Some(effort) = pick.effort.as_deref().filter(|it| takes_agent_effort(it)) {
+            definition["effort"] = json!(effort);
+        }
+        if matches!(agent.work, Work::Look | Work::Review) {
             definition["tools"] = json!(["Read", "Grep", "Glob"]);
         }
         all.insert(agent.name().to_string(), definition);
@@ -531,16 +549,22 @@ mod tests {
         assert_eq!(
             shown,
             [
-                ("norma-simple", Some("haiku")),
-                ("norma-look", Some("haiku")),
-                ("norma-medium", Some("sonnet")),
-                ("norma-hard", Some("opus")),
+                ("norma-simple", Some("inherit")),
+                ("norma-look", Some("inherit")),
+                ("norma-medium", Some("inherit")),
+                ("norma-hard", Some("inherit")),
+                ("norma-review", Some("inherit")),
             ]
         );
         let json: Value = serde_json::from_str(&agents_json(&agents).unwrap()).unwrap();
-        assert_eq!(json["norma-simple"]["model"], "haiku");
+        assert_eq!(json["norma-simple"]["model"], "inherit");
         assert_eq!(json["norma-look"]["tools"], json!(["Read", "Grep", "Glob"]));
         assert!(json["norma-hard"].get("tools").is_none());
+        let review = &json[crate::review::NAME];
+        assert_eq!(review["tools"], json!(["Read", "Grep", "Glob"]));
+        assert_eq!(review["prompt"], crate::review::INSTRUCTIONS);
+        assert_eq!(review["description"], crate::review::DESCRIPTION);
+        assert_eq!(review["model"], "inherit");
         assert!(
             !json["norma-medium"]["description"]
                 .as_str()
@@ -576,6 +600,41 @@ mod tests {
         )
         .unwrap();
         assert_eq!(json["norma-hard"]["model"], "inherit");
+    }
+
+    #[test]
+    fn only_an_effort_claude_code_takes_is_given() {
+        let claude = vec![
+            model(Provider::Claude, "opus", "Opus 5.5"),
+            model(Provider::Claude, "default", "Default"),
+        ];
+        let mut setup = Setup::default();
+        let with = |at: usize, effort: &str| {
+            Slot::Model(Pick::of(&claude[at]).with_effort(Some(effort.to_string())))
+        };
+        setup.set_agent_slot(Work::Simple, with(0, "high"));
+        setup.set_agent_slot(Work::Look, with(0, "max"));
+        // One it does not take would cost every subagent: left out.
+        setup.set_agent_slot(Work::Medium, with(0, "ultra"));
+        // As the conversation's model, an effort of its own.
+        setup.set_agent_slot(Work::Hard, with(1, "low"));
+        let json: Value = serde_json::from_str(
+            &agents_json(&norma_agents(&setup, Offered::Known(&claude))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(json["norma-simple"]["effort"], "high");
+        assert_eq!(json["norma-look"]["effort"], "max");
+        assert!(json["norma-medium"].get("effort").is_none());
+        assert_eq!(json["norma-medium"]["model"], "opus");
+        assert_eq!(json["norma-hard"]["model"], "inherit");
+        assert_eq!(json["norma-hard"]["effort"], "low");
+        // None set: none written.
+        assert!(json[crate::review::NAME].get("effort").is_none());
+        for effort in CLAUDE_AGENT_EFFORTS {
+            assert!(takes_agent_effort(effort));
+        }
+        assert!(!takes_agent_effort("ultra"));
+        assert!(!takes_agent_effort("High"));
     }
 
     #[test]

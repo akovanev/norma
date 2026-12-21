@@ -5,23 +5,25 @@
 //! plan waits on a card over the message, which lists its tasks with the
 //! models each would be asked on (the default, then the fallback, as the
 //! setup has them) and the files two tasks side by side would both
-//! change, with Run and Cancel. Run hands the tasks out, each an agent
-//! of the conversation (in the Agents list, with a tab of its own);
-//! Cancel lets the plan go. What a run is given is the setup and the
+//! change, with Run and Discard plan. Run hands the tasks out, each an
+//! agent of the conversation (in the Agents list, with a tab of its own);
+//! Discard plan, asked once more in place, lets the plan go. A task's
+//! Edit opens, under its row, the models of one provider at a time, and
+//! one picked there is the task's at once. What a run is given is the setup and the
 //! models as they are when it is asked (`run_settings`), and its copies
 //! go where `main.rs` says (`use_runs`), cleared away as the app starts.
 
 use std::{cell::RefCell, collections::HashMap, path::PathBuf, rc::Rc};
 
 use gpui::{
-    Bounds, ClickEvent, Context, Div, FontWeight, Pixels, SharedString, Stateful, Window, canvas,
-    div, prelude::*, px,
+    Bounds, ClickEvent, Context, Div, FontWeight, Pixels, ScrollHandle, SharedString, Stateful,
+    Window, canvas, div, prelude::*, px,
 };
 
-use super::{AssistantEvent, AssistantPanel, Offers, orchestration::MenuRow};
+use super::{AssistantEvent, AssistantPanel, Offers};
 use crate::{
     model::{
-        agent::{Provider, Session},
+        agent::{Model, Provider, Session},
         orchestration::{
             Pick,
             integrate::{Applied, Changes},
@@ -43,17 +45,21 @@ pub(super) struct ChangesCard {
 }
 
 /// What a conversation with the orchestrator has made and not yet run.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub(super) struct PlanCard {
     pub(super) proposal: Proposal,
     pub(super) state: PlanState,
     /// The model each task is first given to, by the task's id, where
     /// the user chose one on the card; the rest go as the setup says.
     pub(super) chosen: HashMap<String, Pick>,
-    /// The task whose model is being chosen, by its place in the plan,
-    /// and the model picked so far (none: as the setup says), which is
-    /// kept only by Save.
-    pub(super) editing: Option<(usize, Option<Pick>)>,
+    /// The task whose model is being chosen, if one is.
+    pub(super) editing: Option<TaskEdit>,
+    /// Discard plan was clicked once: the card asks whether to, and only
+    /// a second, explicit click lets the plan go.
+    pub(super) confirm_discard: bool,
+    /// Where the list of tasks is scrolled to, so a task being edited is
+    /// brought into view with its models.
+    scroll: ScrollHandle,
 }
 
 impl PlanCard {
@@ -64,13 +70,83 @@ impl PlanCard {
             state: PlanState::Waiting,
             chosen: HashMap::new(),
             editing: None,
+            confirm_discard: false,
+            scroll: ScrollHandle::new(),
+        }
+    }
+
+    /// The model chosen on the card for the task at `index`.
+    fn chosen_for(&self, index: usize) -> Option<&Pick> {
+        let task = self.proposal.plan.tasks.get(index)?;
+        self.chosen.get(&task.id)
+    }
+}
+
+/// A task's model being chosen on the card: which task, by its place in
+/// the plan, and what of the models is shown. What is picked is the
+/// task's at once (`PlanCard::chosen`), so nothing is kept here of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct TaskEdit {
+    index: usize,
+    /// The provider whose models are listed: one at a time.
+    provider: Provider,
+    /// Whether its older models are listed too.
+    older: bool,
+}
+
+/// A row of the list of models under a task being edited.
+#[derive(Debug, Clone, PartialEq)]
+enum EditRow {
+    /// Takes the choice away: the task goes as the setup says.
+    Setup {
+        ticked: bool,
+    },
+    Model {
+        model: Model,
+        ticked: bool,
+    },
+    /// Under the model chosen: how hard it is to think, none as its
+    /// provider has it, then each level it lists.
+    Efforts {
+        pick: Pick,
+        levels: Vec<String>,
+    },
+    /// Shows the provider's older models.
+    Older,
+    /// Why the provider lists none, with Try again.
+    Note(String),
+}
+
+impl EditRow {
+    fn label(&self) -> String {
+        match self {
+            EditRow::Setup { .. } => AS_THE_SETUP_SAYS.to_string(),
+            EditRow::Model { model, .. } => model.name.clone(),
+            EditRow::Efforts { pick, levels } => {
+                let mark = |name: &str, on: bool| {
+                    if on {
+                        format!("[{name}]")
+                    } else {
+                        name.to_string()
+                    }
+                };
+                std::iter::once(mark(DEFAULT_EFFORT, pick.effort.is_none()))
+                    .chain(
+                        levels
+                            .iter()
+                            .map(|level| mark(level, pick.effort.as_ref() == Some(level))),
+                    )
+                    .fold("effort:".to_string(), |all, one| format!("{all} {one}"))
+            }
+            EditRow::Older => SHOW_OLDER.to_string(),
+            EditRow::Note(note) => note.clone(),
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum PlanState {
-    /// Waits for Run or Cancel, on its card.
+    /// Waits for Run or Discard plan, on its card.
     Waiting,
     /// Run was clicked: it is being run, and the card is not drawn. A run
     /// that could not begin (no repository) leaves it waiting again.
@@ -83,15 +159,24 @@ pub(super) type PlanButtons = Rc<RefCell<HashMap<&'static str, Bounds<Pixels>>>>
 /// Where each task's Edit was painted last, by the task's place.
 pub(super) type EditButtons = Rc<RefCell<HashMap<usize, Bounds<Pixels>>>>;
 
-/// The most a card's list of tasks is tall before it scrolls.
-const TASKS_MOST: f32 = 200.;
-/// The most the list of models under a task being edited is tall before
-/// it scrolls, so it and its buttons fit in the list of tasks.
-const MODELS_MOST: f32 = 100.;
-/// How tall a row of that list is.
-const MODEL_ROW_HEIGHT: f32 = 20.;
+/// The most a card's list of tasks is tall before it scrolls: a task's
+/// row and all of its models' editor fit.
+const TASKS_MOST: f32 = 300.;
+/// The most the list of files a run changed is tall before it scrolls.
+const CHANGES_MOST: f32 = 200.;
+/// How tall a row of the list of models under a task being edited is.
+const MODEL_ROW_HEIGHT: f32 = 22.;
+/// The most that list is tall before it scrolls: eight rows.
+const MODELS_MOST: f32 = MODEL_ROW_HEIGHT * 8.;
 /// The first row of that list, which takes a choice away.
 const AS_THE_SETUP_SAYS: &str = "As the setup says";
+/// The row that shows a provider's older models.
+const SHOW_OLDER: &str = "Show older models";
+/// The effort a model has when none is chosen: as its provider has it.
+const DEFAULT_EFFORT: &str = "Default";
+/// Where the plan card's Discard plan was painted is kept by this name,
+/// apart from the Discard of the card of what a run changed.
+const DISCARD_PLAN: &str = "plan-discard";
 /// The note a conversation is given when it is switched to the
 /// orchestrator, or from it, after something was said in it.
 const SWITCHED: &str =
@@ -152,13 +237,26 @@ impl AssistantPanel {
         Some(rows)
     }
 
-    /// The middle of the card's button `name` (`run`, `cancel`), where it
-    /// was painted last, if the card is drawn.
+    /// The middle of the card's button `name`, where it was painted in
+    /// the last frame, if it was: `run` and `discard` (Discard plan)
+    /// while the card neither asks whether to discard nor has a task
+    /// edited, `keep` and `confirm-discard` while it asks, `task-done`
+    /// while a task is edited. The card notes them afresh at each draw.
     pub fn plan_button(&self, name: &str) -> Option<(f32, f32)> {
         self.waiting_plan()?;
+        let name = if name == "discard" {
+            DISCARD_PLAN
+        } else {
+            name
+        };
         let bounds = *self.plan_buttons.borrow().get(name)?;
         let center = bounds.center();
         Some((f32::from(center.x), f32::from(center.y)))
+    }
+
+    /// Whether the plan card asks whether to discard the plan.
+    pub fn plan_asks_discard(&self) -> bool {
+        self.waiting_plan().is_some_and(|card| card.confirm_discard)
     }
 
     /// The files on the card of what a run changed, if one is drawn in
@@ -198,22 +296,106 @@ impl AssistantPanel {
     }
 
     /// The task whose model is being chosen on the plan card, and the
-    /// name of the model picked so far (none: as the setup says).
+    /// model chosen for it, with its effort (`Opus 5.5 · high`; none: as
+    /// the setup says).
     pub fn task_editing(&self) -> Option<(usize, Option<String>)> {
-        let (index, draft) = self.waiting_plan()?.editing.as_ref()?;
-        Some((*index, draft.as_ref().map(|pick| pick.name.clone())))
+        let card = self.waiting_plan()?;
+        let edit = card.editing.as_ref()?;
+        Some((edit.index, card.chosen_for(edit.index).map(Pick::label)))
     }
 
-    /// The rows of the list of models under the task being edited:
-    /// `As the setup says`, then each provider's name over its models, or
-    /// why it has none.
+    /// What the editor under the task being edited shows: first its
+    /// switch of providers, the one shown in brackets (`[Claude Code]
+    /// Codex Ollama`), then `As the setup says` and that provider's
+    /// models, the levels of effort under the one chosen (`effort:
+    /// [Default] low high`), `Show older models`, or why it has none.
     pub fn task_edit_rows(&self) -> Option<Vec<String>> {
-        self.waiting_plan()?.editing.as_ref()?;
+        let card = self.waiting_plan()?;
+        let edit = card.editing.as_ref()?;
+        let switch = self
+            .edit_providers()
+            .into_iter()
+            .map(|provider| {
+                if provider == edit.provider {
+                    format!("[{}]", provider.name())
+                } else {
+                    provider.name().to_string()
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ");
         Some(
-            std::iter::once(AS_THE_SETUP_SAYS.to_string())
-                .chain(self.providers_rows().iter().map(MenuRow::label))
+            std::iter::once(switch)
+                .chain(self.edit_rows(card, edit).iter().map(EditRow::label))
                 .collect(),
         )
+    }
+
+    /// The providers the editor has a segment for, as the menus of the
+    /// setup list them: Claude Code, Codex (only where it may be asked),
+    /// Ollama; one that is not set up has none.
+    fn edit_providers(&self) -> Vec<Provider> {
+        Provider::CHAT
+            .into_iter()
+            .filter(|provider| self.edit_offers(*provider).is_some())
+            .collect()
+    }
+
+    /// What `provider` offers, if the editor lists it at all.
+    fn edit_offers(&self, provider: Provider) -> Option<&Offers> {
+        if self.is_missing(provider) {
+            return None;
+        }
+        match provider {
+            Provider::Claude => Some(&self.claude),
+            Provider::Ollama => Some(&self.ollama),
+            Provider::Codex if self.codex_listed() => Some(&self.codex),
+            Provider::Orchestrator | Provider::Codex => None,
+        }
+    }
+
+    /// The rows under the editor's switch: the provider shown's models,
+    /// the newer first, the older behind a row of their own unless asked
+    /// for or one of them is the choice.
+    fn edit_rows(&self, card: &PlanCard, edit: &TaskEdit) -> Vec<EditRow> {
+        let chosen = card.chosen_for(edit.index);
+        let mut rows = vec![EditRow::Setup {
+            ticked: chosen.is_none(),
+        }];
+        match self.edit_offers(edit.provider) {
+            None => {}
+            Some(Offers::Unknown | Offers::Asking) => {
+                rows.push(EditRow::Note(format!("Asking {}…", edit.provider.name())));
+            }
+            Some(Offers::Failed(why)) => rows.push(EditRow::Note(why.clone())),
+            Some(Offers::Known(models)) if models.is_empty() => {
+                rows.push(EditRow::Note("No models.".to_string()));
+            }
+            Some(Offers::Known(models)) => {
+                let is_chosen = |model: &Model| chosen.is_some_and(|pick| pick.is(model));
+                let any_older = models.iter().any(|model| model.more);
+                let older = edit.older || models.iter().any(|model| model.more && is_chosen(model));
+                let newer = models.iter().filter(|model| !model.more);
+                let rest = models.iter().filter(|model| model.more && older);
+                for model in newer.chain(rest) {
+                    let ticked = is_chosen(model);
+                    rows.push(EditRow::Model {
+                        model: model.clone(),
+                        ticked,
+                    });
+                    if let Some(pick) = chosen.filter(|_| ticked && !model.efforts.is_empty()) {
+                        rows.push(EditRow::Efforts {
+                            pick: pick.clone(),
+                            levels: model.efforts.clone(),
+                        });
+                    }
+                }
+                if any_older && !older {
+                    rows.push(EditRow::Older);
+                }
+            }
+        }
+        rows
     }
 
     fn waiting_changes(&self) -> Option<&ChangesCard> {
@@ -242,57 +424,99 @@ impl AssistantPanel {
 
     // ---- A task's model, chosen on the card ----
 
-    /// Opens the list of models under the task at `index` of the plan
-    /// that waits, the model chosen for it so far picked; only one task
-    /// is edited at a time.
+    /// Opens the models under the task at `index` of the plan that
+    /// waits, on the provider of the model chosen for it, else of the
+    /// first model it would be asked on, else the first there is; only
+    /// one task is edited at a time. The list of tasks is scrolled so
+    /// the task and its models are in view.
     pub fn edit_task(&mut self, index: usize, cx: &mut Context<Self>) {
+        let providers = self.edit_providers();
         let Some(card) = self.waiting_plan_mut() else {
             return;
         };
-        let Some(task) = card.proposal.plan.tasks.get(index) else {
+        if index >= card.proposal.plan.tasks.len() {
             return;
-        };
-        let draft = card.chosen.get(&task.id).cloned();
-        card.editing = Some((index, draft));
-        // What is not known yet is asked, as the menu of models asks it.
-        let unknown = |offers: &Offers| matches!(offers, Offers::Unknown);
-        if unknown(&self.claude)
-            || unknown(&self.ollama)
-            || (self.codex_listed() && unknown(&self.codex))
+        }
+        let first = card
+            .chosen_for(index)
+            .or_else(|| card.proposal.routes.get(index)?.tries.first())
+            .map(|pick| pick.provider);
+        let provider = first
+            .filter(|provider| providers.contains(provider))
+            .or_else(|| providers.first().copied())
+            .unwrap_or(Provider::Claude);
+        card.editing = Some(TaskEdit {
+            index,
+            provider,
+            older: false,
+        });
+        card.confirm_discard = false;
+        card.scroll.scroll_to_item(index);
+        // What is not known yet is asked, as the menu of models asks it;
+        // and what could not be asked is asked again, or a provider that
+        // failed once would stay so on every card.
+        let asked = |offers: &Offers| matches!(offers, Offers::Unknown | Offers::Failed(_));
+        if providers
+            .iter()
+            .filter_map(|provider| self.edit_offers(*provider))
+            .any(asked)
         {
             self.ask_models(cx);
         }
         cx.notify();
     }
 
-    /// Picks `pick` for the task being edited (none: as the setup says),
-    /// not kept until Save.
-    pub fn draft_task_model(&mut self, pick: Option<Pick>, cx: &mut Context<Self>) {
-        let Some((_, draft)) = self
+    /// Shows `provider`'s models under the task being edited, if the
+    /// editor has a segment for it.
+    pub fn show_task_edit_provider(&mut self, provider: Provider, cx: &mut Context<Self>) {
+        if !self.edit_providers().contains(&provider) {
+            return;
+        }
+        let Some(edit) = self
             .waiting_plan_mut()
             .and_then(|card| card.editing.as_mut())
         else {
             return;
         };
-        *draft = pick;
+        edit.provider = provider;
+        edit.older = false;
         cx.notify();
     }
 
-    /// Keeps the model picked for the task being edited, and shows what
-    /// it will be asked on now.
-    pub fn save_task_edit(&mut self, cx: &mut Context<Self>) {
+    /// Lists the older models of the provider shown too.
+    pub fn show_older_task_models(&mut self, cx: &mut Context<Self>) {
+        if let Some(edit) = self
+            .waiting_plan_mut()
+            .and_then(|card| card.editing.as_mut())
+        {
+            edit.older = true;
+            cx.notify();
+        }
+    }
+
+    /// Asks the providers for their models again: Try again, beside why
+    /// one lists none.
+    pub fn ask_task_models_again(&mut self, cx: &mut Context<Self>) {
+        self.ask_models(cx);
+        cx.notify();
+    }
+
+    /// Gives the task being edited to `pick` first (none: as the setup
+    /// says), at once, and shows what it will be asked on now. The
+    /// editor stays open.
+    pub fn choose_task_model(&mut self, pick: Option<Pick>, cx: &mut Context<Self>) {
         let settings = self.run_settings();
         let Some(card) = self.waiting_plan_mut() else {
             return;
         };
-        let Some((index, draft)) = card.editing.take() else {
+        let Some(index) = card.editing.as_ref().map(|edit| edit.index) else {
             return;
         };
         let Some(task) = card.proposal.plan.tasks.get(index) else {
             return;
         };
         let (id, work) = (task.id.clone(), task.kind.work());
-        match draft {
+        match pick {
             Some(pick) => {
                 card.chosen.insert(id.clone(), pick);
             }
@@ -314,12 +538,32 @@ impl AssistantPanel {
         cx.notify();
     }
 
-    /// Closes the list of models under the task being edited, nothing
-    /// changed.
-    pub fn cancel_task_edit(&mut self, cx: &mut Context<Self>) {
+    /// Closes the models under the task being edited: Done. What was
+    /// chosen there stays.
+    pub fn close_task_edit(&mut self, cx: &mut Context<Self>) {
         if let Some(card) = self.waiting_plan_mut()
             && card.editing.take().is_some()
         {
+            cx.notify();
+        }
+    }
+
+    /// Discard plan, clicked once: the card asks whether to, in place.
+    /// Nothing is let go yet. Not while a task is edited, when the
+    /// button is not drawn.
+    pub fn ask_discard_plan(&mut self, cx: &mut Context<Self>) {
+        if let Some(card) = self.waiting_plan_mut()
+            && card.editing.is_none()
+        {
+            card.confirm_discard = true;
+            cx.notify();
+        }
+    }
+
+    /// Keep, in answer to whether to discard the plan: it stays.
+    pub fn keep_plan(&mut self, cx: &mut Context<Self>) {
+        if let Some(card) = self.waiting_plan_mut() {
+            card.confirm_discard = false;
             cx.notify();
         }
     }
@@ -503,19 +747,22 @@ impl AssistantPanel {
             return;
         }
         card.state = PlanState::Running;
-        // A model picked and not saved is let go.
         card.editing = None;
+        card.confirm_discard = false;
         // Cloned, not taken: a run that could not begin leaves the plan
         // waiting, with what was chosen.
         let chosen = card.chosen.clone();
+        let review = chat.review;
         if let Some(session) = &chat.session {
             session.set_run_settings(settings);
-            session.run(chosen);
+            session.run(chosen, review);
         }
         cx.notify();
     }
 
-    /// Lets the plan that waits in the conversation shown go.
+    /// Lets the plan that waits in the conversation shown go: at once,
+    /// with no question. The card's own button asks first
+    /// (`ask_discard_plan`), and calls this only when answered Discard.
     pub fn cancel_plan(&mut self, cx: &mut Context<Self>) {
         let index = self.active;
         let Some(chat) = self.chats.get_mut(index) else {
@@ -678,19 +925,15 @@ impl AssistantPanel {
             .zip(&card.proposal.routes)
             .enumerate()
             .map(|(index, (task, route))| {
-                let draft = card
-                    .editing
-                    .as_ref()
-                    .filter(|(at, _)| *at == index)
-                    .map(|(_, draft)| draft);
-                let editor = draft.map(|draft| self.render_task_editor(id, draft.as_ref(), cx));
+                let edit = card.editing.as_ref().filter(|edit| edit.index == index);
+                let editor = edit.map(|edit| self.render_task_editor(id, card, edit, cx));
                 let models = if route.tries.is_empty() {
                     "no model can be asked".to_string()
                 } else {
                     route
                         .tries
                         .iter()
-                        .map(|pick| pick.name.as_str())
+                        .map(Pick::label)
                         .collect::<Vec<_>>()
                         .join(" → ")
                 };
@@ -750,7 +993,7 @@ impl AssistantPanel {
                                     })
                                     .child(SharedString::from(models)),
                             )
-                            .child(self.render_edit_button(index, group, draft.is_some(), cx)),
+                            .child(self.render_edit_button(index, group, edit.is_some(), cx)),
                     )
                     .children(under)
                     .children(editor)
@@ -764,20 +1007,59 @@ impl AssistantPanel {
                 .child(SharedString::from(line))
         });
         let button = |name: &'static str, label: &'static str, strong: bool| {
-            let spots = self.plan_buttons.clone();
-            card_button(name, label, strong)
-                // Where it is painted, for the test that clicks it.
-                .child(
-                    canvas(
-                        move |bounds, _, _| {
-                            spots.borrow_mut().insert(name, bounds);
-                        },
-                        |_, _, _, _| {},
-                    )
-                    .absolute()
-                    .size_full(),
-                )
+            card_button(name, label, strong).child(self.spot(name))
         };
+        // While a task's models are open the card's own buttons are not
+        // drawn at all: nothing can move under the mouse onto them when
+        // the editor closes.
+        let buttons =
+            if card.editing.is_some() {
+                None
+            } else if card.confirm_discard {
+                // Keep is where Discard plan was, so a second click there
+                // keeps the plan; Discard is beside the question, away from
+                // both Discard plan and Run.
+                Some(
+                    div()
+                        .pt_1()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(button("keep", "Keep", false).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.keep_plan(cx)),
+                        ))
+                        .child(
+                            div()
+                                .min_w_0()
+                                .truncate()
+                                .text_size(px(12.))
+                                .child("Discard this plan?"),
+                        )
+                        .child(
+                            button("confirm-discard", "Discard", false)
+                                .border_color(theme.error)
+                                .text_color(theme.error)
+                                .on_click(
+                                    cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_plan(cx)),
+                                ),
+                        ),
+                )
+            } else {
+                Some(
+                    div()
+                        .pt_1()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(button(DISCARD_PLAN, "Discard plan", false).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.ask_discard_plan(cx)),
+                        ))
+                        .child(button("run", "Run", true).on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.run_plan(cx)),
+                        )),
+                )
+            };
         Some(
             div()
                 .mx_3()
@@ -825,24 +1107,13 @@ impl AssistantPanel {
                         .id(("plan-tasks", id))
                         .max_h(px(TASKS_MOST))
                         .overflow_y_scroll()
+                        .track_scroll(&card.scroll)
                         .flex()
                         .flex_col()
                         .children(tasks)
                         .children(shared),
                 )
-                .child(
-                    div()
-                        .pt_1()
-                        .flex()
-                        .justify_end()
-                        .gap_2()
-                        .child(button("cancel", "Cancel", false).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_plan(cx)),
-                        ))
-                        .child(button("run", "Run", true).on_click(
-                            cx.listener(|this, _: &ClickEvent, _, cx| this.run_plan(cx)),
-                        )),
-                ),
+                .children(buttons),
         )
     }
 }
@@ -879,7 +1150,14 @@ impl AssistantPanel {
                     .group_hover(group, |style| style.visible())
             })
             .hover(|style| style.bg(theme.hover))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.edit_task(index, cx)))
+            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                // Clicked on the task being edited, it closes its models.
+                if editing {
+                    this.close_task_edit(cx);
+                } else {
+                    this.edit_task(index, cx);
+                }
+            }))
             .child("Edit");
         div()
             .relative()
@@ -897,11 +1175,58 @@ impl AssistantPanel {
             .child(button)
     }
 
-    /// The list of models under the task being edited, `draft` picked
-    /// (none: as the setup says), with Cancel and Save.
-    fn render_task_editor(&self, id: u64, draft: Option<&Pick>, cx: &mut Context<Self>) -> Div {
+    /// Notes where the button it is put in was painted, by `name`: for
+    /// the test, which clicks there.
+    fn spot(&self, name: &'static str) -> impl IntoElement + use<> {
+        let spots = self.plan_buttons.clone();
+        canvas(
+            move |bounds, _, _| {
+                spots.borrow_mut().insert(name, bounds);
+            },
+            |_, _, _, _| {},
+        )
+        .absolute()
+        .size_full()
+    }
+
+    /// The models under the task being edited: a switch of providers,
+    /// the models of the one shown, the choice ticked, and Done. A model
+    /// clicked is the task's at once.
+    fn render_task_editor(
+        &self,
+        id: u64,
+        card: &PlanCard,
+        edit: &TaskEdit,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let theme = theme();
-        let choice = |at: usize, label: String, ticked: bool, pick: Option<Pick>| {
+        let segments = self
+            .edit_providers()
+            .into_iter()
+            .enumerate()
+            .map(|(at, provider)| {
+                let shown = provider == edit.provider;
+                div()
+                    .id(("plan-task-provider", at))
+                    .h(px(20.))
+                    .px_2()
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .rounded_sm()
+                    .cursor_pointer()
+                    .text_size(px(11.))
+                    .when(shown, |segment| {
+                        segment.bg(theme.selected).text_color(theme.text)
+                    })
+                    .when(!shown, |segment| segment.text_color(theme.text_muted))
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                        this.show_task_edit_provider(provider, cx)
+                    }))
+                    .child(provider.name())
+            });
+        let row = |at: usize| {
             div()
                 .id(("plan-task-model", at))
                 .h(px(MODEL_ROW_HEIGHT))
@@ -911,56 +1236,124 @@ impl AssistantPanel {
                 .items_center()
                 .gap_2()
                 .rounded_sm()
-                .cursor_pointer()
                 .text_size(px(12.))
+        };
+        let choice = |at: usize, label: String, ticked: bool, pick: Option<Pick>| {
+            row(at)
+                .cursor_pointer()
                 .when(ticked, |row| row.bg(theme.selected))
                 .hover(|style| style.bg(theme.hover))
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.draft_task_model(pick.clone(), cx)
+                    // The model chosen, clicked again, keeps its effort.
+                    if !ticked {
+                        this.choose_task_model(pick.clone(), cx);
+                    }
                 }))
                 .child(
                     div()
                         .w(px(10.))
                         .flex_none()
+                        .text_color(theme.accent)
                         .child(if ticked { "✓" } else { "" }),
                 )
                 .child(div().min_w_0().truncate().child(SharedString::from(label)))
         };
-        let first = choice(0, AS_THE_SETUP_SAYS.to_string(), draft.is_none(), None);
         let rows = self
-            .providers_rows()
+            .edit_rows(card, edit)
             .into_iter()
             .enumerate()
-            .map(|(at, row)| match row {
-                MenuRow::Model(model) => {
-                    let ticked = draft.is_some_and(|pick| pick.is(&model));
-                    choice(at + 1, model.name.clone(), ticked, Some(Pick::of(&model)))
+            .map(|(at, row_of)| match row_of {
+                EditRow::Setup { ticked } => {
+                    choice(at, AS_THE_SETUP_SAYS.to_string(), ticked, None).into_any_element()
+                }
+                EditRow::Model { model, ticked } => {
+                    choice(at, model.name.clone(), ticked, Some(Pick::of(&model)))
                         .into_any_element()
                 }
-                MenuRow::Heading(_) => div()
-                    .h(px(MODEL_ROW_HEIGHT))
-                    .px_2()
-                    .flex()
-                    .flex_none()
-                    .items_center()
+                EditRow::Efforts { pick, levels } => {
+                    let chips = std::iter::once(None)
+                        .chain(levels.into_iter().map(Some))
+                        .enumerate()
+                        .map(|(chip, level)| {
+                            let on = pick.effort == level;
+                            let label = level.clone().unwrap_or_else(|| DEFAULT_EFFORT.to_string());
+                            let pick = pick.clone().with_effort(level);
+                            div()
+                                .id(("plan-task-effort", chip))
+                                .h(px(18.))
+                                .px_1p5()
+                                .flex()
+                                .flex_none()
+                                .items_center()
+                                .rounded_sm()
+                                .border_1()
+                                .cursor_pointer()
+                                .text_size(px(11.))
+                                .when(on, |chip| {
+                                    chip.bg(theme.selected)
+                                        .border_color(theme.accent)
+                                        .text_color(theme.text)
+                                })
+                                .when(!on, |chip| {
+                                    chip.border_color(theme.border).text_color(theme.text_muted)
+                                })
+                                .hover(|style| style.bg(theme.hover))
+                                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                                    this.choose_task_model(Some(pick.clone()), cx)
+                                }))
+                                .child(SharedString::from(label))
+                        });
+                    div()
+                        .pl(px(26.))
+                        .pr_2()
+                        .py_0p5()
+                        .flex()
+                        .flex_none()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            div()
+                                .text_size(px(11.))
+                                .text_color(theme.text_muted)
+                                .child("Effort"),
+                        )
+                        .children(chips)
+                        .into_any_element()
+                }
+                EditRow::Older => row(at)
+                    .cursor_pointer()
                     .text_size(px(11.))
-                    .font_weight(FontWeight::BOLD)
-                    .text_color(theme.text_muted)
-                    .child(SharedString::from(row.label()))
+                    .text_color(theme.link)
+                    .hover(|style| style.bg(theme.hover))
+                    .on_click(
+                        cx.listener(|this, _: &ClickEvent, _, cx| this.show_older_task_models(cx)),
+                    )
+                    .child(div().w(px(10.)).flex_none())
+                    .child(SHOW_OLDER)
                     .into_any_element(),
-                _ => div()
-                    .h(px(MODEL_ROW_HEIGHT))
-                    .px_2()
-                    .flex()
-                    .flex_none()
-                    .items_center()
+                EditRow::Note(note) => row(at)
                     .text_size(px(11.))
                     .text_color(theme.text_muted)
+                    .child(div().w(px(10.)).flex_none())
                     .child(
                         div()
+                            .flex_1()
                             .min_w_0()
                             .truncate()
-                            .child(SharedString::from(row.label())),
+                            .child(SharedString::from(note)),
+                    )
+                    .child(
+                        div()
+                            .id("plan-task-models-again")
+                            .flex_none()
+                            .cursor_pointer()
+                            .text_color(theme.link)
+                            .hover(|style| style.underline())
+                            .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                                this.ask_task_models_again(cx)
+                            }))
+                            .child("Try again"),
                     )
                     .into_any_element(),
             });
@@ -978,25 +1371,36 @@ impl AssistantPanel {
             .bg(theme.background)
             .child(
                 div()
-                    .id(("plan-task-models", id))
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .gap_1()
+                    .children(segments),
+            )
+            .child(
+                div()
+                    // By the provider too, so each list scrolls from its top.
+                    .id((
+                        SharedString::from(format!("plan-task-models-{}", edit.provider.name())),
+                        id as usize,
+                    ))
                     .max_h(px(MODELS_MOST))
                     .overflow_y_scroll()
                     .flex()
                     .flex_col()
-                    .child(first)
                     .children(rows),
             )
+            // Done is at the left: under it, once the editor is closed,
+            // is Discard plan, which only asks, never Run.
             .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap_2()
-                    .child(card_button("plan-task-cancel", "Cancel", false).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.cancel_task_edit(cx)),
-                    ))
-                    .child(card_button("plan-task-save", "Save", true).on_click(
-                        cx.listener(|this, _: &ClickEvent, _, cx| this.save_task_edit(cx)),
-                    )),
+                div().flex().child(
+                    card_button("plan-task-done", "Done", false)
+                        .h(px(22.))
+                        .child(self.spot("task-done"))
+                        .on_click(
+                            cx.listener(|this, _: &ClickEvent, _, cx| this.close_task_edit(cx)),
+                        ),
+                ),
             )
     }
 
@@ -1131,7 +1535,7 @@ impl AssistantPanel {
                 .child(
                     div()
                         .id(("run-changes", id))
-                        .max_h(px(TASKS_MOST))
+                        .max_h(px(CHANGES_MOST))
                         .overflow_y_scroll()
                         .flex()
                         .flex_col()

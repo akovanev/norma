@@ -16,6 +16,11 @@ use crate::{
 /// What the mouse resting on the switch is told.
 const HINT_ON: &str = "Prefer subagents: on. Each message asks the assistant to hand \
                        independent parts of the work to subagents in parallel. Click to turn off.";
+const HINT_RUN_REVIEW_ON: &str = "Review is on. After the run, a reviewer (the Review model in \
+                                  ORCHESTRATION) reads the combined changes before Apply. \
+                                  Click to turn off.";
+const HINT_RUN_REVIEW_OFF: &str = "Review is off. The run's changes are offered without a \
+                                   review. Click to have them reviewed.";
 const HINT_OFF: &str = "Prefer subagents: off. The assistant decides by itself whether \
                         to use them. Click to ask it to prefer them.";
 
@@ -44,6 +49,38 @@ impl AssistantPanel {
     pub fn subagents_on(&self) -> Option<bool> {
         let chat = self.shown()?;
         self.has_subagents_switch(chat).then_some(chat.subagents)
+    }
+
+    /// Whether the conversation shown has the Review switch, and if so,
+    /// whether it is on.
+    pub fn review_on(&self) -> Option<bool> {
+        let chat = self.shown()?;
+        self.has_review_switch(chat).then_some(chat.review)
+    }
+
+    /// Review is for the providers that run a reviewer subagent and for
+    /// the orchestrator, whose run reads the switch when Run is clicked.
+    fn has_review_switch(&self, chat: &Chat) -> bool {
+        chat.agent_of.is_none()
+            && matches!(
+                chat.provider,
+                Provider::Claude | Provider::Codex | Provider::Orchestrator
+            )
+    }
+
+    /// Turns Review on or off for the conversation shown. In one with the
+    /// orchestrator it is read when Run is clicked.
+    pub fn set_review(&mut self, on: bool, cx: &mut Context<Self>) {
+        let Some(chat) = self.shown() else {
+            return;
+        };
+        if !self.has_review_switch(chat) {
+            return;
+        }
+        let index = self.active;
+        self.chats[index].review = on;
+        self.save(index, cx);
+        cx.notify();
     }
 
     fn has_subagents_switch(&self, chat: &Chat) -> bool {
@@ -97,12 +134,17 @@ impl AssistantPanel {
         chat: &Chat,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        // A run of the orchestrator always reviews: no switch there.
-        if !self.has_subagents_switch(chat) {
+        if !self.has_review_switch(chat) {
             return None;
         }
         let on = chat.review;
-        let hint = if on {
+        let hint = if chat.provider == Provider::Orchestrator {
+            if on {
+                HINT_RUN_REVIEW_ON
+            } else {
+                HINT_RUN_REVIEW_OFF
+            }
+        } else if on {
             "Review is on. Ask norma-review to inspect code changes and append its findings. Click to turn off."
         } else {
             "Review is off. Click to ask norma-review for an independent review after code changes."
@@ -112,12 +154,7 @@ impl AssistantPanel {
             "Review",
             hint,
             on,
-            cx.listener(move |this, _: &ClickEvent, _, cx| {
-                let index = this.active;
-                this.chats[index].review = !on;
-                this.save(index, cx);
-                cx.notify();
-            }),
+            cx.listener(move |this, _: &ClickEvent, _, cx| this.set_review(!on, cx)),
         ))
     }
 

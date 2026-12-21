@@ -226,7 +226,7 @@ run_norma() {
   prepare_prompt "$TEST/run-norma.md" "$prompt" || return 1
   # step invokes us in a conditional, where Bash ignores errexit.
   run cargo build --release -q -p norma-model --example orchestrate || return 1
-  local args=(--folder "$ROOT" --chats "$CHATS")
+  local args=(--folder "$ROOT" --chats "$CHATS" --review)
   [ -n "$YES" ] && args+=(--yes)
   [ -n "${NORMA_SETUP:-}" ] && args+=(--setup "$NORMA_SETUP")
   [ -n "$PLANNER" ] && args+=(--planner "$PLANNER")

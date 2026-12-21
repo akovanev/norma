@@ -9,7 +9,7 @@
 //! ```sh
 //! cargo run --release -p norma-model --example orchestrate -- \
 //!     [--folder DIR] [--chats DIR] [--setup FILE] [--yes] [--no-apply] \
-//!     [--planner MODEL] PROMPT_FILE
+//!     [--review] [--planner MODEL] PROMPT_FILE
 //! ```
 //!
 //! `PROMPT_FILE` is `-` for what is piped in. A leading `/orchestrate`
@@ -18,7 +18,9 @@
 //! hold secrets); with `--yes` everything is allowed but those, which
 //! are refused when there is no terminal to ask on. Exits 0 only when a
 //! plan was made and run to its end; 2 when nothing was planned or the
-//! run failed.
+//! run failed. With `--review` (off by default) the work put together is
+//! read by a reviewer before it is offered, as with the chat's Review
+//! switch on.
 //!
 //! The setup is ORCHESTRATION's (`orchestration.json` beside Norma's
 //! settings) unless `--setup` names another file; the conversation is
@@ -54,13 +56,14 @@ struct Args {
     chats: Option<PathBuf>,
     yes: bool,
     apply: bool,
+    review: bool,
     planner: Option<String>,
     setup: Option<PathBuf>,
 }
 
 fn usage() -> ! {
     eprintln!(
-        "usage: orchestrate [--folder DIR] [--chats DIR] [--setup FILE] [--yes] [--no-apply] [--planner MODEL] PROMPT_FILE|-"
+        "usage: orchestrate [--folder DIR] [--chats DIR] [--setup FILE] [--yes] [--no-apply] [--review] [--planner MODEL] PROMPT_FILE|-"
     );
     std::process::exit(64);
 }
@@ -70,6 +73,7 @@ fn args() -> Args {
     let mut chats = None;
     let mut yes = false;
     let mut apply = true;
+    let mut review = false;
     let mut planner = None;
     let mut setup = None;
     let mut prompt_file = None;
@@ -82,6 +86,7 @@ fn args() -> Args {
             "--planner" => planner = Some(given.next().unwrap_or_else(|| usage())),
             "--yes" => yes = true,
             "--no-apply" => apply = false,
+            "--review" => review = true,
             "-h" | "--help" => usage(),
             _ if prompt_file.is_none() => prompt_file = Some(arg),
             _ => usage(),
@@ -118,6 +123,7 @@ fn args() -> Args {
         chats,
         yes,
         apply,
+        review,
         planner,
         setup,
     }
@@ -554,7 +560,7 @@ fn main() -> ExitCode {
                         Stage::Planning => match (&proposal, why) {
                             (Some(_), None) => {
                                 note("Running the plan");
-                                session.run(HashMap::new());
+                                session.run(HashMap::new(), args.review);
                                 stage = Stage::Running;
                             }
                             (_, why) => {

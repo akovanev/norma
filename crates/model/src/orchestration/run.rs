@@ -107,7 +107,8 @@ const FILE_TOOLS: &[&str] = &["Read", "Edit", "Write", "MultiEdit"];
 /// What the run is told, by the session and by its workers.
 enum Command {
     Plan(String),
-    Run(HashMap<String, Pick>),
+    /// The tasks' chosen models, and whether the run is reviewed.
+    Run(HashMap<String, Pick>, bool),
     Answer {
         request: String,
         allow: bool,
@@ -185,8 +186,8 @@ impl Run {
         self.tell(Command::Plan(text.to_string()));
     }
 
-    pub(crate) fn run(&self, chosen: HashMap<String, Pick>) {
-        self.tell(Command::Run(chosen));
+    pub(crate) fn run(&self, chosen: HashMap<String, Pick>, review: bool) {
+        self.tell(Command::Run(chosen, review));
     }
 
     pub(crate) fn stop(&self) {
@@ -296,6 +297,9 @@ struct Working {
     /// What collided being put together by the integrator.
     integrating: Option<Integrating>,
     reviewing: Option<Reviewing>,
+    /// Whether the patch put together is reviewed before it is offered:
+    /// decided at Run, for this run alone.
+    review: bool,
     /// No task is left to start, and what was done has been said.
     over: bool,
 }
@@ -409,7 +413,7 @@ impl Conductor {
             match command {
                 Command::End => break,
                 Command::Plan(text) => self.plan(text),
-                Command::Run(chosen) => self.run(chosen),
+                Command::Run(chosen, review) => self.run(chosen, review),
                 Command::Answer {
                     request,
                     allow,
@@ -1036,7 +1040,7 @@ impl Conductor {
 
     // ---- Running ----
 
-    fn run(&mut self, chosen: HashMap<String, Pick>) {
+    fn run(&mut self, chosen: HashMap<String, Pick>, review: bool) {
         let Some(plan) = self.proposed.take() else {
             return;
         };
@@ -1077,6 +1081,7 @@ impl Conductor {
             ended: Vec::new(),
             integrating: None,
             reviewing: None,
+            review,
             over: false,
         });
         self.pump();
@@ -1522,12 +1527,19 @@ impl Conductor {
         }
     }
 
-    /// Runs one independent review of the patch that will be offered for Apply.
-    fn offer(&mut self, whole: Copy, changes: Changes) {
+    /// Offers what the run changed: when the run was started with a
+    /// review, after one independent review of the patch; else at once,
+    /// with no reviewer hired and no Review block said.
+    fn offer(&mut self, whole: Copy, mut changes: Changes) {
         let Some(working) = &self.working else {
             return;
         };
-        // Every run reviews.
+        if !working.review {
+            changes.findings = 0;
+            self.say(Event::Changed(changes));
+            self.end_turn(None);
+            return;
+        }
         if changes.files.is_empty() {
             self.finish_review(
                 changes,

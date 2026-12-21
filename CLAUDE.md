@@ -323,10 +323,11 @@ both (`default-members`).
     (`restore_tree` to the tree noted before it) and its fallback asked,
     else what collided stays left out; a refusal (a question denied) and
     Stop undo it too, with no fallback.
-    **Every run reviews** (the old `Settings::review` switch is gone, and
-    the chat has none for the orchestrator): the patch put together is
-    read by a reviewer (the route of `Work::Review`, agent
-    `planN-review`) told `review::INSTRUCTIONS` and
+    **A run reviews only when the chat's Review switch is on at Run**
+    (`Session::run(chosen, review)`, kept as `Working::review`, decided
+    at Run for that run alone; `offer` looks at it first): the patch put
+    together is then read by a reviewer (the route of `Work::Review`,
+    agent `planN-review`) told `review::INSTRUCTIONS` and
     `review::TABLE_INSTRUCTIONS`, and exactly one block
     `planN-review-findings` is said before `Event::Changed`, whatever
     way the review ended: the reviewer's own table (`review::TABLE_HEADER`:
@@ -337,7 +338,11 @@ both (`default-members`).
     that format followed by its words. `review::findings` counts the
     rows of the last table whose severity is not none (`—`, `-`,
     empty), a reply with no table counts one, a status table none;
-    that count is `Changes::findings`.
+    that count is `Changes::findings`. **With the switch off no reviewer
+    is hired, no `planN-review-findings` block is said, and
+    `Changes::findings` is 0**: `Event::Changed` is said at once. The
+    Spent table is said either way (`end_turn`), with the reviewer's row
+    when it ran.
     Then the changes are said as `Event::Changed` and the turn ends; the copies are kept until another plan, `discard` or the
     session's end. **A worker on a model of Ollama's that takes longer
     than the setup gives it has failed** (`time_out`, "It took more
@@ -487,6 +492,23 @@ both (`default-members`).
     and what can be done to each (`Change`: Enable and Disable, which
     the buttons call Connect and Disconnect, Reconnect, SignIn; and
     `SignIn`, the page a provider names to sign in on).
+    `agent/server_config.rs` adds and removes servers through the
+    provider's own program, never by writing its files: `claude mcp
+    add/remove` (scopes local, project, user, `Scope`; run in the folder,
+    since local and project belong to it and project writes `.mcp.json`
+    there) and `codex mcp add/remove` (its global config, no scopes). A
+    `NewServer` (name, `Transport`: stdio, HTTP, SSE for Claude Code
+    only, Scope) is `check`ed first, in plain words (a name of letters,
+    digits, `-` and `_`, not starting with `-`; the command or address
+    given; Codex has no scopes or SSE), then `add`ed or `remove`d with
+    stdin null and 20 s given (a program that is not done is killed and
+    that is said). `removable` says which servers can be removed: what
+    the user set up, not a plugin's, claude.ai's connectors or what is
+    managed. **The values of environment variables and headers are
+    never kept, logged or drawn back**: they live as long as the call
+    and every one is replaced by `•••` (`redact`) in what the program
+    says on a failure. Both take the program as `claude::offered`
+    does, so a test stands in for it. Blocking.
   - `claude_agents.rs` — Claude Code's own subagents: those defined in
     files (`list`: `.claude/agents/*.md` of a folder, then the user's
     folder of them, each by name, read from the head between two lines
@@ -698,7 +720,13 @@ both (`default-members`).
     says how hard it is to think, and its menu, `assistant/subagents.rs`
     is the Subagents switch after it (Claude Code and Codex), whose tooltip
     (`Hint`, which wraps at 280 px) says whether it is on and what a
-    click does, `assistant/servers.rs`
+    click does, and the Review switch beside it, which is shown for the
+    orchestrator too (Claude Code, Codex and the orchestrator, never an
+    agent's read-only tab; the Subagents switch not for the
+    orchestrator; `review_on`, `set_review`; for the orchestrator its
+    tooltip says the run is reviewed before Apply or offered without a
+    review, and `review::CHAT_HINT` is never sent to the planner: only
+    Claude Code and Codex are sent it), `assistant/servers.rs`
     is the sheet of MCP servers over the assistant, the Claude Code it
     asks, and the row of the list of sessions that opens it,
     `assistant/orchestration.rs` is the sheet of the orchestrator's
@@ -710,7 +738,7 @@ both (`default-members`).
     orchestrator: choosing it (`choose_orchestrator`, the first row of
     the menu of models) and `/orchestrate …`, what a run is given
     (`run_settings`, `use_runs`), and the card of a plan that waits
-    over the message, with Run and Cancel, and the card of what a run
+    over the message, with Run and Discard plan, and the card of what a run
     changed, with Discard and Apply. `run_changes.rs` is the workspace's
     side of those changes: a file compared (`compare_run_change`) and
     the changes applied (`apply_run`).
@@ -829,7 +857,9 @@ both (`default-members`).
   the window: a `Session` of `Provider::Orchestrator` with the setup
   ORCHESTRATION keeps (`--setup` for another), the models each provider
   offers asked as the panel asks them, the plan run as soon as it is
-  made, what the run changed applied (`integrate::apply`; `--no-apply`
+  made, run with no review unless `--review` is given (the chat's Review
+  switch; `scripts/model-test.sh` passes it for run 2), what the run
+  changed applied (`integrate::apply`; `--no-apply`
   not), what workers ask asked on the terminal (`--yes` allows all but
   secrets, which are refused with no terminal), its copies in a temp
   folder of its own (never Norma's, which the app clears as it
@@ -972,7 +1002,7 @@ both (`default-members`).
   two columns of model buttons (`WORK_BUTTON_WIDTH`, or the two would
   run off the panel), the bars of the heads, icons, and the sessions'
   own rows (`sessions_text`). The chat's menu of models is 400 wide, the
-  sheet's menu of a place 340, the provider menu of the servers 200.
+  sheet's menu of a place 340.
 - **The sizes of the sidebar's and the sessions' text are read as they
   are drawn**, as the code font's is (`settings::explorer_text`,
   `sessions_text`), and every row height there goes through
@@ -1381,8 +1411,8 @@ both (`default-members`).
 - **A provider that is missing is not offered**: not in the menu of
   models, the menus of the orchestration sheet's places, its side
   (`orchestration_sides`), its row under RUNNING AT ONCE (Ollama's
-  CONTEXT and TIME LIMIT with it; Codex's only where `codex_listed`), nor the servers sheet's menu of
-  providers (`servers_providers`; with Claude Code missing the sheet
+  CONTEXT and TIME LIMIT with it; Codex's only where `codex_listed`), nor a segment of the servers sheet's
+  switch of providers (`servers_providers`; with Claude Code missing the sheet
   opens on Ollama's and starts nothing). A conversation in which nothing
   was said goes to the first that is there (Claude Code, Codex, Ollama:
   `first_provider`).
@@ -1686,7 +1716,10 @@ both (`default-members`).
   (`chats::Chat::effort`), and new conversations start with the one
   chosen last.
 - **The MCP servers are their provider's (Claude Code's or Codex's),
-  asked and changed through it, never run or written here.** MCP SERVERS, a row at the bottom of the
+  asked and changed through it, never run here; what is configured is
+  written only by the provider's own program** (`agent/server_config.rs`:
+  `claude mcp add/remove`, `codex mcp add/remove`), never by Norma
+  writing a file of theirs. MCP SERVERS, a row at the bottom of the
   list of sessions, under the line and over a line (`ENTRY_LINE_HEIGHT`), ORCHESTRATION, a line and Agents (`render_servers_entry`,
   drawn by `render_agents`; `SERVERS_ENTRY_HEIGHT`, through
   `sessions_height`, clicked from the bottom of the window in
@@ -1703,13 +1736,46 @@ both (`default-members`).
   (`set_place`). Its filter has the keyboard, in the key context
   `ServersFilter` (raw keys, as the palette's; what edits the message
   or the file is swallowed); Escape and × put it away and give the
-  keyboard back to the message. At its head a button names the
-  provider and opens a menu of them (`choose_servers_provider`; the
-  menu is the sheet's own, `deferred`, put away by a press anywhere in
-  the sheet, not in `menu_is_open`): Ollama runs none, and the sheet
-  says so, starting nothing. The rows are Claude Code, Codex (only
+  keyboard back to the message. At its head, left of the ×, a segmented
+  switch has one segment for each provider of `servers_providers`
+  (`choose_servers_provider`; no dropdown): Claude Code, Codex (only
   where `codex_listed`) and Ollama; the sheet opens on Claude Code,
-  else on Codex where listed, else on Ollama.
+  else on Codex where listed, else on Ollama. A line under the head
+  (`SERVERS_ABOUT_HEIGHT`, 32 px, so it can wrap to two rows) says what
+  the provider's servers are. **Ollama's empty state** is that line
+  alone ("Ollama models get no MCP tools: Norma is not an MCP client."):
+  no filter, no Add server, nothing started.
+  **Add server** (greyed while a change or a removal is under way, and
+  where the provider's servers are not listed) opens a form in place of
+  the list, in the key context `ServerForm` (raw keys, as the filter's:
+  Tab and Shift+Tab go from field to field, Enter adds, Escape puts it
+  away; what edits the message or the file is swallowed): Name, a
+  switch of how it is reached (Command, HTTP, and SSE for Claude Code
+  alone), the fields that kind needs (Command and Arguments; URL;
+  Environment and Headers, **one line each with the entries parted by
+  `;`**, so a value with a `;` can't be entered; Codex's HTTP takes the
+  name of a token variable in place of headers), and for Claude Code a
+  Scope (local, project, user; local with a folder open, else user;
+  Codex has none, its servers are for every folder). The values of
+  Environment and Headers are drawn as `•••` once their field is left,
+  and are in no state but the form's `TextField`s: dropping the form
+  forgets them. Add runs `server_config::add` on a background thread
+  (`add_server`; `check` is asked first and says what is wrong in plain
+  words, with nothing run); on success the form goes, "Added <name>."
+  is said, and the list is asked anew (`refresh_servers`: the sheet's
+  own Claude Code is ended and started again, since a running one does
+  not see what changed; Codex's servers are reloaded as Reconnect has
+  it); on failure the program's words, with every value replaced by
+  `•••`, are under the form, which stays filled. **Remove** is the last
+  button of a row that `server_config::removable` allows (Claude Code's
+  of scope local, project or user and not a plugin's; Codex's own;
+  never claude.ai's connectors, a plugin's or what is managed; a
+  local or project one only with the folder open), and asks on the row
+  (`ask_remove_server`: "Remove x? Cancel / Remove") before it runs
+  `server_config::remove`; nothing else is changed meanwhile, and the
+  list is asked anew as after Add. The switch, Add server and the form's
+  buttons are clicked where they were painted (`servers_spot`), as the
+  plan card's are.
 - **The setup of the orchestrator is a sheet like the servers'**
   (`assistant/orchestration.rs`): ORCHESTRATION, a row under MCP SERVERS and a line
   and over the line and Agents (`render_orchestration_entry`,
@@ -1868,24 +1934,53 @@ both (`default-members`).
   message** (`Chat::plan`, from `Event::Planned`; not a part of the
   conversation, whose own words already say the plan, and never kept):
   each task with its kind and the models it would be asked on, and the
-  files two tasks side by side both name; Run (`run_plan`) and Cancel
-  (`cancel_plan`, which stops the session's proposed plan and says so).
+  files two tasks side by side both name; Run (`run_plan`, which hands
+  the chat's Review switch to `Session::run`) at the right and Discard
+  plan at the left. **Discard plan asks first, in place**
+  (`ask_discard_plan`, `PlanCard::confirm_discard`): the first click
+  turns the row into `Keep · Discard this plan? · Discard`, Keep where
+  Discard plan was (`keep_plan`, so a double click keeps the plan), and
+  only the explicit Discard calls `cancel_plan`, which stops the
+  session's proposed plan and says so and asks nothing itself. The
+  question is forgotten when a task is edited, Run is clicked or a new
+  plan comes.
   **Each task row has an Edit button** at its right end (shown under the
-  mouse, and while that task is edited; its place is noted apart from
+  mouse, and while that task is edited; clicked again on the task being
+  edited it closes the editor; its place is noted apart from
   the card's buttons, `plan_edit_buttons`, `plan_task_edit_button`):
-  under the row an editor lists "As the setup says" and each listed
-  provider's models (the rows of the setup sheet's menu,
-  `providers_rows`), five rows tall and scrolling, with Cancel and Save.
-  Save keeps the choice in `PlanCard::chosen` (by the task's id) and
-  works that task's route again, so the card shows what will run; Cancel,
-  and Run with an edit not saved, keep nothing. Run hands `chosen` to
+  under the row an editor (`TaskEdit`: the task, the provider shown,
+  whether older models are listed) shows **one provider at a time**
+  through a segmented switch, a segment each for Claude Code, Codex
+  (only where `codex_listed`) and Ollama (`edit_providers`, those not
+  missing; `show_task_edit_provider`), opening on the provider of the
+  model chosen, else of the first model the task's route has. Under it
+  "As the setup says" and that provider's models, the newer first, the
+  older behind a row "Show older models" (`show_older_task_models`; they
+  are listed already when one is the choice), up to eight rows tall and
+  scrolling, with, under the model chosen, effort chips (Default and
+  each level the model lists; a chip sets the effort, `Pick::with_effort`)
+  and, where the provider is being asked or failed, its note with Try
+  again (`ask_task_models_again`; opening the editor asks again for a
+  provider that failed, not only one not known). **A pick applies at
+  once** (`choose_task_model(Option<Pick>)`): it is kept in
+  `PlanCard::chosen` (by the task's id) and that task's route is worked
+  again, so the card shows what will run (`GPT-6-Luna · high`); "As the
+  setup says" takes the choice away. **Done** (`close_task_edit`) closes
+  the editor and keeps the choice; it is at the left, so nothing
+  destructive lands under the mouse when it closes. **While a task is
+  edited the Discard plan / Run row is not drawn at all**, for the same
+  reason. Opening an editor scrolls the card's list of tasks (up to
+  `TASKS_MOST`, 300) to the task. Run hands `chosen` to
   `Session::run`, and it is the first model that task is asked on.
-  A message sent meanwhile is a new plan, and the card goes. Once Run
+  The review is the chat's Review switch as it is at Run, whether turned
+  on or off while the plan waited. A message sent meanwhile is a new plan, and the card goes. Once Run
   is clicked the card is not drawn; a run that could not begin (no
   repository: its turn fails) leaves it waiting again, any other end
   takes it away. The buttons note where they were painted
-  (`plan_buttons`), and `tests/ui/orchestrating.rs` clicks them there
-  (`plan_button`). Only `main.rs` says where runs keep their copies
+  in the last frame (`plan_buttons`), and `tests/ui/orchestrating.rs`
+  clicks them there (`plan_button`: `run`, `discard`, `keep`,
+  `confirm-discard`, `task-done`; `task_edit_rows` starts with the
+  switch, `[Claude Code] Codex Ollama`). Only `main.rs` says where runs keep their copies
   (`use_runs`, which clears away what runs that never ended left,
   listing them first); elsewhere they go into the temp folder.
 - **What a run changed reaches the folder only by Apply, and never over
@@ -2456,8 +2551,9 @@ platform behaviour.
   takes fewer would refuse all of Norma's subagents. A place of Claude
   Code's on the Norma side is offered every level the model lists, as
   a conversation is. An effort chosen for a model is kept when that
-  model no longer lists it, and passed on as it is. The plan card and
-  the `**Spent**` table name the model alone, not its effort. The
+  model no longer lists it, and passed on as it is. The plan card
+  names the effort a model is chosen with (`Pick::label`, `· high`); the
+  `**Spent**` table names the model alone, not its effort. The
   second step was only seen in the headless window, in the dark
   colours.
 - Codex in a run: a worker on a model of Codex's was only tried against
@@ -2748,7 +2844,7 @@ The first click of a double click follows the link. The model chosen, the panel'
   The rest of this is of Claude Code's: Ollama is in the sheet's menu of
   providers and has none (Norma is no MCP client, so a model of
   Ollama's gets no MCP tools). A server can be connected, disconnected,
-  reconnected and signed in to; nothing can be added or removed, and a
+  reconnected and signed in to, and added and removed (see below), and a
   server's tools or error can't be opened (no chevrons). What is
   disconnected stays so for that folder in every later Claude Code
   there, as Claude Code's own `/mcp` keeps it; with no folder open
@@ -2775,9 +2871,27 @@ The first click of a double click follows the link. The model chosen, the panel'
   list is asked when the sheet opens, after a change and while a
   server connects, not again after. While the sheet is open, the
   conversation is out of sight under it, a card that asks Allow or
-  Deny too. The menu of providers opens where it was clicked, partly
-  over the ×. In a list of sessions dragged narrow the row's name is
-  cut.
+  Deny too. In a list of sessions dragged narrow the row's name is
+  cut. Adding and removing: **Add and Remove were only run against
+  stand-ins (a shell script as `claude`, as `codex`), never the real
+  `claude mcp add/remove` or `codex mcp add/remove` from the sheet**:
+  Claude Code's argument order (name, then `-e` or `-H`, then `--` and
+  the command, always `-t stdio|http|sse`) is from `claude mcp add
+  --help`, Codex's from its description, not a real Codex (none was
+  installed where it was written). Codex's adds go to its global
+  `config.toml`, so they are for every folder, and a removal there
+  touches that file too; a Claude Code server of scope local or project
+  is for the folder it was run in (`project` writes `.mcp.json`
+  there). **A conversation already started sees a new Claude Code
+  server only when its own Claude Code next starts**; it is told of
+  nothing added or removed (`tell_conversations` is for toggles). What
+  the provider's program says on a failure is shown (values hidden); one
+  not ended in 20 s is killed and said so. A value with `;` can't be
+  entered in Environment or Headers, and an argument with blanks needs
+  quotes. A server set up in more than one scope is removed from the
+  scope its row names. Not covered by a scenario: the first-time empty
+  state, Scope with no folder open and a failed Remove. Seen only in
+  the headless window, in the dark colours.
 - Claude Code's subagents (the sheet's Claude Code side): listed from
   their files only, at the top of `.claude/agents/` (no subfolders, no
   plugins' agents, not Claude Code's built-in ones, which a line names),
@@ -2901,11 +3015,16 @@ The first click of a double click follows the link. The model chosen, the panel'
   The review's table is only asked of the model: a reviewer that ignores
   it is wrapped (its words under a row that says so, counted as one
   finding), and a table whose severities are read wrongly counts wrongly.
-  The plan card's Edit sets only a model, no effort (the editor has no
-  second step), and picking a row there was only done through `draft_task_model`; the Edit button,
-  the notice, the hint and Apply or Discard turning the orchestrator off
-  were only seen in the headless window, in the dark colours, against the
-  stand-ins.
+  The plan card's editor sets a model and its effort, and a pick applies
+  at once. Not covered by a scenario: scrolling the card's list of
+  tasks (plans there have two), Show older models (no stand-in model is
+  older) and Try again with its asking again after a failure. The Edit
+  button, the switch of providers, the effort chips, the two-step Discard
+  plan, the notice, the hint and Apply or Discard turning the
+  orchestrator off were only seen in the headless window, in the dark
+  colours, against the stand-ins. A run with Review off was only tried
+  against stand-ins; with it off the changes carry no findings, so the
+  hint "Fix review findings" is never drawn.
 - Export: only what was asked and answered, with no date and no name
   of the model. Pictures are not exported (a message of pictures alone
   is "(a picture)"; pictures said with words are left out without a

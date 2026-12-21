@@ -451,6 +451,11 @@ fn main() {
         ),
         #[cfg(unix)]
         (
+            "assistant: an MCP server added by the sheet's form and removed, of servers",
+            servers::configured,
+        ),
+        #[cfg(unix)]
+        (
             "assistant: the orchestration's models, chosen and kept",
             orchestration::set_up,
         ),
@@ -493,6 +498,16 @@ fn main() {
         (
             "assistant: a task's model chosen on the orchestrator's plan card (orchestrating)",
             orchestrating::a_tasks_model_edited,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: every provider's models on the plan card, and a plan discarded only when asked twice (orchestrating)",
+            orchestrating::every_providers_models_and_a_safe_discard,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: the Review switch in a conversation with the orchestrator (orchestrating)",
+            orchestrating::review_switch,
         ),
         (
             "assistant: links to files, lines and names in the code",

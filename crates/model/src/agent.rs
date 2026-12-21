@@ -22,6 +22,7 @@ pub(crate) mod files;
 pub(crate) mod http;
 pub mod ollama;
 pub mod presence;
+pub mod server_config;
 pub mod servers;
 pub mod usage;
 
@@ -616,10 +617,16 @@ impl Session {
 
     /// Runs the plan the orchestrator made ([`Event::Planned`]), each task
     /// on the model chosen for it in `chosen` (by the task's id), or as
-    /// the setup says. Nothing for another provider.
-    pub fn run(&self, chosen: std::collections::HashMap<String, crate::orchestration::Pick>) {
+    /// the setup says. With `review` the work put together is read by a
+    /// reviewer before it is offered; without, no reviewer is hired and no
+    /// Review block is said. Nothing for another provider.
+    pub fn run(
+        &self,
+        chosen: std::collections::HashMap<String, crate::orchestration::Pick>,
+        review: bool,
+    ) {
         if let Backend::Run(run) = &self.backend {
-            run.run(chosen);
+            run.run(chosen, review);
         }
     }
 

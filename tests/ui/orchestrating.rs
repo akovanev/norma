@@ -1,7 +1,8 @@
 //! A conversation with the orchestrator: chosen in the menu of models, or
 //! begun by `/orchestrate …`; a plan made and shown on a card over the
-//! message, let go with Cancel, and another run with Run, its tasks in
-//! the Agents list, one opened in a tab of its own, the folder untouched.
+//! message, let go with Discard plan (asked once more), and another run
+//! with Run, its tasks in the Agents list, one opened in a tab of its
+//! own, the folder untouched; a task's model chosen on the card.
 
 #[cfg(unix)]
 use std::path::Path;
@@ -79,13 +80,44 @@ fn label(ui: &mut Ui) -> String {
     ui.assistant(|assistant, _, _| assistant.model_label())
 }
 
-/// Clicks the card's button `name` where it was painted.
+/// Clicks the card's button `name` where it is painted, once it is.
 #[cfg(unix)]
 fn click_plan(ui: &mut Ui, name: &str) {
+    ui.wait_until(&format!("the plan's {name}"), |ui| {
+        ui.assistant(|assistant, _, _| assistant.plan_button(name))
+            .is_some()
+    });
     let at = ui
         .assistant(|assistant, _, _| assistant.plan_button(name))
-        .unwrap_or_else(|| panic!("the plan's {name}"));
+        .unwrap();
     ui.click(at.0, at.1);
+}
+
+#[cfg(unix)]
+fn task_editing(ui: &mut Ui) -> Option<(usize, Option<String>)> {
+    ui.assistant(|assistant, _, _| assistant.task_editing())
+}
+
+#[cfg(unix)]
+fn task_edit_rows(ui: &mut Ui) -> Vec<String> {
+    ui.assistant(|assistant, _, _| assistant.task_edit_rows())
+        .expect("a task's models")
+}
+
+#[cfg(unix)]
+fn pick(provider: Provider, id: &str, name: &str) -> Pick {
+    Pick {
+        provider,
+        id: id.to_string(),
+        name: name.to_string(),
+        effort: None,
+    }
+}
+
+/// Gives the task being edited to `pick`, as a click on its row does.
+#[cfg(unix)]
+fn choose_task_model(ui: &mut Ui, pick: Option<Pick>) {
+    ui.assistant(move |assistant, _, cx| assistant.choose_task_model(pick, cx));
 }
 
 /// Puts a model of Claude Code's in each place of the setup, which
@@ -186,7 +218,7 @@ pub fn planned_and_run() {
 
     // A plan, on its card: each task with the model that would do it,
     // then the one after it, and the file both would change side by
-    // side. Cancel lets it go.
+    // side. Discard plan asks once more, and only then lets it go.
     let plan = ask_for_plan(&mut ui, "Build it.");
     assert_eq!(
         plan,
@@ -198,7 +230,9 @@ pub fn planned_and_run() {
     );
     assert!(!is_busy(&mut ui));
     ui.screenshot("plan");
-    click_plan(&mut ui, "cancel");
+    click_plan(&mut ui, "discard");
+    assert_eq!(plan_rows(&mut ui).as_ref(), Some(&plan));
+    click_plan(&mut ui, "confirm-discard");
     assert_eq!(plan_rows(&mut ui), None);
     assert_eq!(
         transcript(&mut ui).last().map(String::as_str),
@@ -674,6 +708,8 @@ pub fn changes_applied_and_discarded() {
     ui.toggle_assistant();
     set_up_models(&mut ui);
     ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    // The run reviews only where the switch is on, read at Run.
+    ui.assistant(|assistant, _, cx| assistant.set_review(true, cx));
 
     // What the run changed waits on a card: each file, as git says it.
     let rows = run_for_changes(&mut ui, "Change things.");
@@ -920,9 +956,10 @@ done
 }
 
 /// A task's model chosen on the plan card: Edit, shown under the mouse,
-/// opens the list of models under its row; Save keeps the one picked, and
-/// the card shows what will run; Cancel keeps nothing; Run gives the task
-/// to the model chosen.
+/// opens the models under its row, one provider at a time; one picked is
+/// the task's at once, and the card shows what will run; As the setup
+/// says takes the choice away; Done closes; Run gives the task to the
+/// model chosen.
 #[cfg(unix)]
 pub fn a_tasks_model_edited() {
     let mut ui = Ui::new("orchestrating-edit");
@@ -949,62 +986,46 @@ pub fn a_tasks_model_edited() {
     ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
     let plan = ask_for_plan(&mut ui, "Build it.");
     assert_eq!(plan[0], "1. Write a · medium · Sonnet 5.5 → Opus 5.5");
-    assert_eq!(
-        ui.assistant(|assistant, _, _| assistant.task_editing()),
-        None
-    );
+    assert_eq!(task_editing(&mut ui), None);
 
-    // Edit shows under the mouse over its row, and opens the list of
-    // models under it, nothing picked but the setup.
+    // Edit shows under the mouse over its row, and opens the models
+    // under it, on the provider of the model the task would go to,
+    // nothing picked but the setup.
     let edit = ui
         .assistant(|assistant, _, _| assistant.plan_task_edit_button(0))
         .expect("the first task's Edit");
     ui.mouse_move_free(edit.0 - 120., edit.1);
     ui.wait_until("the row under the mouse", |_| true);
     ui.click(edit.0, edit.1);
-    assert_eq!(
-        ui.assistant(|assistant, _, _| assistant.task_editing()),
-        Some((0, None))
-    );
+    assert_eq!(task_editing(&mut ui), Some((0, None)));
     ui.wait_until("the models", |ui| {
         ui.assistant(|assistant, _, _| assistant.models_are_settled())
     });
-    let rows = ui
-        .assistant(|assistant, _, _| assistant.task_edit_rows())
-        .unwrap();
     assert_eq!(
-        rows[..5],
+        task_edit_rows(&mut ui),
         [
+            "[Claude Code] Ollama",
             "As the setup says",
-            "Claude Code",
             "Opus 5.5",
             "Sonnet 5.5",
             "Haiku 5.5"
-        ],
-        "{rows:#?}"
+        ]
     );
-    assert!(rows.iter().any(|row| row == "Ollama"), "{rows:#?}");
+    // While it is open the card's own buttons are not drawn.
+    ui.draw();
+    for name in ["run", "discard"] {
+        assert_eq!(
+            ui.assistant(|assistant, _, _| assistant.plan_button(name)),
+            None
+        );
+    }
 
-    // Haiku picked and saved: the task goes to it first, then to the
-    // fallback of its kind.
-    let haiku = Pick {
-        provider: Provider::Claude,
-        id: "haiku".to_string(),
-        name: "Haiku 5.5".to_string(),
-        effort: None,
-    };
-    ui.assistant(move |assistant, _, cx| assistant.draft_task_model(Some(haiku), cx));
+    // Haiku picked: the task goes to it first at once, then to the
+    // fallback of its kind, and the editor stays.
+    choose_task_model(&mut ui, Some(pick(Provider::Claude, "haiku", "Haiku 5.5")));
     assert_eq!(
-        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        task_editing(&mut ui),
         Some((0, Some("Haiku 5.5".to_string())))
-    );
-    // Picked, not kept yet.
-    assert_eq!(plan_rows(&mut ui).unwrap()[0], plan[0]);
-    ui.screenshot("task-edit");
-    ui.assistant(|assistant, _, cx| assistant.save_task_edit(cx));
-    assert_eq!(
-        ui.assistant(|assistant, _, _| assistant.task_editing()),
-        None
     );
     let saved = plan_rows(&mut ui).unwrap();
     assert_eq!(
@@ -1015,43 +1036,34 @@ pub fn a_tasks_model_edited() {
             "x.txt is changed by a and b side by side",
         ]
     );
+    ui.screenshot("task-edit");
+    // Done closes it; what was chosen stays.
+    click_plan(&mut ui, "task-done");
+    assert_eq!(task_editing(&mut ui), None);
+    assert_eq!(plan_rows(&mut ui).unwrap(), saved);
 
     // Edited again, it starts from what was chosen.
     ui.assistant(|assistant, _, cx| assistant.edit_task(0, cx));
     assert_eq!(
-        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        task_editing(&mut ui),
         Some((0, Some("Haiku 5.5".to_string())))
     );
-    // Only one task is edited at a time; Cancel keeps nothing picked.
+    // Only one task is edited at a time; As the setup says takes a
+    // choice away again.
     ui.assistant(|assistant, _, cx| assistant.edit_task(1, cx));
+    assert_eq!(task_editing(&mut ui), Some((1, None)));
+    choose_task_model(&mut ui, Some(pick(Provider::Claude, "opus", "Opus 5.5")));
     assert_eq!(
-        ui.assistant(|assistant, _, _| assistant.task_editing()),
-        Some((1, None))
+        plan_rows(&mut ui).unwrap()[1],
+        "2. Write b · medium · Opus 5.5"
     );
-    let opus = Pick {
-        provider: Provider::Claude,
-        id: "opus".to_string(),
-        name: "Opus 5.5".to_string(),
-        effort: None,
-    };
-    ui.assistant(move |assistant, _, cx| assistant.draft_task_model(Some(opus), cx));
-    ui.assistant(|assistant, _, cx| assistant.cancel_task_edit(cx));
-    assert_eq!(
-        ui.assistant(|assistant, _, _| assistant.task_editing()),
-        None
-    );
+    choose_task_model(&mut ui, None);
+    assert_eq!(task_editing(&mut ui), Some((1, None)));
     assert_eq!(plan_rows(&mut ui).unwrap(), saved);
+    ui.assistant(|assistant, _, cx| assistant.close_task_edit(cx));
+    assert_eq!(task_editing(&mut ui), None);
 
-    // Run, an edit left open: what was saved goes, what was picked does
-    // not. Each task's Claude Code is started on its model.
-    ui.assistant(|assistant, _, cx| assistant.edit_task(1, cx));
-    let opus = Pick {
-        provider: Provider::Claude,
-        id: "opus".to_string(),
-        name: "Opus 5.5".to_string(),
-        effort: None,
-    };
-    ui.assistant(move |assistant, _, cx| assistant.draft_task_model(Some(opus), cx));
+    // Run: each task's Claude Code is started on its model.
     click_plan(&mut ui, "run");
     assert_eq!(plan_rows(&mut ui), None);
     ui.wait_until("the run's end", |ui| {
@@ -1084,4 +1096,200 @@ pub fn a_tasks_model_edited() {
         started("task-b")
     );
     std::fs::remove_dir_all(&marks).ok();
+}
+
+/// The plan card's editor lists each provider's models, one provider at
+/// a time, and a model of any is a task's at once, with its effort;
+/// Discard plan asks before it lets the plan go, and neither it nor Run
+/// is drawn while a task's models are open.
+#[cfg(unix)]
+pub fn every_providers_models_and_a_safe_discard() {
+    let mut ui = Ui::new("orchestrating-card");
+    let root = ui.project();
+    ui.git(&root, &["init", "--quiet"]);
+    ui.git(&root, &["add", "--all"]);
+    ui.git(&root, &["commit", "--quiet", "--message", "first"]);
+    let marks = std::env::temp_dir().join(format!(
+        "norma-ui-orchestrating-card-marks-{}",
+        std::process::id()
+    ));
+    std::fs::create_dir_all(&marks).unwrap();
+    let script = claude_noting(&marks);
+    let server = ollama();
+    ui.assistant(|assistant, _, _| {
+        assistant.set_claude_program("/bin/sh", &["-c", &script, "claude"]);
+        assistant.set_codex_program("/bin/sh", &["-c", crate::codex::CODEX]);
+        assistant.set_ollama_host(&server);
+    });
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    set_up_models(&mut ui);
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    let plan = ask_for_plan(&mut ui, "Build it.");
+    let button = |ui: &mut Ui, name: &'static str| {
+        ui.draw();
+        ui.assistant(move |assistant, _, _| assistant.plan_button(name))
+    };
+    assert!(button(&mut ui, "run").is_some());
+    assert!(button(&mut ui, "discard").is_some());
+
+    // A task's models: a segment for each provider, Claude Code's shown
+    // first, as the task would go to Sonnet.
+    ui.assistant(|assistant, _, cx| assistant.edit_task(0, cx));
+    ui.wait_until("the models", |ui| {
+        ui.assistant(|assistant, _, _| assistant.models_are_settled())
+    });
+    let rows = task_edit_rows(&mut ui);
+    assert_eq!(rows[0], "[Claude Code] Codex Ollama");
+    assert!(rows.contains(&"Sonnet 5.5".to_string()), "{rows:#?}");
+    // Neither Discard plan nor Run is drawn while they are open.
+    assert_eq!(button(&mut ui, "run"), None);
+    assert_eq!(button(&mut ui, "discard"), None);
+    assert!(button(&mut ui, "task-done").is_some());
+
+    // Codex's, and the levels of effort of the one chosen under it.
+    ui.assistant(|assistant, _, cx| assistant.show_task_edit_provider(Provider::Codex, cx));
+    let rows = task_edit_rows(&mut ui);
+    assert_eq!(rows[0], "Claude Code [Codex] Ollama");
+    assert!(rows.contains(&"GPT-6-Luna".to_string()), "{rows:#?}");
+    assert!(!rows.contains(&"Sonnet 5.5".to_string()), "{rows:#?}");
+    let luna = pick(Provider::Codex, "gpt-6-luna", "GPT-6-Luna");
+    choose_task_model(&mut ui, Some(luna.clone()));
+    assert!(
+        task_edit_rows(&mut ui).contains(&"effort: [Default] low medium high".to_string()),
+        "{:#?}",
+        task_edit_rows(&mut ui)
+    );
+    choose_task_model(&mut ui, Some(luna.with_effort(Some("high".to_string()))));
+    assert_eq!(
+        task_editing(&mut ui),
+        Some((0, Some("GPT-6-Luna · high".to_string())))
+    );
+    assert!(
+        task_edit_rows(&mut ui).contains(&"effort: Default low medium [high]".to_string()),
+        "{:#?}",
+        task_edit_rows(&mut ui)
+    );
+    assert_eq!(
+        plan_rows(&mut ui).unwrap()[0],
+        "1. Write a · medium · GPT-6-Luna → Opus 5.5"
+    );
+    ui.screenshot("codex");
+
+    // Ollama's; one picked is what the task goes to first.
+    ui.assistant(|assistant, _, cx| assistant.show_task_edit_provider(Provider::Ollama, cx));
+    let rows = task_edit_rows(&mut ui);
+    assert_eq!(rows[0], "Claude Code Codex [Ollama]");
+    assert!(rows.contains(&"qwen".to_string()), "{rows:#?}");
+    assert!(rows.contains(&"llama3.2:3b".to_string()), "{rows:#?}");
+    choose_task_model(&mut ui, Some(pick(Provider::Ollama, "qwen:latest", "qwen")));
+    assert_eq!(
+        plan_rows(&mut ui).unwrap()[0],
+        "1. Write a · medium · qwen → Opus 5.5"
+    );
+    ui.screenshot("editor");
+    // Opened again, it is on the provider of the model chosen.
+    click_plan(&mut ui, "task-done");
+    ui.assistant(|assistant, _, cx| assistant.edit_task(0, cx));
+    assert_eq!(task_edit_rows(&mut ui)[0], "Claude Code Codex [Ollama]");
+    click_plan(&mut ui, "task-done");
+    assert_eq!(task_editing(&mut ui), None);
+    let chosen = plan_rows(&mut ui).unwrap();
+    assert_ne!(chosen, plan);
+
+    // Discard plan only asks; Keep keeps the plan as it was.
+    let asks = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.plan_asks_discard());
+    click_plan(&mut ui, "discard");
+    assert!(asks(&mut ui));
+    assert_eq!(plan_rows(&mut ui).as_ref(), Some(&chosen));
+    assert_eq!(button(&mut ui, "run"), None);
+    assert_eq!(button(&mut ui, "discard"), None);
+    ui.screenshot("confirm");
+    click_plan(&mut ui, "keep");
+    assert!(!asks(&mut ui));
+    assert_eq!(plan_rows(&mut ui).as_ref(), Some(&chosen));
+    assert!(button(&mut ui, "run").is_some());
+    // Asked again and answered Discard, the plan is let go.
+    click_plan(&mut ui, "discard");
+    assert!(asks(&mut ui));
+    click_plan(&mut ui, "confirm-discard");
+    assert_eq!(plan_rows(&mut ui), None);
+    assert_eq!(
+        transcript(&mut ui).last().map(String::as_str),
+        Some("note: The plan was let go.")
+    );
+    std::fs::remove_dir_all(&marks).ok();
+}
+
+/// The Review switch in a conversation with the orchestrator: there,
+/// off as other chats start, read at Run; a run with it off says no
+/// review and still what it spent, one with it on has the reviewer.
+#[cfg(unix)]
+pub fn review_switch() {
+    let mut ui = Ui::new("orchestrating-review");
+    let root = ui.project();
+    ui.git(&root, &["init", "--quiet"]);
+    ui.git(&root, &["add", "--all"]);
+    ui.git(&root, &["commit", "--quiet", "--message", "first"]);
+    let script = claude_changes();
+    ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", &script]));
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    set_up_models(&mut ui);
+    let review = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.review_on());
+    let subagents = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.subagents_on());
+    assert_eq!(review(&mut ui), Some(false));
+    assert_eq!(subagents(&mut ui), Some(false));
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
+    // The switch is there, off; the Subagents switch is not.
+    assert_eq!(review(&mut ui), Some(false));
+    assert_eq!(subagents(&mut ui), None);
+
+    // Off: no review block, the Spent table all the same.
+    run_for_changes(&mut ui, "Change things.");
+    let said = transcript(&mut ui);
+    // (the review's block, `planN-review-findings`, is the line that
+    // starts "**Review**").
+    assert!(
+        !said
+            .iter()
+            .any(|line| line.starts_with("answer: **Review**")),
+        "{said:#?}"
+    );
+    let spent = said
+        .iter()
+        .find(|line| line.contains("**Spent**"))
+        .unwrap_or_else(|| panic!("no Spent: {said:#?}"));
+    assert!(!spent.contains("-review"), "{spent}");
+    // Review is as it was.
+    assert_eq!(review(&mut ui), Some(false));
+    click_changes(&mut ui, "discard");
+    assert_eq!(label(&mut ui), "Claude Code");
+    assert_eq!(review(&mut ui), Some(false));
+
+    // Turned on while the plan waits: read when Run is clicked.
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    ask_for_plan(&mut ui, "Change things again.");
+    ui.assistant(|assistant, _, cx| assistant.set_review(true, cx));
+    assert_eq!(review(&mut ui), Some(true));
+    click_plan(&mut ui, "run");
+    ui.wait_until("what the run changed", |ui| {
+        changes_rows(ui).is_some() && !is_busy(ui)
+    });
+    let said = transcript(&mut ui);
+    assert!(
+        said.iter()
+            .any(|line| line.starts_with("answer: **Review**")),
+        "{said:#?}"
+    );
+    let spent = said
+        .iter()
+        .rev()
+        .find(|line| line.contains("**Spent**"))
+        .unwrap();
+    assert!(spent.contains("-review"), "{spent}");
+    // The switch is kept with the conversation after Discard.
+    click_changes(&mut ui, "discard");
+    assert_eq!(review(&mut ui), Some(true));
 }

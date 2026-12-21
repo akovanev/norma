@@ -65,7 +65,8 @@ pub use self::profile::{
     PROFILE_ROW_HEIGHT, ProfileRow, Standing,
 };
 pub use self::servers::{
-    SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
+    SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ABOUT_HEIGHT, SERVERS_ENTRY_HEIGHT,
+    SERVERS_SAID_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
 };
 pub use self::tab_menu::TabCommand;
 use self::{

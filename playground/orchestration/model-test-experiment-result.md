@@ -8,60 +8,55 @@ The same task three times: find the places where the code breaks three rules
 of CLAUDE.md, in four areas of the code.
 
 - **Run 1:** Opus 5.5 as lead, with four Opus 5.5 subagents.
-- **Run 2:** the orchestrator. Sonnet 5.5 planned and did task 5 (check and
-  report). qwen4 on Ollama (local) did the four looks.
-- **Run 3:** Codex, gpt-6-luna, with subagents (three agents; it did
-  `src/app/` and `main.rs` itself).
+- **Run 2:** the orchestrator. Opus 5.5 planned, qwen4 on Ollama (local) did
+  the four looks, Sonnet 5.5 did task 5 (check and report).
+- **Run 3:** Codex, gpt-6-luna, without subagents (none could be started; it
+  went through the areas itself).
 
 ## Numbers
 
 | | Run 1 (Opus) | Run 2 (orchestrator) | Run 3 (Codex) |
 |---|---|---|---|
-| Claude tokens | **10.55M** Opus (9.86M of it cache read) | **0.48M** Sonnet | none |
-| Local tokens (qwen4) | none | **17.8M** (in ≈17.8M, out 49.7k) | none |
-| Codex tokens | none | none | **0.79M** gpt-6-luna (0.73M of it cache read) |
-| Time | **3m 54s** | **30m 22s** | **1m 06s** |
-| Looks ran | side by side | one after another (Ollama one at a time) | not shown |
+| Claude tokens | **22.71M** Opus (21.61M of it cache read) | **about 1.9M** (Opus 185.7k, Sonnet 1.7M) | none |
+| Local tokens (qwen4) | none | **21.2M** (in ≈21.1M, out ≈41.8k) | none |
+| Codex tokens | none | none | **171.0k** gpt-6-luna (150.5k of it cache read) |
+| Time | **4m 15s** | **19m 28s** from Run (planner's 1m 13s before it not counted) | **29s** |
+| Looks ran | side by side | most likely one after another (Ollama one at a time) | no looks: one conversation |
 
 How the counts were made:
 
-- Runs 1 and 3: exact. Every call is counted from each tool's own record.
+- Runs 1 and 3: exact. Every call is counted from each tool's own record;
+  Codex reports its cached tokens apart, not checked against Claude Code's way.
 - Run 2: each worker's own figure, rounded. Claude's cache read and written
   are one number, and Ollama counts no cache, so its whole context is "in"
-  at every call.
-
-**Sleep:** the laptop slept for about 3 minutes during run 2 (Ollama's log
-shows 3m 03s with no progress in one request, while its own timer counted
-20 s). The times above are not reduced for it, because they already leave it
-out: run 2's log file spans 34m 01s of wall clock, the script reports
-"Over in 30m 58s", and the run's own time (30m 22s) is the sum of its steps.
-The 3m 03s is the difference. Tokens are not affected.
+  at every call. Most of run 1's tokens are cheap cache reads, so the totals
+  do not compare as cost.
 
 ## Precision
 
 | | Run 1 | Run 2 | Run 3 |
 |---|---|---|---|
-| Findings | 8 | 6 | 0 |
-| Real breaches | 3 | 0 | 0 |
-| Allowed by CLAUDE.md or not what the rule is for | 5 | 5 | 0 |
+| Findings | 10 | 15 rows (7 places) | 0 |
+| Real breaches | 3 | 3 (and 6 rows that are their callers) | 0 |
+| Allowed by CLAUDE.md or not what the rule is for | 7 | 5 rows (3 places) | 0 |
 | False | 0 | 1 | 0 |
 
-- No finding was in all three runs. Runs 1 and 2 both named the settings
-  read in `main.rs:27-31`, which is before any window and allowed.
-- Only run 1 found the real ones: opening and saving a workspace file read
-  and write the disk on the UI thread (`workspace.rs:1445`, `:1479`), and a
-  small `is_dir` in `terminal.rs:286`. Runs 2 and 3 missed all three.
-- Run 2's noise: terminal colours a program asked for (`terminal.rs:1230`,
-  `:1232`), a drag ghost's text size (`sidebar.rs:543`), and a `home_dir`
-  read put at the wrong line (`menus.rs:236`), the one false row. Its
-  checker had already dropped all seven of qwen4's high findings.
-- Run 1's other five were the quit-time saves CLAUDE.md allows, the
-  `main.rs` read and a preview width, all labelled low.
+- No finding was in all three runs: run 3 found nothing. Runs 1 and 2 both
+  found the same three real breaches: opening and saving a workspace file on
+  the UI thread (`workspace.rs:1470`, `:1504`) and an `is_dir` in
+  `terminal.rs:286`; and both listed the quit-time saves CLAUDE.md allows.
+- Neither run 1 nor run 2 found a real place the other missed. Only run 1:
+  `main.rs:30`, `shell_path.rs`, `composer.rs`, `plan.rs`/`search.rs`, none
+  real. Only run 2: `markdown.rs:298`, false (it follows the code font).
+- Run 1's noise was five low rows it argued against itself. Run 2's was
+  caller rows repeating the same sites and the allowed quit saves rated high.
+  Run 3's zeros are not a result: its report says it did not read the handlers.
 
 ## Conclusion
 
-Only run 1 (Opus with subagents) found the real breaches, at 10.6M Opus
-tokens and under four minutes. The orchestrator cut Claude tokens to 0.5M
-but took 30 minutes and found none of them; what it kept was noise. Codex
-was the cheapest and fastest (0.8M tokens, 1m 06s) and found nothing at all,
-missing the two real breaches.
+Runs 1 and 2 found the same three real breaches. The orchestrator sent about
+1.9M tokens to Claude against run 1's 22.7M, the rest local, but took 19m 28s
+against 4m 15s, most likely because its four Ollama looks ran one after
+another, and it padded its list with caller rows. Codex was the cheapest and
+fastest (171k tokens, 29s) only because it did not do the work, and found
+nothing.

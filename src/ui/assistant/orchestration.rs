@@ -214,7 +214,7 @@ struct Choosing {
 
 /// A row of the menu of models.
 #[derive(Debug, Clone, PartialEq)]
-enum MenuRow {
+pub(super) enum MenuRow {
     /// No model: how every place starts.
     Nothing,
     Inherit,
@@ -232,7 +232,7 @@ enum MenuRow {
 }
 
 impl MenuRow {
-    fn label(&self) -> String {
+    pub(super) fn label(&self) -> String {
         match self {
             MenuRow::Nothing => "None".to_string(),
             MenuRow::Inherit => "Inherit chat model".to_string(),
@@ -863,8 +863,15 @@ impl AssistantPanel {
             return self.agent_menu_rows(work);
         }
         let mut rows = vec![MenuRow::Nothing];
-        // By the providers' names: Claude Code, Codex (only where it may
-        // be asked), Ollama.
+        rows.extend(self.providers_rows());
+        rows
+    }
+
+    /// Each provider that may be offered, its heading over its models or
+    /// why it has none: by the providers' names, Claude Code, Codex (only
+    /// where it may be asked), Ollama.
+    pub(super) fn providers_rows(&self) -> Vec<MenuRow> {
+        let mut rows = Vec::new();
         for provider in Provider::CHAT {
             let offers = match provider {
                 // One that is not set up is not offered.

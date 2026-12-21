@@ -461,7 +461,29 @@ pub fn one_task_given_on_and_stopped() {
         Some("Apply or discard what the run changed first, then switch to another model.")
     );
     assert!(changes_rows(&mut ui).is_some());
+    // Discard turns it off by itself, in place, with a notice.
     click_changes(&mut ui, "discard");
+    assert_eq!(label(&mut ui), "Claude Code");
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice())
+            .as_deref(),
+        Some("Orchestrator deactivated")
+    );
+    assert!(
+        transcript(&mut ui)
+            .last()
+            .is_some_and(|line| line.starts_with("note: What the run changed was let go.")),
+    );
+    // Chosen again, it is on again, in place, and the notice is gone.
+    choose_orchestrator(&mut ui);
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
+    assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice()),
+        None
+    );
+    // And off again by hand, in place.
     choose_orchestrator(&mut ui);
     assert_eq!(label(&mut ui), "Claude Code");
     assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
@@ -470,10 +492,6 @@ pub fn one_task_given_on_and_stopped() {
             .last()
             .is_some_and(|line| line.starts_with("note: Switched.")),
     );
-    // And on again, in place.
-    choose_orchestrator(&mut ui);
-    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
-    assert_eq!(titles(&mut ui), ["Build it.", "Write a"]);
     std::fs::remove_dir_all(&shared).ok();
 }
 
@@ -719,11 +737,40 @@ pub fn changes_applied_and_discarded() {
     );
     assert_eq!(std::fs::read_to_string(root.join("b.txt")).unwrap(), "b\n");
     assert!(!root.join("tabs.go").exists());
+    // The run is over: the conversation is Claude Code's again, with a
+    // notice over the message. The stand-in reviewer answers with no
+    // table, which counts as a finding, so the message says to fix it.
+    assert_eq!(label(&mut ui), "Claude Code");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice())
+            .as_deref(),
+        Some("Orchestrator deactivated")
+    );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.message_hint()),
+        "Fix review findings"
+    );
     ui.screenshot("applied");
+    // Its × puts the notice away.
+    let cross = ui
+        .assistant(|assistant, _, _| assistant.deactivated_button())
+        .expect("the notice's ×");
+    ui.click(cross.0, cross.1);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice()),
+        None
+    );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_button()),
+        None
+    );
 
     // Another run's changes let go: nothing in the folder changes. The
-    // keyboard goes back to the message, in its box over the buttons.
+    // orchestrator is chosen again for it, and the keyboard goes back to
+    // the message, in its box over the buttons.
     let notes = std::fs::read_to_string(root.join("notes.txt")).unwrap();
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
     ui.click(100., SEND.1 - 40.);
     let rows = run_for_changes(&mut ui, "Change things again.");
     assert!(rows.contains(&"M notes.txt".to_string()), "{rows:#?}");
@@ -733,6 +780,31 @@ pub fn changes_applied_and_discarded() {
         transcript(&mut ui).last().map(String::as_str),
         Some("note: What the run changed was let go.")
     );
+    // Discard turns it off too, with the notice.
+    assert_eq!(label(&mut ui), "Claude Code");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice())
+            .as_deref(),
+        Some("Orchestrator deactivated")
+    );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.message_hint()),
+        "Ask Claude Code…"
+    );
+    // The notice is not for the typing to clear, but choosing the
+    // orchestrator again does.
+    ui.type_text("x");
+    assert!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice())
+            .is_some()
+    );
+    ui.key("backspace");
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice()),
+        None
+    );
+    assert_eq!(label(&mut ui), "Orchestrator (Norma)");
     assert_eq!(
         std::fs::read_to_string(root.join("notes.txt")).unwrap(),
         notes
@@ -749,6 +821,7 @@ pub fn changes_applied_and_discarded() {
         }],
         left_out: vec![("Task late".to_string(), "It collided.".to_string())],
         settled: vec!["Task readme".to_string()],
+        findings: 1,
     };
     ui.assistant(|assistant, _, cx| {
         assistant.hear(
@@ -767,17 +840,36 @@ pub fn changes_applied_and_discarded() {
     );
     assert!(rows[2].contains("Task late"), "{rows:#?}");
     ui.screenshot("integrated");
-    click_changes(&mut ui, "discard");
-
-    // Turned off now that nothing waits: Claude Code, in this
-    // conversation, told what the runs said.
-    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    // Applied with a review finding left: Claude Code, in this
+    // conversation, with the notice and a hint to fix what was found.
+    click_changes(&mut ui, "apply");
+    ui.wait_until("the changes applied", |ui| {
+        transcript(ui)
+            .last()
+            .is_some_and(|line| line.contains("Applied:"))
+    });
     assert_eq!(
         ui.assistant(|assistant, _, _| assistant.model_label()),
         "Claude Code"
     );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice())
+            .as_deref(),
+        Some("Orchestrator deactivated")
+    );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.message_hint()),
+        "Fix review findings"
+    );
+    ui.screenshot("deactivated");
     assert_eq!(titles(&mut ui).len(), 1, "{:?}", titles(&mut ui));
+    // Told what the runs said with the next message, which takes the
+    // notice and the hint away.
     ui.type_text("Fix it.");
+    assert!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice())
+            .is_some()
+    );
     ui.key("enter");
     ui.wait_until("the answer", |ui| {
         !is_busy(ui)
@@ -789,4 +881,207 @@ pub fn changes_applied_and_discarded() {
         transcript(&mut ui).last().map(String::as_str),
         Some("answer: Told of the run.")
     );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.deactivated_notice()),
+        None
+    );
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.message_hint()),
+        "Ask Claude Code…"
+    );
+}
+
+/// Stands in for Claude Code as [`claude`] does, but neither task waits:
+/// each writes down what its Claude Code was started with in `marks`.
+#[cfg(unix)]
+fn claude_noting(marks: &Path) -> String {
+    let planned = r#"{"type":"assistant","message":{"id":"p1","content":[{"type":"text","text":"```json\n{\"summary\":\"Two files.\",\"tasks\":[{\"id\":\"a\",\"title\":\"Write a\",\"task\":\"Do TASK-A.\",\"kind\":\"medium\",\"files\":[\"x.txt\"]},{\"id\":\"b\",\"title\":\"Write b\",\"task\":\"Do TASK-B.\",\"kind\":\"medium\",\"files\":[\"x.txt\"]}]}\n```"}]}}"#;
+    let marks = marks.to_string_lossy();
+    format!(
+        r#"
+say() {{ printf '%s\n' "{{\"type\":\"assistant\",\"message\":{{\"id\":\"$1\",\"content\":[{{\"type\":\"text\",\"text\":\"$2\"}}]}}}}"; }}
+done_turn() {{ echo '{{"type":"result","subtype":"success","is_error":false}}'; }}
+while IFS= read -r line; do
+  case "$line" in
+    *'"initialize"'*)
+      echo '{{"type":"control_response","response":{{"subtype":"success","request_id":"norma-initialize","response":{{"commands":[],"models":[{{"value":"opus","displayName":"Opus 5.5"}},{{"value":"sonnet","displayName":"Sonnet 5.5"}},{{"value":"haiku","displayName":"Haiku 5.5"}}]}}}}}}' ;;
+    *'"type":"user"'*)
+      case "$line" in
+        *'Split the request above into tasks'*) printf '%s\n' {planned}; done_turn ;;
+        *'Do TASK-A.'*) printf '%s\n' "$*" > '{marks}/task-a'; echo a > a.txt; say a "Made a."; done_turn ;;
+        *'Do TASK-B.'*) printf '%s\n' "$*" > '{marks}/task-b'; echo b > b.txt; say b "Made b."; done_turn ;;
+        *) say x "Hello."; done_turn ;;
+      esac ;;
+  esac
+done
+"#,
+        planned = quoted(planned),
+    )
+}
+
+/// A task's model chosen on the plan card: Edit, shown under the mouse,
+/// opens the list of models under its row; Save keeps the one picked, and
+/// the card shows what will run; Cancel keeps nothing; Run gives the task
+/// to the model chosen.
+#[cfg(unix)]
+pub fn a_tasks_model_edited() {
+    let mut ui = Ui::new("orchestrating-edit");
+    let root = ui.project();
+    ui.git(&root, &["init", "--quiet"]);
+    ui.git(&root, &["add", "--all"]);
+    ui.git(&root, &["commit", "--quiet", "--message", "first"]);
+    let marks = std::env::temp_dir().join(format!(
+        "norma-ui-orchestrating-edit-marks-{}",
+        std::process::id()
+    ));
+    std::fs::remove_dir_all(&marks).ok();
+    std::fs::create_dir_all(&marks).unwrap();
+    let script = claude_noting(&marks);
+    let server = ollama();
+    ui.assistant(|assistant, _, _| {
+        // `claude` is `$0`, so all Norma gives is in `$*`.
+        assistant.set_claude_program("/bin/sh", &["-c", &script, "claude"]);
+        assistant.set_ollama_host(&server);
+    });
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    set_up_models(&mut ui);
+    ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
+    let plan = ask_for_plan(&mut ui, "Build it.");
+    assert_eq!(plan[0], "1. Write a · medium · Sonnet 5.5 → Opus 5.5");
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        None
+    );
+
+    // Edit shows under the mouse over its row, and opens the list of
+    // models under it, nothing picked but the setup.
+    let edit = ui
+        .assistant(|assistant, _, _| assistant.plan_task_edit_button(0))
+        .expect("the first task's Edit");
+    ui.mouse_move_free(edit.0 - 120., edit.1);
+    ui.wait_until("the row under the mouse", |_| true);
+    ui.click(edit.0, edit.1);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        Some((0, None))
+    );
+    ui.wait_until("the models", |ui| {
+        ui.assistant(|assistant, _, _| assistant.models_are_settled())
+    });
+    let rows = ui
+        .assistant(|assistant, _, _| assistant.task_edit_rows())
+        .unwrap();
+    assert_eq!(
+        rows[..5],
+        [
+            "As the setup says",
+            "Claude Code",
+            "Opus 5.5",
+            "Sonnet 5.5",
+            "Haiku 5.5"
+        ],
+        "{rows:#?}"
+    );
+    assert!(rows.iter().any(|row| row == "Ollama"), "{rows:#?}");
+
+    // Haiku picked and saved: the task goes to it first, then to the
+    // fallback of its kind.
+    let haiku = Pick {
+        provider: Provider::Claude,
+        id: "haiku".to_string(),
+        name: "Haiku 5.5".to_string(),
+        effort: None,
+    };
+    ui.assistant(move |assistant, _, cx| assistant.draft_task_model(Some(haiku), cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        Some((0, Some("Haiku 5.5".to_string())))
+    );
+    // Picked, not kept yet.
+    assert_eq!(plan_rows(&mut ui).unwrap()[0], plan[0]);
+    ui.screenshot("task-edit");
+    ui.assistant(|assistant, _, cx| assistant.save_task_edit(cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        None
+    );
+    let saved = plan_rows(&mut ui).unwrap();
+    assert_eq!(
+        saved,
+        [
+            "1. Write a · medium · Haiku 5.5 → Opus 5.5",
+            "2. Write b · medium · Sonnet 5.5 → Opus 5.5",
+            "x.txt is changed by a and b side by side",
+        ]
+    );
+
+    // Edited again, it starts from what was chosen.
+    ui.assistant(|assistant, _, cx| assistant.edit_task(0, cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        Some((0, Some("Haiku 5.5".to_string())))
+    );
+    // Only one task is edited at a time; Cancel keeps nothing picked.
+    ui.assistant(|assistant, _, cx| assistant.edit_task(1, cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        Some((1, None))
+    );
+    let opus = Pick {
+        provider: Provider::Claude,
+        id: "opus".to_string(),
+        name: "Opus 5.5".to_string(),
+        effort: None,
+    };
+    ui.assistant(move |assistant, _, cx| assistant.draft_task_model(Some(opus), cx));
+    ui.assistant(|assistant, _, cx| assistant.cancel_task_edit(cx));
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.task_editing()),
+        None
+    );
+    assert_eq!(plan_rows(&mut ui).unwrap(), saved);
+
+    // Run, an edit left open: what was saved goes, what was picked does
+    // not. Each task's Claude Code is started on its model.
+    ui.assistant(|assistant, _, cx| assistant.edit_task(1, cx));
+    let opus = Pick {
+        provider: Provider::Claude,
+        id: "opus".to_string(),
+        name: "Opus 5.5".to_string(),
+        effort: None,
+    };
+    ui.assistant(move |assistant, _, cx| assistant.draft_task_model(Some(opus), cx));
+    click_plan(&mut ui, "run");
+    assert_eq!(plan_rows(&mut ui), None);
+    ui.wait_until("the run's end", |ui| {
+        !is_busy(ui)
+            && transcript(ui)
+                .iter()
+                .any(|line| line.starts_with("answer: **") && line.contains(" tasks done.**"))
+    });
+    let said = transcript(&mut ui);
+    let summary = said
+        .iter()
+        .rev()
+        .find(|line| line.starts_with("answer: **") && line.contains(" tasks done.**"))
+        .unwrap();
+    assert!(
+        summary.starts_with("answer: **2 of 2 tasks done.**"),
+        "{summary}"
+    );
+    assert!(summary.contains("✓ Write a (Haiku 5.5)"), "{summary}");
+    assert!(summary.contains("✓ Write b (Sonnet 5.5)"), "{summary}");
+    let started = |task: &str| std::fs::read_to_string(marks.join(task)).unwrap_or_default();
+    assert!(
+        started("task-a").contains("--model haiku"),
+        "{}",
+        started("task-a")
+    );
+    assert!(
+        started("task-b").contains("--model sonnet"),
+        "{}",
+        started("task-b")
+    );
+    std::fs::remove_dir_all(&marks).ok();
 }

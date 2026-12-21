@@ -118,6 +118,7 @@ while IFS= read -r line; do
             *'+by one'*'+by two'*) say review "Both changes are present."; done_turn ;;
             *) exit 5 ;;
           esac ;;
+        tabler) say review "Looked.\n\n| # | Severity | Location | Finding | Impact |\n|---|---|---|---|---|\n| 1 | high | README.md:1 | First. | Bad. |\n| 2 | low | README.md:2 | Second. | Mild. |\n\nCould not run it."; done_turn ;;
         spoiler) echo half > README.md; echo junk > junk.txt; exit 3 ;;
         idler) say i "Looked, and left it."; done_turn ;;
         askedit) edit edit-in "$PWD/edited.txt" ;;
@@ -231,6 +232,7 @@ fn settings(runs: PathBuf) -> Settings {
         "slow",
         "integrator",
         "reviewer",
+        "tabler",
         "spoiler",
         "idler",
         "askedit",
@@ -240,7 +242,6 @@ fn settings(runs: PathBuf) -> Settings {
     .map(|id| model(Provider::Claude, id))
     .to_vec();
     Settings {
-        review: false,
         setup,
         claude: Known::Models(claude),
         ollama: Known::Models(vec![model(Provider::Ollama, "qwen")]),
@@ -1321,7 +1322,6 @@ fn review_checks_the_integrated_patch_before_offering_apply() {
     };
     let shared = shared("review");
     let mut setup = integrated_by(shared.join("runs"), "integrator", None);
-    setup.review = true;
     setup.setup.set(
         Work::Review,
         Which::Default,
@@ -1342,6 +1342,18 @@ fn review_checks_the_integrated_patch_before_offering_apply() {
         event, Event::Said { block, text }
             if block == "plan1-review-findings" && text.contains("Both changes are present.")
     )).expect("findings from the fallback reviewer");
+    let block = said(&events, "plan1-review-findings");
+    assert!(
+        block.starts_with("**Review**\n\n| # | Severity |"),
+        "{block}"
+    );
+    let note =
+        "| — | — | — | The reviewer did not answer in the table format; its report follows. | — |";
+    assert!(
+        block.contains(&format!("{note}\n\nBoth changes are present.")),
+        "{block}"
+    );
+    assert_eq!(changes(&events).findings, 1);
     let offer = events
         .iter()
         .position(|event| matches!(event, Event::Changed(_)))
@@ -1355,6 +1367,60 @@ fn review_checks_the_integrated_patch_before_offering_apply() {
         std::fs::read_to_string(repo.join("README.md")).unwrap(),
         "hi\n"
     );
+}
+
+#[test]
+fn a_review_in_a_table_is_counted() {
+    let Some(repo) = repo("run-review-table", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("review-table");
+    let mut setup = integrated_by(shared.join("runs"), "integrator", None);
+    setup.setup.set(
+        Work::Review,
+        Which::Default,
+        Slot::Model(pick(Provider::Claude, "tabler")),
+    );
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, setup);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    let block = said(&events, "plan1-review-findings");
+    assert!(block.starts_with("**Review**\n\n"), "{block}");
+    assert!(block.contains(crate::review::TABLE_HEADER), "{block}");
+    assert!(
+        !block.contains("did not answer in the table format"),
+        "{block}"
+    );
+    assert!(block.contains("Could not run it."), "{block}");
+    assert_eq!(changes(&events).findings, 2);
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_run_reviews_without_the_switch_and_says_when_no_model_is_set() {
+    let Some(repo) = repo("run-review-none", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("review-none");
+    let setup = integrated_by(shared.join("runs"), "integrator", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, setup);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    let block = said(&events, "plan1-review-findings");
+    assert!(block.contains("No model is set for Review"), "{block}");
+    assert_eq!(
+        events
+            .iter()
+            .filter(|event| matches!(event, Event::Said { block, .. } if block == "plan1-review-findings"))
+            .count(),
+        1
+    );
+    assert_eq!(changes(&events).findings, 0);
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
 }
 
 #[test]

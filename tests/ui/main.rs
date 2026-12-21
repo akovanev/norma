@@ -489,6 +489,11 @@ fn main() {
             "assistant: what the orchestrator's run changed, applied and discarded",
             orchestrating::changes_applied_and_discarded,
         ),
+        #[cfg(unix)]
+        (
+            "assistant: a task's model chosen on the orchestrator's plan card (orchestrating)",
+            orchestrating::a_tasks_model_edited,
+        ),
         (
             "assistant: links to files, lines and names in the code",
             assistant::links,

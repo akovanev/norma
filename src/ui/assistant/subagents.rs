@@ -97,24 +97,15 @@ impl AssistantPanel {
         chat: &Chat,
         cx: &mut Context<Self>,
     ) -> Option<Stateful<Div>> {
-        let orchestration = chat.provider == Provider::Orchestrator && chat.agent_of.is_none();
-        if !orchestration && !self.has_subagents_switch(chat) {
+        // A run of the orchestrator always reviews: no switch there.
+        if !self.has_subagents_switch(chat) {
             return None;
         }
         let on = chat.review;
-        let hint = match (orchestration, on) {
-            (true, true) => {
-                "Review is on. Review the combined changes before Apply. Click to turn off."
-            }
-            (true, false) => {
-                "Review is off. Click to review the next run’s combined changes before Apply."
-            }
-            (false, true) => {
-                "Review is on. Ask norma-review to inspect code changes and append its findings. Click to turn off."
-            }
-            (false, false) => {
-                "Review is off. Click to ask norma-review for an independent review after code changes."
-            }
+        let hint = if on {
+            "Review is on. Ask norma-review to inspect code changes and append its findings. Click to turn off."
+        } else {
+            "Review is off. Click to ask norma-review for an independent review after code changes."
         };
         Some(composer_toggle(
             "assistant-review",

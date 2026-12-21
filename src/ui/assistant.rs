@@ -40,10 +40,11 @@ use std::{
 };
 
 use gpui::{
-    Anchor, AnyElement, App, ClickEvent, ClipboardItem, Context, Div, ElementId, EventEmitter,
-    FocusHandle, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState, MouseButton,
-    MouseDownEvent, ObjectFit, Pixels, Point, ScrollEvent, SharedString, Stateful, Task,
-    UniformListScrollHandle, Window, anchored, deferred, div, img, list, prelude::*, px, relative,
+    Anchor, AnyElement, App, Bounds, ClickEvent, ClipboardItem, Context, Div, ElementId,
+    EventEmitter, FocusHandle, FollowMode, FontWeight, HighlightStyle, ListAlignment, ListState,
+    MouseButton, MouseDownEvent, ObjectFit, Pixels, Point, ScrollEvent, SharedString, Stateful,
+    Task, UniformListScrollHandle, Window, anchored, canvas, deferred, div, img, list, prelude::*,
+    px, relative,
 };
 
 pub use self::agents::{
@@ -116,6 +117,11 @@ use crate::{
 const ORCHESTRATOR_NOT_ASKED: &str = "Nothing the orchestrator hands work to may be started here.";
 /// The longest name of a tab, in characters: the start of what was first
 /// said in its conversation.
+/// The notice over the message once Apply or Discard turned the
+/// orchestrator off.
+const DEACTIVATED: &str = "Orchestrator deactivated";
+/// What the empty message says after an Apply that left review findings.
+const FIX_HINT: &str = "Fix review findings";
 const LONGEST_TITLE: usize = 32;
 /// How many lines of what a tool was given, and of what it answered, are
 /// drawn; the rest is counted.
@@ -380,6 +386,14 @@ struct Chat {
     composing: Option<Range<usize>>,
     /// Why the last message was not sent.
     refused: Option<SharedString>,
+    /// The orchestrator was turned off by Apply or Discard: a notice over
+    /// the message says so until it is dismissed, a message is sent, the
+    /// provider or model changes, or the orchestrator is chosen again.
+    /// Never kept.
+    deactivated: bool,
+    /// An Apply left review findings: the empty message says to fix them.
+    /// Cleared as `deactivated` is. Never kept.
+    fix_hint: bool,
     /// The row chosen in the menu of commands, and whether it was put
     /// away.
     suggesting: Suggesting,
@@ -538,6 +552,11 @@ pub struct AssistantPanel {
     spots: Spots,
     /// Where the buttons of a plan's card were painted (`plan.rs`).
     plan_buttons: plan::PlanButtons,
+    /// Where each task's Edit on the plan card was painted last.
+    plan_edit_buttons: plan::EditButtons,
+    /// Where the × of the notice that the orchestrator was turned off was
+    /// painted last.
+    deactivated_button: Rc<RefCell<Option<Bounds<Pixels>>>>,
     /// Where runs of the orchestrator keep their copies, once `main.rs`
     /// says (`use_runs`).
     runs: Option<PathBuf>,
@@ -637,6 +656,8 @@ impl AssistantPanel {
             selecting_text: false,
             spots: Spots::default(),
             plan_buttons: plan::PlanButtons::default(),
+            plan_edit_buttons: plan::EditButtons::default(),
+            deactivated_button: Rc::default(),
             runs: None,
             applying: None,
             store: None,
@@ -708,6 +729,8 @@ impl AssistantPanel {
             layout: Rc::default(),
             composing: None,
             refused: None,
+            deactivated: false,
+            fix_hint: false,
             suggesting: Suggesting::default(),
             status_at: None,
             selection: None,
@@ -1039,10 +1062,42 @@ impl AssistantPanel {
 
     /// What the field of the conversation `id` says while it is empty.
     fn hint_of(&self, id: ChatId) -> SharedString {
-        let provider = self
-            .index_of(id)
-            .map_or(Provider::Claude, |index| self.chats[index].provider);
+        let index = self.index_of(id);
+        if index.is_some_and(|index| self.chats[index].fix_hint) {
+            return FIX_HINT.into();
+        }
+        let provider = index.map_or(Provider::Claude, |index| self.chats[index].provider);
         format!("Ask {}…", provider.name()).into()
+    }
+
+    /// What the empty message of the conversation shown says, for tests.
+    pub fn message_hint(&self) -> String {
+        self.hint_of(self.shown().map_or(ChatId(0), |chat| chat.id))
+            .to_string()
+    }
+
+    /// The notice that the orchestrator was turned off, if the
+    /// conversation shown has it, for tests.
+    pub fn deactivated_notice(&self) -> Option<String> {
+        self.shown()?.deactivated.then(|| DEACTIVATED.to_string())
+    }
+
+    /// The middle of the × of that notice, where it was painted last, if
+    /// it is drawn, for tests.
+    pub fn deactivated_button(&self) -> Option<(f32, f32)> {
+        self.shown()?.deactivated.then_some(())?;
+        let bounds = (*self.deactivated_button.borrow())?;
+        let center = bounds.center();
+        Some((f32::from(center.x), f32::from(center.y)))
+    }
+
+    /// Puts the notice that the orchestrator was turned off away, as its
+    /// × does, for tests.
+    pub fn dismiss_deactivated(&mut self, cx: &mut Context<Self>) {
+        if let Some(chat) = self.shown_mut() {
+            chat.deactivated = false;
+            cx.notify();
+        }
     }
 
     // ---- Showing, opening and closing ----
@@ -1322,6 +1377,8 @@ impl AssistantPanel {
         chat.suggesting = Suggesting::default();
         chat.composing = None;
         chat.refused = None;
+        chat.deactivated = false;
+        chat.fix_hint = false;
         if chat.title.is_none() {
             chat.title = Some(match chat.files.first() {
                 _ if !text.is_empty() => title_of(&text).into(),
@@ -1602,10 +1659,7 @@ impl AssistantPanel {
             }
             // A plan, which waits on its card over the message.
             Event::Planned(proposal) => {
-                chat.plan = Some(plan::PlanCard {
-                    proposal,
-                    state: plan::PlanState::Waiting,
-                });
+                chat.plan = Some(plan::PlanCard::new(proposal));
             }
             Event::Started {
                 model,
@@ -2225,6 +2279,8 @@ impl AssistantPanel {
             }
             chat.model = Some(model);
             chat.refused = None;
+            chat.deactivated = false;
+            chat.fix_hint = false;
             let index = self.active;
             self.save(index, cx);
         } else if chat.parts.is_empty() && !chat.busy {
@@ -2236,6 +2292,8 @@ impl AssistantPanel {
             chat.effort = None;
             chat.model = Some(model);
             chat.refused = None;
+            chat.deactivated = false;
+            chat.fix_hint = false;
         } else {
             let chat = self.new_conversation();
             self.chats.push(chat);
@@ -3549,6 +3607,48 @@ impl AssistantPanel {
                             .child(send),
                     ),
             );
+        // That the orchestrator was turned off, just over the message,
+        // with a × that puts it away.
+        let deactivated = chat.deactivated.then(|| {
+            let spot = self.deactivated_button.clone();
+            div()
+                .px_1()
+                .flex()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .text_size(px(12.))
+                .text_color(theme.text_muted)
+                .child(DEACTIVATED)
+                .child(
+                    div()
+                        .id("deactivated-dismiss")
+                        .relative()
+                        .size(px(16.))
+                        .flex()
+                        .flex_none()
+                        .items_center()
+                        .justify_center()
+                        .rounded_md()
+                        .cursor_pointer()
+                        .hover(|style| style.bg(theme.selected))
+                        .child("×")
+                        // Where it is painted, for the test that clicks it.
+                        .child(
+                            canvas(
+                                move |bounds, _, _| {
+                                    *spot.borrow_mut() = Some(bounds);
+                                },
+                                |_, _, _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .on_click(cx.listener(|this, _: &ClickEvent, _, cx| {
+                            this.dismiss_deactivated(cx);
+                        })),
+                )
+        });
         // Why something was not taken is over the message; while nothing
         // was said yet it is under it, so the message stays where it is.
         let (over, below) = if chat.parts.is_empty() {
@@ -3566,6 +3666,7 @@ impl AssistantPanel {
             .gap_1p5()
             .children(working)
             .children(over)
+            .children(deactivated)
             .child(field)
             .children(below)
     }

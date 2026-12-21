@@ -323,6 +323,21 @@ both (`default-members`).
     (`restore_tree` to the tree noted before it) and its fallback asked,
     else what collided stays left out; a refusal (a question denied) and
     Stop undo it too, with no fallback.
+    **Every run reviews** (the old `Settings::review` switch is gone, and
+    the chat has none for the orchestrator): the patch put together is
+    read by a reviewer (the route of `Work::Review`, agent
+    `planN-review`) told `review::INSTRUCTIONS` and
+    `review::TABLE_INSTRUCTIONS`, and exactly one block
+    `planN-review-findings` is said before `Event::Changed`, whatever
+    way the review ended: the reviewer's own table (`review::TABLE_HEADER`:
+    `# | Severity | Location | Finding | Impact`), or a one-row status
+    table (`review::status_table`: nothing changed, no Review model, an
+    unreadable diff, a failed or denied reviewer, Stop), or, where the
+    reviewer's words have no table, a row saying it did not answer in
+    that format followed by its words. `review::findings` counts the
+    rows of the last table whose severity is not none (`—`, `-`,
+    empty), a reply with no table counts one, a status table none;
+    that count is `Changes::findings`.
     Then the changes are said as `Event::Changed` and the turn ends; the copies are kept until another plan, `discard` or the
     session's end. **A worker on a model of Ollama's that takes longer
     than the setup gives it has failed** (`time_out`, "It took more
@@ -1855,6 +1870,16 @@ both (`default-members`).
   each task with its kind and the models it would be asked on, and the
   files two tasks side by side both name; Run (`run_plan`) and Cancel
   (`cancel_plan`, which stops the session's proposed plan and says so).
+  **Each task row has an Edit button** at its right end (shown under the
+  mouse, and while that task is edited; its place is noted apart from
+  the card's buttons, `plan_edit_buttons`, `plan_task_edit_button`):
+  under the row an editor lists "As the setup says" and each listed
+  provider's models (the rows of the setup sheet's menu,
+  `providers_rows`), five rows tall and scrolling, with Cancel and Save.
+  Save keeps the choice in `PlanCard::chosen` (by the task's id) and
+  works that task's route again, so the card shows what will run; Cancel,
+  and Run with an edit not saved, keep nothing. Run hands `chosen` to
+  `Session::run`, and it is the first model that task is asked on.
   A message sent meanwhile is a new plan, and the card goes. Once Run
   is clicked the card is not drawn; a run that could not begin (no
   repository: its turn fails) leaves it waiting again, any other end
@@ -1885,7 +1910,23 @@ both (`default-members`).
   and its unsaved text stays; so does that of a file typed in while
   the changes were applied (its revision moved), which is not read
   again. The buttons are clicked where they were
-  painted (`changes_button`).
+  painted (`changes_button`). **Apply (once `applied` has said what came
+  of it) and Discard turn the orchestrator off in place**
+  (`leave_orchestrator`, which `choose_orchestrator` turning it off
+  shares, on the chat at the index asked, which Apply's need not be the
+  one shown): the session goes, so the conversation is Claude Code's
+  again (the first provider there is where it is missing), and the next
+  message carries what was said, the Review block too
+  (`Chat::carries_earlier`); no SWITCHED note, since the run's own note
+  is the last. `Chat::deactivated` then draws a notice "Orchestrator
+  deactivated" just over the message (`render_composer`), with a × that
+  clears it (`dismiss_deactivated`; its painted place,
+  `deactivated_button`, is what the test clicks): typing does not clear
+  it, sending a message, a change of provider or model and choosing the
+  orchestrator again do. After an Apply whose `Changes::findings` was
+  over 0, `Chat::fix_hint` makes the empty message say the grey
+  placeholder "Fix review findings" (`hint_of`, `message_hint`) until
+  the same things clear it. Neither is kept.
 - **What can be done to a server is on its row** (`Server::changes`,
   each button `SERVER_BUTTON_WIDTH` wide, clicked by position in
   `tests/ui/servers.rs`, `click_row_button`): Connect for one turned
@@ -2857,6 +2898,14 @@ The first click of a double click follows the link. The model chosen, the panel'
   message, not given as the provider's own history; the planner is sent
   it again with every plan, which costs tokens each time. Only tried
   against the stand-in, in the headless window.
+  The review's table is only asked of the model: a reviewer that ignores
+  it is wrapped (its words under a row that says so, counted as one
+  finding), and a table whose severities are read wrongly counts wrongly.
+  The plan card's Edit sets only a model, no effort (the editor has no
+  second step), and picking a row there was only done through `draft_task_model`; the Edit button,
+  the notice, the hint and Apply or Discard turning the orchestrator off
+  were only seen in the headless window, in the dark colours, against the
+  stand-ins.
 - Export: only what was asked and answered, with no date and no name
   of the model. Pictures are not exported (a message of pictures alone
   is "(a picture)"; pictures said with words are left out without a

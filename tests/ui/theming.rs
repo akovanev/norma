@@ -9,7 +9,7 @@ use norma::{
         settings::{self, Settings, ThemeChoice},
     },
     ui::{
-        assistant::{AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, HISTORY_HEADING_HEIGHT},
+        assistant::{AGENTS_BOTTOM as UNDER_AGENTS, AGENTS_HEADING_HEIGHT, HISTORY_HEADING_HEIGHT},
         layout,
         settings::{SizeOf, THEMES, sessions_height},
         sidebar::SidebarView,
@@ -303,7 +303,7 @@ fn size_of(ui: &mut Ui, of: SizeOf) -> u32 {
 const SESSIONS_TOP: f32 = 28. + 30. + 8.;
 /// The bottom of the window, which the agents under the sessions end
 /// above, with their padding.
-const AGENTS_BOTTOM: f32 = 560. - AGENTS_BOTTOM_PADDING;
+const AGENTS_BOTTOM: f32 = 560. - UNDER_AGENTS;
 
 /// The sizes of the text of the sidebar and of the sessions are chosen in
 /// Settings, each on its own, and kept beside the rest; the rows grow with

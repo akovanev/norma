@@ -23,11 +23,12 @@ use norma::{
         orchestration::{Pick, Slot, Store, Which, Work},
     },
     ui::assistant::{
-        AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH,
+        AGENTS_BOTTOM, AGENTS_HEADING_HEIGHT, AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH,
         AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT, CLAUDE_AGENT_ROW_HEIGHT,
-        MENU_ROW_HEIGHT, MINUTES_WIDTH, ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT,
-        ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH,
-        SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH, WORK_ROW_HEIGHT,
+        ENTRY_LINE_HEIGHT, MENU_ROW_HEIGHT, MINUTES_WIDTH, ORCHESTRATION_COLUMNS_HEIGHT,
+        ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT,
+        RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH, SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
+        WORK_ROW_HEIGHT,
     },
 };
 
@@ -203,16 +204,16 @@ pub fn set_up() {
         ui.assistant(|assistant, _, _| assistant.orchestration_loaded())
     });
 
-    // The row under MCP SERVERS, at the bottom of the list of sessions,
-    // over the line and Agents, opens the sheet.
+    // The row under MCP SERVERS and a line, at the bottom of the list of
+    // sessions, over the line and Agents, opens the sheet.
     ui.action(ToggleSessions);
     ui.screenshot("the-row");
     ui.click(
         60.,
         WINDOW_HEIGHT
-            - AGENTS_BOTTOM_PADDING
+            - AGENTS_BOTTOM
             - AGENTS_HEADING_HEIGHT
-            - 9.
+            - ENTRY_LINE_HEIGHT
             - ORCHESTRATION_ENTRY_HEIGHT / 2.,
     );
     ui.action(ToggleSessions);
@@ -220,29 +221,30 @@ pub fn set_up() {
     ui.wait_until("the models", |ui| {
         ui.assistant(|assistant, _, _| assistant.models_are_settled())
     });
+    // Every place starts with no model; what was kept stands.
     assert_eq!(
         rows(&mut ui).unwrap(),
         [
-            "Planner · Opus 5.5 · Sonnet 5.5",
-            "Simple tasks · gone (not there) · Haiku 5.5",
-            "Looking only · Haiku 5.5 · Sonnet 5.5",
-            "Medium tasks · Sonnet 5.5 · Opus 5.5",
-            "Hard tasks · Opus 5.5 · none",
-            "Integrator · Opus 5.5 · Sonnet 5.5",
-            "Review · Opus 5.5 · Sonnet 5.5",
+            "Planner · none · none",
+            "Simple tasks · gone (not there) · none",
+            "Looking only · none · none",
+            "Medium tasks · none · none",
+            "Hard tasks · none · none",
+            "Integrator · none · none",
+            "Review · none · none",
         ]
     );
     assert_eq!(at_once(&mut ui), Some((3, 1)));
     ui.screenshot("sheet");
 
-    // The menu of a default: Norma's own choice, then each provider's
-    // models. A local model is chosen for the simple tasks.
+    // The menu of a default: None, then each provider's models. A local
+    // model is chosen for the simple tasks.
     let (x, y) = place(Work::Simple, Which::Default);
     ui.click(x, y);
     assert_eq!(
         menu(&mut ui).unwrap(),
         [
-            "Norma's choice · llama3.2:3b",
+            "None",
             "Claude Code",
             "Default (recommended)",
             "Opus 5.5",
@@ -260,17 +262,17 @@ pub fn set_up() {
     assert!(menu(&mut ui).is_some());
     ui.click(x + 60., y + 1. + 4. + MENU_ROW_HEIGHT * 9.5);
     assert_eq!(menu(&mut ui), None);
-    assert_eq!(rows(&mut ui).unwrap()[1], "Simple tasks · qwen · Haiku 5.5");
+    assert_eq!(rows(&mut ui).unwrap()[1], "Simple tasks · qwen · none");
 
-    // A fallback can be none.
-    choose(&mut ui, Work::Planner, Which::Fallback, 1);
-    assert_eq!(rows(&mut ui).unwrap()[0], "Planner · Opus 5.5 · none");
+    // A fallback's menu is the same: None, then the models. Sonnet, then
+    // none again.
+    choose(&mut ui, Work::Planner, Which::Fallback, 5);
+    assert_eq!(rows(&mut ui).unwrap()[0], "Planner · none · Sonnet 5.5");
+    choose(&mut ui, Work::Planner, Which::Fallback, 0);
+    assert_eq!(rows(&mut ui).unwrap()[0], "Planner · none · none");
     // And any model of either provider can go in any place, Fable too.
     choose(&mut ui, Work::Look, Which::Default, 4);
-    assert_eq!(
-        rows(&mut ui).unwrap()[2],
-        "Looking only · Fable 5.2 · Sonnet 5.5"
-    );
+    assert_eq!(rows(&mut ui).unwrap()[2], "Looking only · Fable 5.2 · none");
 
     // Escape puts the menu away first, then the sheet.
     let (x, y) = place(Work::Look, Which::Fallback);
@@ -287,10 +289,7 @@ pub fn set_up() {
         SHEET_TOP + ORCHESTRATION_HEAD_HEIGHT / 2.,
     );
     assert_eq!(menu(&mut ui), None);
-    assert_eq!(
-        rows(&mut ui).unwrap()[2],
-        "Looking only · Fable 5.2 · Sonnet 5.5"
-    );
+    assert_eq!(rows(&mut ui).unwrap()[2], "Looking only · Fable 5.2 · none");
 
     // How many run at once, from one to eight: Ollama's − does nothing
     // at one.
@@ -360,22 +359,14 @@ pub fn set_up() {
         None
     );
 
-    // Reset to defaults puts back what Norma starts with, which follows
-    // what is offered: Ollama's first model (by name) for the simple
-    // tasks.
+    // Reset to defaults puts every place back to none.
     let (x, y) = reset();
     ui.click(x, y);
-    assert_eq!(
-        rows(&mut ui).unwrap(),
-        [
-            "Planner · Opus 5.5 · Sonnet 5.5",
-            "Simple tasks · llama3.2:3b · Haiku 5.5",
-            "Looking only · Haiku 5.5 · Sonnet 5.5",
-            "Medium tasks · Sonnet 5.5 · Opus 5.5",
-            "Hard tasks · Opus 5.5 · none",
-            "Integrator · Opus 5.5 · Sonnet 5.5",
-            "Review · Opus 5.5 · Sonnet 5.5",
-        ]
+    assert!(
+        rows(&mut ui)
+            .unwrap()
+            .iter()
+            .all(|row| row.ends_with(" · none · none")),
     );
     assert_eq!(at_once(&mut ui), Some((3, 1)));
     assert_eq!(minutes(&mut ui), Some(20));
@@ -640,7 +631,7 @@ pub fn claude_side() {
     // Back to the Norma side, as it was.
     let (x, y) = side_button(SheetSide::Norma);
     ui.click(x, y);
-    assert_eq!(rows(&mut ui).unwrap()[0], "Planner · Opus 5.5 · Sonnet 5.5");
+    assert_eq!(rows(&mut ui).unwrap()[0], "Planner · none · none");
     assert_eq!(
         ui.assistant(|assistant, _, _| assistant.norma_agent_rows()),
         None
@@ -896,7 +887,7 @@ pub fn efforts() {
     assert_eq!(
         menu(&mut ui).unwrap()[..6],
         [
-            "Norma's choice · Haiku 5.5",
+            "None",
             "Claude Code",
             "Default (recommended)",
             "Opus 5.5",
@@ -931,7 +922,7 @@ pub fn efforts() {
     assert_eq!(menu(&mut ui), None);
     assert_eq!(
         rows(&mut ui).unwrap()[2],
-        "Looking only · Opus 5.5 · high · Sonnet 5.5"
+        "Looking only · Opus 5.5 · high · none"
     );
     let high = Pick {
         provider: Provider::Claude,
@@ -966,7 +957,7 @@ pub fn efforts() {
     assert_eq!(menu(&mut ui), None);
     assert_eq!(
         rows(&mut ui).unwrap()[2],
-        "Looking only · Sonnet 5.5 · Sonnet 5.5"
+        "Looking only · Sonnet 5.5 · none"
     );
 
     // A subagent of Claude Code's is offered only the levels Claude

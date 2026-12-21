@@ -29,6 +29,9 @@ pub(crate) const CROSS: &str = "icons/cross.svg";
 /// Before the name of a tab that shows what an agent the model started
 /// said and did.
 pub(crate) const SUBAGENT: &str = "icons/subagent.svg";
+/// Norma's own mark, the four stars of its constellation joined as the
+/// app's icon has them: before the row that opens the profile.
+pub(crate) const NORMA: &str = "icons/norma.svg";
 /// What shows the conversations kept, and what hides or shows the
 /// sidebar, the panel under the text and the assistant: the part of the
 /// window is filled in while it is shown, and only outlined (`_OFF`)
@@ -72,6 +75,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "check",
     "cross",
     "subagent",
+    "norma",
     "export",
     "panel-left",
     "panel-left-off",
@@ -170,7 +174,7 @@ mod tests {
             .chain([EXPORT, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
             .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF, PANEL_RIGHT_OFF])
             .chain([PANEL_CENTER, PANEL_CENTER_OFF])
-            .chain([CHECK, CROSS, SUBAGENT]);
+            .chain([CHECK, CROSS, SUBAGENT, NORMA]);
         for path in paths {
             let bytes = Assets.load(path).unwrap();
             let bytes = bytes.unwrap_or_else(|| panic!("no icon called {path}"));

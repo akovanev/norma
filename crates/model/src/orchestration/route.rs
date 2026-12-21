@@ -59,7 +59,7 @@ pub fn route(
         }
         chosen => chosen,
     };
-    let default = setup.resolve(work, Which::Default, claude, ollama, codex);
+    let default = setup.resolve(work, Which::Default);
     let first = match chosen {
         // A choice that says no effort, of the default's model (the
         // conversation's planner, named by its id alone), thinks as the
@@ -75,7 +75,7 @@ pub fn route(
         Some(pick) => Some(pick.clone()),
         None => default,
     };
-    let then = setup.resolve(work, Which::Fallback, claude, ollama, codex);
+    let then = setup.resolve(work, Which::Fallback);
     for pick in [first, then].into_iter().flatten() {
         let known = route
             .tries
@@ -131,9 +131,55 @@ mod tests {
         picks.iter().map(|pick| pick.name.as_str()).collect()
     }
 
+    /// A setup with a model in each place (every place starts with
+    /// none): Claude Code's, and Ollama's for simple work.
+    fn set_up() -> Setup {
+        let (claude, ollama) = (claude(), ollama());
+        let [opus, _, sonnet, haiku] = [0, 1, 2, 3].map(|at| Some(Pick::of(&claude[at])));
+        let qwen = Some(Pick::of(&ollama[0]));
+        let mut setup = Setup::default();
+        for (work, default, fallback) in [
+            (Work::Planner, &opus, &sonnet),
+            (Work::Simple, &qwen, &haiku),
+            (Work::Look, &haiku, &sonnet),
+            (Work::Medium, &sonnet, &opus),
+            (Work::Hard, &opus, &None),
+            (Work::Integrator, &opus, &sonnet),
+            (Work::Review, &opus, &sonnet),
+        ] {
+            for (which, pick) in [(Which::Default, default), (Which::Fallback, fallback)] {
+                if let Some(pick) = pick {
+                    setup.set(work, which, Slot::Model(pick.clone()));
+                }
+            }
+        }
+        setup
+    }
+
+    #[test]
+    fn a_setup_never_touched_asks_only_what_was_chosen() {
+        let setup = Setup::default();
+        let (claude, ollama) = (claude(), ollama());
+        let (claude, ollama) = (Offered::Known(&claude), Offered::Known(&ollama));
+        let none = route(&setup, Work::Medium, None, claude, ollama, Offered::Absent);
+        assert!(!none.can_run());
+        assert!(none.passed.is_empty());
+        // The conversation's planner is still asked.
+        let opus = Pick::of(&self::claude()[0]);
+        let planner = route(
+            &setup,
+            Work::Planner,
+            Some(&opus),
+            claude,
+            ollama,
+            Offered::Absent,
+        );
+        assert_eq!(names(&planner.tries), ["Opus 5.5"]);
+    }
+
     #[test]
     fn the_default_then_the_fallback() {
-        let setup = Setup::default();
+        let setup = set_up();
         let (claude, ollama) = (claude(), ollama());
         let (claude, ollama) = (Offered::Known(&claude), Offered::Known(&ollama));
         let simple = route(&setup, Work::Simple, None, claude, ollama, Offered::Absent);
@@ -143,14 +189,14 @@ mod tests {
         // The planner and the integrator are routed the same way.
         let planner = route(&setup, Work::Planner, None, claude, ollama, Offered::Absent);
         assert_eq!(names(&planner.tries), ["Opus 5.5", "Sonnet 5.5"]);
-        // Hard work has no fallback as Norma starts.
+        // Hard work has no fallback here.
         let hard = route(&setup, Work::Hard, None, claude, ollama, Offered::Absent);
         assert_eq!(names(&hard.tries), ["Opus 5.5"]);
     }
 
     #[test]
     fn a_tasks_own_choice_comes_first_and_its_kinds_fallback_after() {
-        let setup = Setup::default();
+        let setup = set_up();
         let (claude, ollama) = (claude(), ollama());
         let fable = Pick::of(&claude[1]);
         let medium = route(
@@ -177,7 +223,7 @@ mod tests {
 
     #[test]
     fn a_model_that_cant_be_asked_is_passed_over_at_once() {
-        let mut setup = Setup::default();
+        let mut setup = set_up();
         let (claude, ollama) = (claude(), ollama());
         let gone = Pick {
             provider: Provider::Ollama,
@@ -218,14 +264,14 @@ mod tests {
             Offered::Absent,
         );
         assert!(!nothing.can_run());
-        assert_eq!(names(&nothing.passed), ["gone", "Haiku"]);
+        assert_eq!(names(&nothing.passed), ["gone", "Haiku 5.5"]);
     }
 
     #[test]
     fn a_model_of_codexs_is_asked_where_codex_offers_it() {
         let codex = vec![model(Provider::Codex, "gpt-6", "GPT-6")];
         let (claude, ollama) = (claude(), ollama());
-        let mut setup = Setup::default();
+        let mut setup = set_up();
         setup.set(
             Work::Medium,
             Which::Default,
@@ -259,7 +305,7 @@ mod tests {
 
     #[test]
     fn a_model_not_known_yet_is_kept() {
-        let setup = Setup::default();
+        let setup = set_up();
         let look = route(
             &setup,
             Work::Look,
@@ -268,9 +314,9 @@ mod tests {
             Offered::Unknown,
             Offered::Absent,
         );
-        assert_eq!(names(&look.tries), ["Haiku", "Sonnet"]);
+        assert_eq!(names(&look.tries), ["Haiku 5.5", "Sonnet 5.5"]);
         // None set as the fallback leaves the default alone.
-        let mut alone = Setup::default();
+        let mut alone = set_up();
         alone.set(Work::Look, Which::Fallback, Slot::Nothing);
         let look = route(
             &alone,
@@ -280,18 +326,28 @@ mod tests {
             Offered::Unknown,
             Offered::Absent,
         );
-        assert_eq!(names(&look.tries), ["Haiku"]);
+        assert_eq!(names(&look.tries), ["Haiku 5.5"]);
     }
 
     #[test]
     fn a_choice_that_cant_be_asked_gives_way_to_the_default() {
-        let setup = Setup::default();
         let codex = vec![
             model(Provider::Codex, "gpt-6", "GPT-6"),
             model(Provider::Codex, "gpt-5", "GPT-5"),
         ];
+        let mut setup = Setup::default();
+        setup.set(
+            Work::Planner,
+            Which::Default,
+            Slot::Model(Pick::of(&codex[0])),
+        );
+        setup.set(
+            Work::Planner,
+            Which::Fallback,
+            Slot::Model(Pick::of(&codex[1])),
+        );
         // The conversation's model of Claude Code's plans, but Claude
-        // Code is not set up: Codex's models plan as Norma starts them.
+        // Code is not set up: Codex's models plan as the setup has them.
         let opus = Pick::of(&claude()[0]);
         let planner = route(
             &setup,
@@ -318,7 +374,7 @@ mod tests {
             }
             .with_effort(Some("high".to_string()))
         };
-        let mut setup = Setup::default();
+        let mut setup = set_up();
         setup.set(
             Work::Planner,
             Which::Default,

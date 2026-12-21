@@ -214,9 +214,7 @@ struct Choosing {
 /// A row of the menu of models.
 #[derive(Debug, Clone, PartialEq)]
 enum MenuRow {
-    /// As Norma starts the place, and the model that comes to now.
-    Start(Option<Pick>),
-    /// No model: for a fallback only.
+    /// No model: how every place starts.
     Nothing,
     Inherit,
     /// Omit a subagent.
@@ -235,11 +233,6 @@ enum MenuRow {
 impl MenuRow {
     fn label(&self) -> String {
         match self {
-            MenuRow::Start(pick) => format!(
-                "Norma's choice · {}",
-                pick.as_ref()
-                    .map_or("none found", |pick| pick.name.as_str())
-            ),
             MenuRow::Nothing => "None".to_string(),
             MenuRow::Inherit => "Inherit chat model".to_string(),
             MenuRow::NotGiven => "Not given".to_string(),
@@ -258,8 +251,9 @@ impl MenuRow {
     /// note.
     fn slot(&self) -> Option<Slot> {
         match self {
-            MenuRow::Start(_) | MenuRow::Inherit => Some(Slot::Start),
-            MenuRow::Nothing | MenuRow::NotGiven => Some(Slot::Nothing),
+            // A place of a run holds none as it starts.
+            MenuRow::Nothing | MenuRow::Inherit => Some(Slot::Start),
+            MenuRow::NotGiven => Some(Slot::Nothing),
             MenuRow::Model(model) => Some(Slot::Model(Pick::of(model))),
             MenuRow::Effort(pick) => Some(Slot::Model(pick.clone())),
             MenuRow::Heading(_) | MenuRow::Note(_) | MenuRow::Title(_) => None,
@@ -735,6 +729,7 @@ impl AssistantPanel {
         };
         self.menu = None;
         self.servers = None;
+        self.profile = None;
         self.search = None;
         self.orchestration = Some(OrchestrationSheet {
             chat,
@@ -803,7 +798,7 @@ impl AssistantPanel {
         let ollama = self.offered_of(Provider::Ollama, &self.ollama);
         let codex = self.codex_offered();
         let setup = &self.orchestration_kept.setup;
-        match setup.resolve(work, which, claude, ollama, codex) {
+        match setup.resolve(work, which) {
             Some(pick) => {
                 let there = is_offered(&pick, claude, ollama, codex).unwrap_or(true);
                 (pick.label(), there)
@@ -860,28 +855,13 @@ impl AssistantPanel {
             .collect()
     }
 
-    /// The rows of the menu of models for a place: as Norma starts it,
-    /// None for a fallback, then each provider's models or why it has
-    /// none.
+    /// The rows of the menu of models for a place: None, then each
+    /// provider's models or why it has none.
     fn menu_rows_for(&self, work: Work, which: Option<Which>) -> Vec<MenuRow> {
-        let Some(which) = which else {
+        if which.is_none() {
             return self.agent_menu_rows(work);
-        };
-        let start = {
-            let mut setup = self.orchestration_kept.setup.clone();
-            setup.set(work, which, Slot::Start);
-            setup.resolve(
-                work,
-                which,
-                self.offered_of(Provider::Claude, &self.claude),
-                self.offered_of(Provider::Ollama, &self.ollama),
-                self.codex_offered(),
-            )
-        };
-        let mut rows = vec![MenuRow::Start(start)];
-        if which == Which::Fallback {
-            rows.push(MenuRow::Nothing);
         }
+        let mut rows = vec![MenuRow::Nothing];
         // By the providers' names: Claude Code, Codex (only where it may
         // be asked), Ollama.
         for provider in Provider::CHAT {
@@ -1869,8 +1849,7 @@ impl AssistantPanel {
     }
 
     /// The rows of the models a provider offers, as its side of the sheet
-    /// lists them: each name with its note, and the levels of effort it
-    /// takes. Claude Code's `default` and older models are left out.
+    /// lists them: each name with its note. Claude Code's `default` and older models are left out.
     fn render_offered_models(&self, offers: Option<&Offers>) -> Vec<AnyElement> {
         let theme = theme();
         let listed: Vec<&Model> = match offers {
@@ -1915,15 +1894,6 @@ impl AssistantPanel {
                                     .text_color(theme.text_muted)
                                     .child(SharedString::from(model.note.clone())),
                             ),
-                    )
-                    .child(
-                        div()
-                            .flex_none()
-                            .max_w(px(230.))
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(theme.text_muted)
-                            .child(SharedString::from(model.efforts.join(" · "))),
                     )
                     .into_any_element()
             })

@@ -21,6 +21,7 @@ mod orchestration;
 mod pictures;
 mod plan;
 mod presence;
+mod profile;
 mod search;
 mod selection;
 mod servers;
@@ -44,7 +45,10 @@ use gpui::{
     UniformListScrollHandle, Window, anchored, deferred, div, img, list, prelude::*, px, relative,
 };
 
-pub use self::agents::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT};
+pub use self::agents::{
+    AGENT_ROW_HEIGHT, AGENTS_BOTTOM, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT,
+    ENTRY_LINE_HEIGHT,
+};
 pub use self::commands::COMMAND_ROWS;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 pub use self::orchestration::{
@@ -53,6 +57,10 @@ pub use self::orchestration::{
     ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT,
     RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH, SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
     WORK_ROW_HEIGHT,
+};
+pub use self::profile::{
+    PROFILE_ENTRY_HEIGHT, PROFILE_HEAD_HEIGHT, PROFILE_INTRO_HEIGHT, PROFILE_LINE_HEIGHT,
+    PROFILE_ROW_HEIGHT, ProfileRow, Standing,
 };
 pub use self::servers::{
     SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ENTRY_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
@@ -126,6 +134,9 @@ pub const ATTACHED_SIZE: f32 = 48.;
 pub const ATTACHED_REMOVE_SIZE: f32 = 16.;
 /// What is said of Ollama where only `main.rs` may ask the real one.
 const OLLAMA_NOT_ASKED: &str = "Ollama is not running.";
+/// What the menu of models says after the name of a provider the user
+/// is known not to be signed in to.
+const SIGNED_OUT: &str = "signed out · see Profile";
 
 /// What the panel tells whoever is listening.
 pub enum AssistantEvent {
@@ -489,6 +500,16 @@ pub struct AssistantPanel {
     /// with where it is kept.
     orchestration: Option<orchestration::OrchestrationSheet>,
     orchestration_focus: FocusHandle,
+    /// The profile, open over the assistant (`profile.rs`), the keyboard
+    /// focus it takes, and whether the user is signed in to each
+    /// provider that has an account, as far as is known: asked of their
+    /// programs only where `installed`, or said by a test. Not known is
+    /// taken as signed in.
+    profile: Option<profile::ProfileSheet>,
+    profile_focus: FocusHandle,
+    accounts: crate::model::agent::account::Accounts,
+    /// The programs are being asked whether they are signed in.
+    asking_accounts: bool,
     orchestration_kept: orchestration::SetupKept,
     /// Where the user's own subagents of Claude Code are
     /// (`~/.claude/agents`), listed on the sheet's Claude Code side. Only
@@ -591,6 +612,10 @@ impl AssistantPanel {
             pending_reveal: None,
             orchestration: None,
             orchestration_focus: cx.focus_handle(),
+            profile: None,
+            profile_focus: cx.focus_handle(),
+            accounts: Default::default(),
+            asking_accounts: false,
             orchestration_kept: orchestration::SetupKept::default(),
             user_agents: None,
             selecting: false,
@@ -925,6 +950,7 @@ impl AssistantPanel {
     pub fn use_installed(&mut self, cx: &mut Context<Self>) {
         self.installed = true;
         self.look_for_providers(cx);
+        self.look_for_accounts(cx);
     }
 
     /// Runs `program` with `arguments` as Claude Code from now on.
@@ -2094,8 +2120,10 @@ impl AssistantPanel {
     /// Code and Codex once, Ollama each time, as it may have been started
     /// since.
     fn ask_models(&mut self, cx: &mut Context<Self>) {
-        // What was missing may have been set up since.
+        // What was missing may have been set up since, or signed in to
+        // or out of.
         self.look_again(cx);
+        self.look_for_accounts(cx);
         if matches!(self.claude, Offers::Unknown | Offers::Failed(_)) {
             self.ask_claude(cx);
         }
@@ -3653,6 +3681,15 @@ impl AssistantPanel {
                         .font_weight(FontWeight::BOLD)
                         .text_color(theme.text_muted)
                         .child(provider.name())
+                        // Its models are still listed, but it will not
+                        // answer until the user signs in.
+                        .children(self.signed_out(provider).then(|| {
+                            div()
+                                .ml_2()
+                                .font_weight(FontWeight::NORMAL)
+                                .text_color(theme.warning)
+                                .child(SIGNED_OUT)
+                        }))
                         .into_any_element(),
                     MenuRow::Note(note) => div()
                         .px_3()
@@ -3681,6 +3718,7 @@ impl AssistantPanel {
                         .into_any_element(),
                     MenuRow::Model(model) => {
                         let ticked = current(&model);
+                        let out = self.signed_out(model.provider);
                         let (name, note) = (
                             SharedString::from(model.name.clone()),
                             SharedString::from(model.note.clone()),
@@ -3704,7 +3742,17 @@ impl AssistantPanel {
                             } else {
                                 ""
                             }))
-                            .child(div().flex_none().child(name))
+                            .child(
+                                div()
+                                    .flex_none()
+                                    .when(out, |name| {
+                                        name.text_color(theme.text_muted)
+                                            .group_hover(group.clone(), |style| {
+                                                style.text_color(theme.on_accent)
+                                            })
+                                    })
+                                    .child(name),
+                            )
                             .child(
                                 div()
                                     .flex_1()
@@ -3760,6 +3808,7 @@ impl Render for AssistantPanel {
         self.drop_stale_search();
         self.apply_pending_reveal();
         self.drop_stale_orchestration(window, cx);
+        self.drop_stale_profile(window, cx);
         self.drop_stale_agent_menu();
         let panel = div()
             .size_full()
@@ -3803,6 +3852,10 @@ impl Render for AssistantPanel {
             return panel
                 .child(self.render_orchestration(window, cx))
                 .children(menu);
+        }
+        // And the profile.
+        if self.shown_profile().is_some() {
+            return panel.child(self.render_profile(window, cx)).children(menu);
         }
         let Some(chat) = self.shown() else {
             return panel;

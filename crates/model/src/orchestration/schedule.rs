@@ -706,7 +706,23 @@ mod tests {
         ]);
         let mut setup = Setup::default();
         setup.set_at_once(Provider::Claude, 2);
-        setup.set(Work::Look, Which::Fallback, Slot::Nothing);
+        let ollama = pick(Provider::Ollama, "qwen3.6:latest");
+        setup.set(Work::Simple, Which::Default, Slot::Model(ollama));
+        setup.set(
+            Work::Simple,
+            Which::Fallback,
+            Slot::Model(Pick::of(&claude[2])),
+        );
+        setup.set(
+            Work::Hard,
+            Which::Default,
+            Slot::Model(Pick::of(&claude[0])),
+        );
+        setup.set(
+            Work::Look,
+            Which::Default,
+            Slot::Model(Pick::of(&claude[2])),
+        );
         let chosen = HashMap::from([("b".to_string(), pick(Provider::Claude, "fable"))]);
         let mut schedule = Schedule::new(
             &plan,
@@ -716,15 +732,15 @@ mod tests {
             Offered::Absent,
             Offered::Absent,
         );
-        // Ollama is not running, so it has no first model: the simple
-        // task goes to its fallback, with nothing passed over.
+        // Ollama is not running, so its model is passed over: the simple
+        // task goes to its fallback.
         let a = schedule.route("a").unwrap();
         assert_eq!(a.tries, [Pick::of(&claude[2])]);
-        assert!(a.passed.is_empty());
-        // The hard task's own choice, and no fallback, as Norma starts.
+        assert_eq!(a.passed.len(), 1);
+        // The hard task's own choice, and no fallback, as none was set.
         let b = schedule.route("b").unwrap();
         assert_eq!(b.tries, [pick(Provider::Claude, "fable")]);
-        // The look task's fallback was set to none.
+        // The look task has no fallback set.
         assert_eq!(schedule.route("c").unwrap().tries.len(), 1);
         // Two of Claude Code's at once, as set.
         assert_eq!(started(&schedule.start_ready()), ["a@haiku", "b@fable"]);

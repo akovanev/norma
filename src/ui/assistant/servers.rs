@@ -346,6 +346,7 @@ impl AssistantPanel {
         self.look_again(cx);
         self.menu = None;
         self.orchestration = None;
+        self.profile = None;
         self.search = None;
         self.servers = Some(ServersSheet {
             chat,

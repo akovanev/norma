@@ -1836,16 +1836,21 @@ fn a_workers_effort_is_the_one_its_place_was_set_to() {
 }
 
 #[test]
-fn without_claude_code_a_plan_waits_for_what_codex_offers() {
+fn without_claude_code_codex_plans_as_the_setup_says() {
     let Some(repo) = repo("run-wait", &[("README.md", "hi\n")]) else {
         return;
     };
     let shared = shared("wait");
     let plan = plan_answer(&[("lk", "look", "TASK-LOOK", &[])]);
-    // Only Codex is set up, and what it offers is not known yet; the
-    // setup is as Norma starts it.
+    // Only Codex is set up, and what it offers is not known yet: the
+    // model the setup names plans all the same.
     let mut settings = settings(shared.join("runs"));
     settings.setup = Setup::default();
+    settings.setup.set(
+        Work::Planner,
+        Which::Default,
+        Slot::Model(Pick::of(&model(Provider::Codex, "luna"))),
+    );
     settings.claude = Known::Missing;
     settings.ollama = Known::Missing;
     settings.codex = Known::Unknown;
@@ -1858,11 +1863,6 @@ fn without_claude_code_a_plan_waits_for_what_codex_offers() {
         wake.send(()).ok();
     });
     session.send("Build it.", &[]);
-    // No model can plan yet, and the turn waits rather than failing.
-    std::thread::sleep(Duration::from_millis(300));
-    assert!(!turn_ended(&session.take_events()));
-    settings.codex = Known::Models(vec![model(Provider::Codex, "luna")]);
-    session.set_run_settings(settings.clone());
     let events = wait_for(&session, &woken, turn_ended);
     assert_eq!(failure(&events), None, "{events:#?}");
     let proposal = events
@@ -1873,21 +1873,23 @@ fn without_claude_code_a_plan_waits_for_what_codex_offers() {
         })
         .unwrap_or_else(|| panic!("no plan in {events:#?}"));
     assert_eq!(proposal.plan.tasks.len(), 1);
-    // Planned by Codex's model, the setup's start without Claude Code.
     assert!(
         events.iter().any(
             |event| matches!(event, Event::AgentModel { id, model } if id == "plan1-planner" && model.contains("luna"))
         ),
         "{events:#?}"
     );
-    // With nothing there to ask at all, it says so.
-    settings.codex = Known::Missing;
+    // With no model set anywhere, it says so at once, whatever is not
+    // known yet.
+    settings.setup = Setup::default();
     session.set_run_settings(settings);
     session.send("Build it again.", &[]);
     let events = wait_for(&session, &woken, turn_ended);
-    assert_eq!(
-        failure(&events).as_deref(),
-        Some("No model can be asked to plan.")
+    assert!(
+        failure(&events)
+            .as_deref()
+            .is_some_and(|why| why.starts_with("No model can be asked to plan")),
+        "{events:#?}"
     );
     drop(session);
     cleared(&shared.join("runs"), &repo);

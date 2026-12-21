@@ -158,7 +158,6 @@ impl Run {
             next_question: 0,
             plans: 0,
             planning: None,
-            waiting: None,
             proposed: None,
             working: None,
             spending: Vec::new(),
@@ -358,9 +357,6 @@ struct Conductor {
     /// How many plans were begun: what this plan's agents are named by.
     plans: u64,
     planning: Option<Planning>,
-    /// What was asked for while no model could plan for want of knowing
-    /// what a provider offers: planned once the settings say.
-    waiting: Option<String>,
     proposed: Option<Plan>,
     working: Option<Working>,
     /// What each worker of this plan spent, in the order they ended: the
@@ -423,12 +419,7 @@ impl Conductor {
                 Command::GiveToNext(id) => self.give_to_next(&id),
                 Command::Discard => self.let_go(),
                 Command::SetModel(id) => self.planner_model = Some(id),
-                Command::Settings(settings) => {
-                    self.settings = *settings;
-                    if let Some(request) = self.waiting.clone() {
-                        self.plan(request);
-                    }
-                }
+                Command::Settings(settings) => self.settings = *settings,
                 Command::Woke(worker) => self.woke(worker),
             }
             self.time_out();
@@ -892,10 +883,7 @@ impl Conductor {
         self.let_go();
         self.proposed = None;
         self.spending.clear();
-        // Asked again once the models are known: the turn began before.
-        if self.waiting.take().is_none() {
-            self.turn_began = Instant::now();
-        }
+        self.turn_began = Instant::now();
         let chosen = self.planner_model.as_ref().map(|id| Pick {
             provider: Provider::Claude,
             id: id.clone(),
@@ -912,17 +900,12 @@ impl Conductor {
             settings.codex.offered(),
         );
         if !route.can_run() {
-            // Without Claude Code the planner is a model of another
-            // provider, which is not known until it has said what it has.
-            let unknown = [&settings.claude, &settings.ollama, &settings.codex]
-                .iter()
-                .any(|known| **known == Known::Unknown);
-            if unknown {
-                self.waiting = Some(request);
-                return;
-            }
+            // Every place starts with none: only the conversation's model
+            // or one chosen in the setup plans.
             self.plans += 1;
-            self.end_turn(Some("No model can be asked to plan.".to_string()));
+            self.end_turn(Some(
+                "No model can be asked to plan: choose one for the conversation, or for Planner in ORCHESTRATION.".to_string(),
+            ));
             return;
         }
         self.plans += 1;
@@ -1756,10 +1739,6 @@ impl Conductor {
     }
 
     fn stop(&mut self) {
-        if self.waiting.take().is_some() {
-            self.end_turn(None);
-            return;
-        }
         if self.planning.take().is_some() {
             let planners: Vec<u64> = self
                 .roles

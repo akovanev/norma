@@ -13,12 +13,12 @@ use gpui::OwnedMenuItem;
 use norma::{
     app::actions::{AddToChat, FindInChat, ToggleSessions},
     model::{
-        agent::{Provider, presence::Presence},
+        agent::{Provider, account::Signed, presence::Presence},
         orchestration::{Which, Work},
     },
     ui::assistant::{
-        AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, MenuRow, ORCHESTRATION_ENTRY_HEIGHT,
-        SERVERS_ENTRY_HEIGHT, SheetSide,
+        AGENTS_BOTTOM, AGENTS_HEADING_HEIGHT, ENTRY_LINE_HEIGHT, MenuRow,
+        ORCHESTRATION_ENTRY_HEIGHT, SERVERS_ENTRY_HEIGHT, SheetSide,
     },
 };
 
@@ -65,13 +65,16 @@ fn set(ui: &mut Ui, provider: Provider, presence: Presence) {
 }
 
 /// The rows of the list of sessions at its bottom, in a window 560 tall:
-/// MCP SERVERS over ORCHESTRATION, over the line and Agents.
+/// MCP SERVERS over a line and ORCHESTRATION, over the line and Agents.
 #[cfg(unix)]
 fn entry_y(servers: bool) -> f32 {
     let orchestration =
-        560. - AGENTS_BOTTOM_PADDING - AGENTS_HEADING_HEIGHT - 9. - ORCHESTRATION_ENTRY_HEIGHT / 2.;
+        560. - AGENTS_BOTTOM - AGENTS_HEADING_HEIGHT - 9. - ORCHESTRATION_ENTRY_HEIGHT / 2.;
     if servers {
-        orchestration - ORCHESTRATION_ENTRY_HEIGHT / 2. - SERVERS_ENTRY_HEIGHT / 2.
+        orchestration
+            - ORCHESTRATION_ENTRY_HEIGHT / 2.
+            - ENTRY_LINE_HEIGHT
+            - SERVERS_ENTRY_HEIGHT / 2.
     } else {
         orchestration
     }
@@ -121,6 +124,22 @@ pub fn one_not_set_up_is_not_offered() {
     );
     close_models(&mut ui);
 
+    // Signed out is not missing: Codex keeps its heading, which says so,
+    // and every row.
+    let rows_of =
+        |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.menu().map(|rows| rows.len()));
+    open_models(&mut ui);
+    let before = rows_of(&mut ui);
+    ui.assistant(|assistant, _, cx| assistant.set_signed(Provider::Codex, Signed::Out, cx));
+    ui.screenshot("codex-signed-out-menu");
+    assert_eq!(rows_of(&mut ui), before);
+    assert_eq!(
+        headings(&mut ui).unwrap(),
+        ["Orchestrator", "Claude Code", "Codex", "Ollama"]
+    );
+    close_models(&mut ui);
+    ui.assistant(|assistant, _, cx| assistant.set_signed(Provider::Codex, Signed::Unknown, cx));
+
     // Ollama not set up: not in the menu of models, nor the servers'
     // menu of providers, nor RUNNING AT ONCE.
     set(&mut ui, Provider::Ollama, Presence::Missing);
@@ -139,11 +158,8 @@ pub fn one_not_set_up_is_not_offered() {
     });
     let at_once = ui.assistant(|assistant, _, _| assistant.orchestration_at_once_rows());
     assert_eq!(at_once, [Provider::Claude, Provider::Codex]);
-    // Simple tasks, Ollama's as Norma starts, are Claude Code's.
-    assert_eq!(
-        rows(&mut ui).unwrap()[1],
-        "Simple tasks · Haiku 5.5 · Sonnet 5.5"
-    );
+    // Every place starts with no model, whoever is there.
+    assert_eq!(rows(&mut ui).unwrap()[1], "Simple tasks · none · none");
     // The menu of a place has no section of Ollama's.
     let (x, y) = place_of(Work::Planner, Which::Default);
     ui.click(x, y);
@@ -155,7 +171,8 @@ pub fn one_not_set_up_is_not_offered() {
     ui.key("escape");
 
     // Claude Code not set up either: the conversation, in which nothing
-    // was said, is Codex's; and Codex's models do the work.
+    // was said, is Codex's; the places still hold none, and Codex's
+    // models are offered for them.
     set(&mut ui, Provider::Claude, Presence::Missing);
     assert_eq!(
         ui.assistant(|assistant, _, _| assistant.shown_provider()),
@@ -172,13 +189,13 @@ pub fn one_not_set_up_is_not_offered() {
     assert_eq!(
         rows(&mut ui).unwrap(),
         [
-            "Planner · GPT-6-Luna · GPT-5.6-Luna",
-            "Simple tasks · GPT-6-Luna · GPT-5.6-Luna",
-            "Looking only · GPT-6-Luna · GPT-5.6-Luna",
-            "Medium tasks · GPT-6-Luna · GPT-5.6-Luna",
-            "Hard tasks · GPT-6-Luna · GPT-5.6-Luna",
-            "Integrator · GPT-6-Luna · GPT-5.6-Luna",
-            "Review · GPT-6-Luna · GPT-5.6-Luna",
+            "Planner · none · none",
+            "Simple tasks · none · none",
+            "Looking only · none · none",
+            "Medium tasks · none · none",
+            "Hard tasks · none · none",
+            "Integrator · none · none",
+            "Review · none · none",
         ]
     );
     // No Claude Code side, and only Codex's row under RUNNING AT ONCE.

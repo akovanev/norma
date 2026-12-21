@@ -29,6 +29,7 @@ mod orchestrating;
 mod orchestration;
 mod preview_scroll;
 mod previewing;
+mod profile;
 mod providers;
 mod readme;
 mod recent;
@@ -281,13 +282,17 @@ fn main() {
         ),
         #[cfg(unix)]
         (
-            "providers: one not set up is not offered, and Norma starts with what is there",
+            "providers: one not set up is not offered, and every place starts with none",
             providers::one_not_set_up_is_not_offered,
         ),
         #[cfg(unix)]
         (
             "providers: with none set up the panel says what to install",
             providers::none_set_up,
+        ),
+        (
+            "profile: the row under Agents opens a sheet that says how each provider is",
+            profile::profile_sheet,
         ),
         #[cfg(unix)]
         (

@@ -7,7 +7,7 @@
 
 use norma::model::agent::{AgentEnd, Asks, Event};
 use norma::ui::assistant::{
-    AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, MENU_ROW_HEIGHT,
+    AGENT_ROW_HEIGHT, AGENTS_BOTTOM, AGENTS_HEADING_HEIGHT, MENU_ROW_HEIGHT,
 };
 
 use crate::assistant::{
@@ -168,10 +168,7 @@ fn answered(id: &str) -> Event {
 fn agents_heading(rows: usize) -> (f32, f32) {
     (
         60.,
-        WINDOW.1
-            - AGENTS_BOTTOM_PADDING
-            - AGENT_ROW_HEIGHT * rows as f32
-            - AGENTS_HEADING_HEIGHT / 2.,
+        WINDOW.1 - AGENTS_BOTTOM - AGENT_ROW_HEIGHT * rows as f32 - AGENTS_HEADING_HEIGHT / 2.,
     )
 }
 
@@ -179,7 +176,7 @@ fn agents_heading(rows: usize) -> (f32, f32) {
 fn agent_row(index: usize, rows: usize) -> (f32, f32) {
     (
         SESSIONS_WIDTH / 2.,
-        WINDOW.1 - AGENTS_BOTTOM_PADDING - AGENT_ROW_HEIGHT * ((rows - index) as f32 - 0.5),
+        WINDOW.1 - AGENTS_BOTTOM - AGENT_ROW_HEIGHT * ((rows - index) as f32 - 0.5),
     )
 }
 

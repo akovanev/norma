@@ -194,17 +194,22 @@ nothing starts unseen.
 Every kind of work has a **default** model and a **fallback**, set by
 the user in the Orchestration sheet (decision 6):
 
-| Kind of work | Default, as Norma starts with it | Fallback, as Norma starts with it |
+Every place starts with **none**: Norma picks no model by itself. A
+run with nothing set plans only with the conversation's own model and
+has no model for its tasks until the user chooses them. A setup that
+works well, for example:
+
+| Kind of work | Default | Fallback |
 | --- | --- | --- |
 | Planner | Claude Code, opus | Claude Code, sonnet |
-| `simple` task | Ollama, the first model it has | Claude Code, haiku |
+| `simple` task | Ollama, a local model | Claude Code, haiku |
 | `look` task (reads only) | Claude Code, haiku | Claude Code, sonnet |
 | `medium` task | Claude Code, sonnet | Claude Code, opus |
 | `hard` task | Claude Code, opus | none |
 | Integrator | Claude Code, opus | Claude Code, sonnet |
 
-Any model of either provider can be put in any place, Fable too; a
-fallback may be None. `route.rs` is the one place that says which
+Any model of Claude Code, Codex or Ollama can be put in any place,
+Fable too; a default or a fallback may be None. `route.rs` is the one place that says which
 model a piece of work gets:
 
 - the model the user chose for that task on the plan card, if any;
@@ -279,7 +284,7 @@ list of sessions that opens a sheet over the assistant, a model and its
 fallback chosen from menus, kept in a file beside the settings):
 
 - **ORCHESTRATION** is a row at the bottom of the list of sessions,
-  under MCP SERVERS and over Agents (`render_agents` draws it, as it
+  under MCP SERVERS and a line, and over Agents (`render_agents` draws it, as it
   draws MCP SERVERS; as tall, through `sessions_height`). A click
   opens the sheet over the assistant, in place of what was said and of
   the message; a second click, Escape or × puts it away. Opening it

@@ -133,6 +133,7 @@ impl AssistantPanel {
         // The sheet of MCP servers asks a Claude Code in this folder.
         self.servers = None;
         self.orchestration = None;
+        self.profile = None;
         self.search = None;
         self.pending_reveal = None;
         // What was allowed was allowed while this was open, and the

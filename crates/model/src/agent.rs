@@ -14,6 +14,7 @@
 //! news; the news is taken on the caller's thread ([`Session::take_events`]).
 //! Nothing here blocks.
 
+pub mod account;
 pub mod agents;
 pub mod claude;
 pub mod codex;

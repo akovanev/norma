@@ -9,7 +9,11 @@ use std::path::Path;
 #[cfg(unix)]
 use norma::{
     app::actions::ToggleSessions,
-    ui::assistant::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM_PADDING, MENU_ROW_HEIGHT},
+    model::{
+        agent::Provider,
+        orchestration::{Pick, Slot, Which, Work},
+    },
+    ui::assistant::{AGENT_ROW_HEIGHT, AGENTS_BOTTOM, MENU_ROW_HEIGHT},
 };
 
 #[cfg(unix)]
@@ -84,6 +88,43 @@ fn click_plan(ui: &mut Ui, name: &str) {
     ui.click(at.0, at.1);
 }
 
+/// Puts a model of Claude Code's in each place of the setup, which
+/// starts with none: Opus plans, Sonnet does medium work, Opus after it.
+#[cfg(unix)]
+fn set_up_models(ui: &mut Ui) {
+    let claude = |id: &str, name: &str| {
+        Slot::Model(Pick {
+            provider: Provider::Claude,
+            id: id.to_string(),
+            name: name.to_string(),
+            effort: None,
+        })
+    };
+    let (opus, sonnet, haiku) = (
+        claude("opus", "Opus 5.5"),
+        claude("sonnet", "Sonnet 5.5"),
+        claude("haiku", "Haiku 5.5"),
+    );
+    let places = [
+        (Work::Planner, &opus, Some(&sonnet)),
+        (Work::Simple, &haiku, Some(&sonnet)),
+        (Work::Look, &haiku, Some(&sonnet)),
+        (Work::Medium, &sonnet, Some(&opus)),
+        (Work::Hard, &opus, None),
+        (Work::Integrator, &opus, Some(&sonnet)),
+        (Work::Review, &opus, Some(&sonnet)),
+    ];
+    for (work, default, fallback) in places {
+        let (default, fallback) = (default.clone(), fallback.cloned());
+        ui.assistant(move |assistant, _, cx| {
+            assistant.choose_for(work, Which::Default, default, cx);
+            if let Some(fallback) = fallback {
+                assistant.choose_for(work, Which::Fallback, fallback, cx);
+            }
+        });
+    }
+}
+
 /// Says `text` to the conversation shown, and waits for its plan.
 #[cfg(unix)]
 fn ask_for_plan(ui: &mut Ui, text: &str) -> Vec<String> {
@@ -121,6 +162,7 @@ pub fn planned_and_run() {
     });
     ui.open_folders(&[&root]);
     ui.toggle_assistant();
+    set_up_models(&mut ui);
 
     // The orchestrator is the first row of the menu of models, over the
     // providers; chosen where nothing was said, it is this conversation.
@@ -191,8 +233,7 @@ pub fn planned_and_run() {
     let rows = ui.assistant(|assistant, _, cx| assistant.agent_rows(cx));
     let at = rows.iter().position(|row| row.contains("Write a")).unwrap();
     ui.screenshot("agents");
-    let y =
-        WINDOW_HEIGHT - AGENTS_BOTTOM_PADDING - AGENT_ROW_HEIGHT * ((rows.len() - at) as f32 - 0.5);
+    let y = WINDOW_HEIGHT - AGENTS_BOTTOM - AGENT_ROW_HEIGHT * ((rows.len() - at) as f32 - 0.5);
     // In a window this narrow the sessions are 140 wide.
     // A click chooses the row; a double click opens its tab.
     ui.click(60., y);
@@ -273,7 +314,7 @@ fn agent_row(ui: &mut Ui, name: &str) -> (f32, f32) {
         .unwrap_or_else(|| panic!("no row of {name} in {rows:#?}"));
     (
         60.,
-        WINDOW_HEIGHT - AGENTS_BOTTOM_PADDING - AGENT_ROW_HEIGHT * ((rows.len() - at) as f32 - 0.5),
+        WINDOW_HEIGHT - AGENTS_BOTTOM - AGENT_ROW_HEIGHT * ((rows.len() - at) as f32 - 0.5),
     )
 }
 
@@ -308,6 +349,7 @@ pub fn one_task_given_on_and_stopped() {
     ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", &script]));
     ui.open_folders(&[&root]);
     ui.toggle_assistant();
+    set_up_models(&mut ui);
     ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
     ask_for_plan(&mut ui, "Build it.");
     click_plan(&mut ui, "run");
@@ -506,6 +548,7 @@ pub fn changes_applied_and_discarded() {
     ui.assistant(|assistant, _, _| assistant.set_claude_program("/bin/sh", &["-c", &script]));
     ui.open_folders(&[&root]);
     ui.toggle_assistant();
+    set_up_models(&mut ui);
     ui.assistant(|assistant, window, cx| assistant.choose_orchestrator(window, cx));
 
     // What the run changed waits on a card: each file, as git says it.

@@ -140,11 +140,22 @@ both (`default-members`).
     (`claude::find`, `codex::find`), never started; Ollama by its
     server answering for its models (`ollama`, which hands the models
     on). `look` does all three. Blocking.
+  - `agent/account.rs` — whether the user is signed in to a provider on
+    this machine (`Signed`: Unknown, In with an `Account`, Out;
+    `Accounts`), as its own program says: `claude auth status --json`
+    (`read_claude`: `loggedIn` whatever the exit code, and of the rest
+    only `authMethod`, `email`, `subscriptionType`) and `codex login
+    status` (`read_codex`: signed in if it ended well, signed out if it
+    says "Not logged in", and only whether by ChatGPT or a key, never
+    the key). Run in the temp folder, given 10 s, no conversation
+    started; what is not understood is Unknown. Ollama has no account.
+    `look` asks both that are installed. Blocking.
   - `orchestration.rs` — how the orchestrator hands out work (see
     `docs/orchestration/orchestrator-plan.md`; no conversation runs it yet): for each kind of
     work (`Work`: planner, simple, look, medium, hard, integrator) a
-    default and a fallback model (`Slot`: as Norma starts it, none, or
-    a `Pick` of any of the three providers, with how hard it is to
+    default and a fallback model (`Slot`: none, which every place
+    starts with and `Setup::set` keeps as `Start`, or a `Pick` of any
+    of the three providers, with how hard it is to
     think: `effort`, one of the levels the model listed, none as its
     provider has it; written as `"effort"` only when set, so an older
     file reads as before; `Pick::same_model` is the model whatever the
@@ -164,22 +175,16 @@ both (`default-members`).
     `agent_models`: by `AGENT_KINDS`, simple, look, medium, hard, review, as
     inherited from the chat by default, not given, or pinned to a Claude
     Code model; apart from the places of a run).
-    What is
-    not set is worked out from the models offered when
-    asked (`Setup::resolve`), from a list of starts for each place
-    (`starting`): Claude Code's own names `opus`, `sonnet`, `haiku`,
-    which it takes whatever it offers, Ollama's first newer model,
-    Codex's default (`CodexDefault`, the model it marks `isDefault`,
-    which `codex::models` puts first) and its next (`CodexOther`). While
-    no provider is `Offered::Missing` the first start is the place, as
-    Norma always started
-    (`with_none_missing_norma_starts_as_it_always_did`); where one is,
-    starts of a missing provider or with no model to give are passed
-    over, and a fallback Norma starts is never the default's model:
-    without Claude Code, Codex's models plan and work, Ollama's where
-    Codex is missing too. Claude Code's subagents are none without it.
+    **Every place of a run starts with no model** (`Setup::resolve`
+    is the model chosen or none, whatever is offered;
+    `a_setup_never_touched_has_no_models`): nothing is worked out from
+    what the providers offer, so a run with nothing set has only the
+    conversation's own model to plan with and no model for its tasks.
+    Claude Code's and Codex's subagents start as inherited from the
+    chat; Claude Code's are none without it.
     Kept in `orchestration.json` beside the settings,
-    only what was set; `Store` writes it, newest turn wins. Whatever the
+    only what was set (a place set to none is not written; a `null`
+    from an older file reads as none); `Store` writes it, newest turn wins. Whatever the
     file, an answer, not a panic. Blocking.
     `orchestration/plan.rs` is a plan the planner makes (`Plan`: a
     summary and at most `MOST_TASKS`, 12, `Task`s, each an id, a title,
@@ -262,10 +267,9 @@ both (`default-members`).
     `plan::prompt`; its last words are read as a plan, the fallback
     asked if they are none, and the plan said (`Said`, then
     `Event::Planned(Proposal)`: the plan and each task's `Route`) before
-    the turn ends. A plan no model can make while a provider's models
-    are `Known::Unknown` waits (`waiting`) and is made when the settings
-    are told again (the panel tells them as models arrive); Stop ends
-    the wait. `Session::run(chosen)` begins a turn of its own
+    the turn ends. A plan no model can make ends the turn at once,
+    saying to choose one for the conversation or for Planner in
+    ORCHESTRATION. `Session::run(chosen)` begins a turn of its own
     (`Started`), takes the folder (`Room::open`; a plan not run for want
     of a repository waits), and hands out tasks (`Schedule`), each to a
     worker in a copy made with the patches of all it needs, told the
@@ -605,6 +609,10 @@ both (`default-members`).
     as the panel knows it (`set_presence`, `offered_of`, `known_of`,
     `first_provider`, `no_provider`) and what is said in place of the
     welcome with none (`render_no_provider`, Check again),
+    `assistant/profile.rs` is the profile: PROFILE, the last row of
+    the list of sessions, with Norma's mark (`icons::NORMA`), and the
+    sheet it opens, which says how each provider is on this machine
+    (`profile_rows`, `set_signed`, `look_for_accounts`),
     `assistant/selection.rs` is what is selected of
     what was said: places in a conversation, the mark under the text,
     where the texts were painted, what is copied,
@@ -1257,6 +1265,31 @@ both (`default-members`).
   nothing clicked by position moves, and only `set_presence` makes one
   `Missing` (`tests/ui/providers.rs`). Never derive "not there" from
   `installed` or from `Offers::Failed`.
+- **The profile is a sheet like the servers', and signed out is not
+  missing** (`assistant/profile.rs`). PROFILE, the last row of the list
+  of sessions, under Agents and a line (`render_profile_entry`, drawn
+  by `render_agents`; `PROFILE_ENTRY_HEIGHT`, through `sessions_height`,
+  Norma's mark before its name; clicked from the bottom of the window in
+  `tests/ui/profile.rs`), opens it over the assistant in place of what
+  was said and the message, and puts it away again; only one sheet is
+  open at a time. Unlike MCP SERVERS and ORCHESTRATION it is there with
+  no provider set up, when it says so. Its rows are Claude Code, Codex
+  and Ollama, always all three (`profile_rows`): not installed, signed
+  out, signed in and how, or not known; Ollama running with how many
+  models, or not. Its key context `ProfileSheet` swallows what edits the
+  message or the file; Escape, × and the row put it away; another
+  conversation shown and `leave` do too. **Whether a provider is signed
+  in is kept apart from whether it is set up** (`accounts`, not
+  `presences`): one signed out is still offered everywhere, a run still
+  goes to it, and only the heading of its models in the menu of models
+  says "signed out · see Profile", its models greyed but chosen as
+  before; no row of the menu is added or taken away. It is asked only
+  where `main.rs` lets the panel start what is installed
+  (`look_for_accounts`, on a background thread, one asking at a time):
+  as the app starts, as the menu of models or a sheet asks for models
+  (`ask_models`), as the profile opens and by its Check again. The UI
+  test never asks: both stay `Unknown`, taken as signed in, and only
+  `set_signed` says otherwise. The email is drawn and written nowhere.
 - **A provider that is missing is not offered**: not in the menu of
   models, the menus of the orchestration sheet's places, its side
   (`orchestration_sides`), its row under RUNNING AT ONCE (Ollama's
@@ -1264,8 +1297,7 @@ both (`default-members`).
   providers (`servers_providers`; with Claude Code missing the sheet
   opens on Ollama's and starts nothing). A conversation in which nothing
   was said goes to the first that is there (Claude Code, Codex, Ollama:
-  `first_provider`). Norma's starting places then name Codex's or
-  Ollama's models (`Setup::resolve`).
+  `first_provider`).
 - **With no provider set up at all** the panel says what to install in
   place of the welcome (the message stays where it is), and Send, Enter,
   the menu of models, Effort, Subagents, MCP SERVERS, ORCHESTRATION,
@@ -1296,8 +1328,7 @@ both (`default-members`).
   `writes` or `tools`; Norma sets neither its approvals nor its
   sandbox, so under the user's own settings everything it asks is
   passed up (`answers_itself` is false for it), and its time is not
-  limited. Norma's starting places name a Codex model only where Claude
-  Code is missing (`Setup::resolve`). A model of Codex's chosen in a conversation with
+  limited. A model of Codex's chosen in a conversation with
   the orchestrator opens a new conversation. It works
   in the open folder (`needs_folder`), is started by the first message,
   and its models are asked, of one started in the temp folder and
@@ -1508,8 +1539,8 @@ both (`default-members`).
   agents go with it.
 - **The agents at work are listed in two places**
   (`agent_lines`: for each active conversation, in the order of the
-  tabs, its model, then its agents as a tree): Agents, the last thing
-  of the list of sessions, under a line, MCP SERVERS and ORCHESTRATION (`render_agents`; shut as the
+  tabs, its model, then its agents as a tree): Agents, at the bottom
+  of the list of sessions, under a line, MCP SERVERS and ORCHESTRATION, and over a line and PROFILE (`render_agents`; shut as the
   app starts, its heading says how many are at work), lists every
   conversation; the menu of the button that counts them, the first of
   those at the right of the row under the message, lists only the
@@ -1530,13 +1561,13 @@ both (`default-members`).
   (`agent_can_stop`: the conversation is the orchestrator's, the
   agent is running and under no other). It is put away once the agent
   is no longer at work (`drop_stale_agent_menu`, as the panel is
-  drawn). Claude Code's own agents have no menu. Under the list's last row is
-  `AGENTS_BOTTOM_PADDING` (14 at the default, through
-  `sessions_height`), which the tests click from. An agent that is
+  drawn). Claude Code's own agents have no menu. Under the list's last row are
+  a line, PROFILE and `AGENTS_BOTTOM_PADDING` (14 at the default, through
+  `sessions_height`): `AGENTS_BOTTOM` in all, which the tests click from. An agent that is
   done stays listed, ticked, until its conversation is no longer
   active. The heading and the rows are clicked by position from the
   bottom of the window in `tests/ui/agents.rs` (`AGENT_ROW_HEIGHT`,
-  `AGENTS_HEADING_HEIGHT`, `AGENTS_BOTTOM_PADDING`), and the button from the right end of the
+  `AGENTS_HEADING_HEIGHT`, `AGENTS_BOTTOM`), and the button from the right end of the
   row, left of Stop.
 - **A tab may show an agent's conversation** (`Chat::agent_of`: the
   parent's `ChatId`, the tool's id, whether it is live). It is made by
@@ -1565,7 +1596,7 @@ both (`default-members`).
   chosen last.
 - **The MCP servers are their provider's (Claude Code's or Codex's),
   asked and changed through it, never run or written here.** MCP SERVERS, a row at the bottom of the
-  list of sessions, under the line and over ORCHESTRATION, a line and Agents (`render_servers_entry`,
+  list of sessions, under the line and over a line (`ENTRY_LINE_HEIGHT`), ORCHESTRATION, a line and Agents (`render_servers_entry`,
   drawn by `render_agents`; `SERVERS_ENTRY_HEIGHT`, through
   `sessions_height`, clicked from the bottom of the window in
   `tests/ui/servers.rs`), and `/mcp` typed to
@@ -1587,8 +1618,8 @@ both (`default-members`).
   where `codex_listed`) and Ollama; the sheet opens on Claude Code,
   else on Codex where listed, else on Ollama.
 - **The setup of the orchestrator is a sheet like the servers'**
-  (`assistant/orchestration.rs`): ORCHESTRATION, a row under MCP
-  SERVERS and over the line and Agents (`render_orchestration_entry`,
+  (`assistant/orchestration.rs`): ORCHESTRATION, a row under MCP SERVERS and a line
+  and over the line and Agents (`render_orchestration_entry`,
   drawn by `render_agents`; `ORCHESTRATION_ENTRY_HEIGHT`, through
   `sessions_height`, clicked from the bottom of the window in
   `tests/ui/orchestration.rs`; MCP SERVERS is clicked over it), opens
@@ -1601,7 +1632,7 @@ both (`default-members`).
   then the sheet; a press in the sheet puts the menu away; another
   conversation shown and `leave` put the sheet away. The menu of a
   place (`deferred`, at the click, the sheet's own, not in
-  `menu_is_open`) lists Norma's choice, None for a fallback, then each
+  `menu_is_open`) lists None (default and fallback alike), then each
   provider's models (newer first) or why it has none; every row is
   `MENU_ROW_HEIGHT` tall. **A model that lists levels of effort
   (`Model::efforts`) does not close it**: the menu goes on to a second
@@ -2519,6 +2550,25 @@ The first click of a double click follows the link. The model chosen, the panel'
   Where a provider is missing and a default chosen by hand is the model
   Norma's fallback would be, the fallback goes on to another provider's
   model.
+- Profile: it only says how each provider is; there is no Sign in or
+  Sign out yet. Claude Code's answer was read from the real 2.1.348
+  signed in, and Codex's from the real 0.179 signed out ("Not logged
+  in", exit 1); what Claude Code says signed out, or with a key, and
+  what Codex says signed in, were written for the tests from their
+  help, not seen. A key in the environment that a program does not
+  count as a sign-in shows as signed out. Asking runs each program once
+  (about as long as it takes to start), also as the app starts; one
+  that takes over 10 s is not known. A sign-in or sign-out made
+  elsewhere is seen when the menu of models or the profile next opens,
+  or by Check again, not before. A provider signed out is still handed
+  work by a run and still chosen for new conversations, where it fails
+  with its own error. `account::look` was run once against the real programs
+  (`the_real_programs_are_asked`, ignored: Claude Code in, Codex out,
+  about a second); the asking in `main.rs` was only compiled, and the
+  sheet and the menu's heading were only seen in the headless window, in the dark colours, with
+  `set_signed`; Check again is clicked in no scenario. Norma's mark is
+  the constellation in one colour, not the app's coloured icon. In a
+  narrow panel a long status is cut.
 - Model test: the export of run 3 (Codex) was tried only on real
   threads that were not runs and on a made-up run; how Codex's agents'
   threads are linked to the run's is a guess at the format.

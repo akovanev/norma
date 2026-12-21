@@ -28,7 +28,9 @@ use gpui::{
 };
 
 use super::{
-    AgentOf, AssistantPanel, Chat, ChatId, MENU_ROW_HEIGHT, Menu, MenuKind, Offers, Part, title_of,
+    AgentOf, AssistantPanel, Chat, ChatId, MENU_ROW_HEIGHT, Menu, MenuKind, Offers, Part,
+    profile::{PROFILE_ENTRY_HEIGHT, PROFILE_LINE_HEIGHT},
+    title_of,
 };
 use crate::{
     model::agent::{
@@ -51,6 +53,14 @@ pub const AGENTS_HEADING_HEIGHT: f32 = 28.;
 /// The room left under the last row of Agents, at the default size of
 /// the sessions' text, so it is not pressed against the window's edge.
 pub const AGENTS_BOTTOM_PADDING: f32 = 14.;
+/// How tall a line between two rows at the bottom of the list of
+/// sessions is, with the room over and under it: the one between MCP
+/// SERVERS and ORCHESTRATION.
+pub const ENTRY_LINE_HEIGHT: f32 = 9.;
+/// How far over the bottom of the window the last row of the agents
+/// ends, at the default size: under it are a line, the row of the
+/// profile and the padding. What is over them is clicked from here.
+pub const AGENTS_BOTTOM: f32 = PROFILE_LINE_HEIGHT + PROFILE_ENTRY_HEIGHT + AGENTS_BOTTOM_PADDING;
 
 /// How tall a row of Agents under the sessions is drawn, at the size of
 /// the sessions' text chosen: [`AGENT_ROW_HEIGHT`] at the default.
@@ -657,9 +667,11 @@ impl AssistantPanel {
             )
     }
 
-    /// Agents, the last thing of the list of sessions, under a line and
-    /// the row of the MCP servers: a heading with how many are at work,
-    /// which shows them once clicked.
+    /// Agents, at the bottom of the list of sessions, under a line and
+    /// the rows of the MCP servers and the orchestration (a line between
+    /// them, [`ENTRY_LINE_HEIGHT`] tall): a heading with
+    /// how many are at work, which shows them once clicked. Under them,
+    /// a line and the row of the profile, the last thing of the list.
     pub(super) fn render_agents(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme();
         let lines = self.agent_lines(None, cx.background_executor().now());
@@ -726,10 +738,13 @@ impl AssistantPanel {
             .border_t_1()
             .border_color(theme.border)
             .child(self.render_servers_entry(cx))
+            .child(div().h(px(1.)).mx_2().my_1().bg(theme.border))
             .child(self.render_orchestration_entry(cx))
             .child(div().h(px(1.)).mx_2().my_1().bg(theme.border))
             .child(heading)
             .children(rows)
+            .child(div().h(px(1.)).mx_2().my_1().bg(theme.border))
+            .child(self.render_profile_entry(cx))
     }
 
     /// The button beside the model's that counts the agents at work in

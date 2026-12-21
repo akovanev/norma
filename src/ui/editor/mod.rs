@@ -85,6 +85,7 @@ use self::{
     zoom::ZoomState,
 };
 use super::{
+    assistant::selection::{Selection as Marked, Spots},
     resize::{Edge, follow},
     theme::theme,
     zoom::ZoomedList,
@@ -229,6 +230,12 @@ struct Tab {
     /// drawn, and how many frames it has waited for the item of that line
     /// to be measured (`preview::Follow`).
     follow: Option<preview::Follow>,
+    /// Of a tab of a preview: what is selected of it with the mouse, by
+    /// item, piece of text and byte (`preview`), never by pixels.
+    marked: Option<Marked>,
+    /// Of a tab of a preview: where its texts were painted in the frame
+    /// being shown, so that a place under the mouse is a byte of one.
+    spots: Spots,
 }
 
 impl Tab {
@@ -245,6 +252,8 @@ impl Tab {
             refold: None,
             followed: None,
             follow: None,
+            marked: None,
+            spots: Spots::default(),
         }
     }
 
@@ -340,6 +349,9 @@ pub struct Editor {
     /// What the double or triple click that started the drag selected,
     /// which the drag then extends by words or by lines.
     selecting_whole: Option<commands::Whole>,
+    /// A selection is being dragged out in the preview shown in this
+    /// pane.
+    selecting_preview: Option<PaneId>,
     /// The pane with the keyboard went away: give it to the one that is
     /// active now, when next drawn.
     refocus: bool,
@@ -424,6 +436,7 @@ impl Editor {
             chat_available: true,
             selecting: false,
             selecting_whole: None,
+            selecting_preview: None,
             refocus: false,
             find: Find::new(cx.focus_handle(), cx.focus_handle()),
             composing: None,
@@ -624,6 +637,7 @@ impl Editor {
     /// a drag, text being composed, the column being kept to.
     fn forget_gesture(&mut self) {
         self.selecting = false;
+        self.selecting_preview = None;
         self.composing = None;
         self.goal = None;
     }

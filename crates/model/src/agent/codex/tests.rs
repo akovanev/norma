@@ -204,6 +204,7 @@ fn a_turn_says_its_words_in_pieces_then_whole_and_what_it_spent() {
             output: 30,
             cache_read: 40,
             cache_written: 0,
+            ..Use::default()
         }],
         millis: 1500,
     };

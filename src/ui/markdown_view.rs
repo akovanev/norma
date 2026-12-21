@@ -7,8 +7,13 @@
 //! reading the assistant's answers have. Here it is first [`prepare`]d,
 //! once for each change of the text and off the UI thread: everything
 //! that does not depend on the colours in use is worked out then, so that
-//! drawing a frame reads nothing again. Nothing here can be selected (the
-//! assistant draws its answers its own way, with a selection).
+//! drawing a frame reads nothing again.
+//!
+//! Its texts are selected with the mouse as the assistant's answers are
+//! (`assistant::selection`): each is numbered in the order it is drawn
+//! ([`Drawing`]), and [`pieces`] lists them in that order, as they are
+//! copied. A diagram and its source are not among them. The assistant
+//! still draws its answers its own way (`assistant::markdown`).
 
 use std::{
     collections::HashMap,
@@ -31,6 +36,7 @@ use crate::{
         syntax::{self, Language, TokenKind},
     },
     ui::{
+        assistant::selection::{Marker, Piece},
         editor::display::CODE_FONT,
         icons::{self, ICON_SIZE, icon},
         theme::{syntax_color, theme},
@@ -45,6 +51,39 @@ pub const TEXT_SIZE: f32 = 14.;
 
 /// What is done with a link that is clicked: where it leads, as written.
 pub type OnLink = Rc<dyn Fn(&str, &mut Window, &mut App)>;
+
+/// What drawing the blocks of one item of a preview needs, and counts as
+/// it goes: the ids of what is drawn inside (counting from nothing for
+/// each item), the texts drawn so far (each the piece of that number, as
+/// [`pieces`] lists them), what a link does, and what marks the
+/// selection.
+pub struct Drawing<'a> {
+    ids: usize,
+    pieces: usize,
+    on_link: &'a OnLink,
+    marker: &'a Marker,
+}
+
+impl<'a> Drawing<'a> {
+    pub fn new(on_link: &'a OnLink, marker: &'a Marker) -> Self {
+        Self {
+            ids: 0,
+            pieces: 0,
+            on_link,
+            marker,
+        }
+    }
+
+    fn next_id(&mut self) -> usize {
+        self.ids += 1;
+        self.ids
+    }
+
+    fn next_piece(&mut self) -> usize {
+        self.pieces += 1;
+        self.pieces - 1
+    }
+}
 
 /// Text with the parts of it that are styled.
 #[derive(Clone)]
@@ -337,24 +376,98 @@ fn shown(block: Block) -> Shown {
     }
 }
 
+/// The texts of `blocks`, one under the other as [`render_column`] draws
+/// them, in the order they are drawn and numbered, as they are copied:
+/// what is between two of them is a line break, the mark of an item of a
+/// list (`- `, `1. `, `- [x] `), of a quote (`> `), or the tab between two
+/// cells of a row. The first of them starts with a line left empty, which
+/// is what is between two items of a preview.
+pub fn pieces(blocks: &[Shown]) -> Vec<Piece> {
+    let mut pieces = Vec::new();
+    for block in blocks {
+        pieces_into(block, "\n\n", "", &mut pieces);
+    }
+    pieces
+}
+
+/// The texts of `block` added to `pieces`; `gap` (the breaks of lines) and
+/// then `indent` (what its lines start with) are between it and what is
+/// before it. As [`render`] draws them: a diagram has none, nor does the
+/// source shown under a diagram that can't be drawn, and a row of a table
+/// has as many cells as its head.
+fn pieces_into(block: &Shown, gap: &str, indent: &str, pieces: &mut Vec<Piece>) {
+    let before = format!("{gap}{indent}");
+    match block {
+        Shown::Heading { words, .. } | Shown::Paragraph(words) => {
+            pieces.push(Piece::new(words.text.clone(), before));
+        }
+        Shown::Code { text, .. } => pieces.push(Piece::new(text.clone(), before)),
+        Shown::Diagram(_) | Shown::Rule => {}
+        Shown::List {
+            ordered,
+            start,
+            items,
+        } => {
+            for (index, (task, blocks)) in items.iter().enumerate() {
+                let mark = match (task, ordered) {
+                    (Some(true), _) => "- [x] ".to_string(),
+                    (Some(false), _) => "- [ ] ".to_string(),
+                    (None, true) => format!("{}. ", start + index as u64),
+                    (None, false) => "- ".to_string(),
+                };
+                // Its mark before what it starts with, and the rest of it
+                // in line with that.
+                let (first, rest) = (format!("{indent}{mark}"), format!("{indent}  "));
+                for (at, block) in blocks.iter().enumerate() {
+                    match (index, at) {
+                        (0, 0) => pieces_into(block, gap, &first, pieces),
+                        (_, 0) => pieces_into(block, "\n", &first, pieces),
+                        _ => pieces_into(block, "\n", &rest, pieces),
+                    }
+                }
+            }
+        }
+        Shown::Quote(blocks) => {
+            let quoted = format!("{indent}> ");
+            for (at, block) in blocks.iter().enumerate() {
+                pieces_into(block, if at == 0 { gap } else { "\n" }, &quoted, pieces);
+            }
+        }
+        Shown::Table { head, rows } => {
+            // A row to a line, its cells a tab apart.
+            for (at, words) in head.iter().enumerate() {
+                let before = if at == 0 { before.clone() } else { "\t".into() };
+                pieces.push(Piece::cell(words.text.clone(), before));
+            }
+            for row in rows {
+                for (at, words) in row.iter().take(head.len().max(1)).enumerate() {
+                    let before = if at == 0 {
+                        format!("\n{indent}")
+                    } else {
+                        "\t".to_string()
+                    };
+                    pieces.push(Piece::cell(words.text.clone(), before));
+                }
+            }
+        }
+    }
+}
+
 /// Blocks one under the other. Whatever is drawn inside must be inside an
-/// element with an id of its own: the ids given here count up from `ids`.
-pub fn render_column(blocks: &[Shown], ids: &mut usize, on_link: &OnLink) -> Div {
+/// element with an id of its own: the ids given here count up in
+/// `drawing`, and so do the texts drawn, which are numbered as [`pieces`]
+/// lists them.
+pub fn render_column(blocks: &[Shown], drawing: &mut Drawing) -> Div {
     div()
         .flex()
         .flex_col()
         .gap_3()
         .min_w_0()
-        .children(blocks.iter().map(|block| render(block, ids, on_link)))
-}
-
-fn next(ids: &mut usize) -> usize {
-    *ids += 1;
-    *ids
+        .children(blocks.iter().map(|block| render(block, drawing)))
 }
 
 /// One block.
-pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
+pub fn render(block: &Shown, drawing: &mut Drawing) -> AnyElement {
     let theme = theme();
     match block {
         Shown::Heading { level, words } => {
@@ -375,16 +488,19 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
                 .when(*level <= 2, |heading| {
                     heading.pb_1().border_b_1().border_color(theme.border)
                 })
-                .child(text(words, ids, on_link))
+                .child(text(words, drawing))
                 .into_any_element()
         }
-        Shown::Paragraph(words) => text(words, ids, on_link),
+        Shown::Paragraph(words) => text(words, drawing),
         Shown::Code {
             language,
             text,
             tokens,
-        } => code(language, text, tokens, ids),
-        Shown::Diagram(diagram) => self::diagram(diagram, ids),
+        } => {
+            let piece = drawing.next_piece();
+            code(language, text, tokens, Some(piece), drawing)
+        }
+        Shown::Diagram(diagram) => self::diagram(diagram, drawing),
         Shown::List {
             ordered,
             start,
@@ -416,7 +532,7 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
                                 .text_color(theme.text_muted)
                                 .child(mark),
                         )
-                        .child(render_column(blocks, ids, on_link).gap_1().flex_1())
+                        .child(render_column(blocks, drawing).gap_1().flex_1())
                 }))
                 .into_any_element()
         }
@@ -425,7 +541,7 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
             .border_l_4()
             .border_color(theme.border)
             .text_color(theme.text_muted)
-            .child(render_column(blocks, ids, on_link))
+            .child(render_column(blocks, drawing))
             .into_any_element(),
         Shown::Rule => div()
             .my_1()
@@ -436,7 +552,7 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
         Shown::Table { head, rows } => {
             let columns = head.len().max(1) as u16;
             let mut cells = Vec::with_capacity(head.len() * (rows.len() + 1));
-            let cell = |words: &Words, heading: bool, ids: &mut usize| {
+            let cell = |words: &Words, heading: bool, drawing: &mut Drawing| {
                 div()
                     .min_w_0()
                     .px_2()
@@ -447,16 +563,16 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
                     .when(heading, |cell| {
                         cell.bg(theme.code_block).font_weight(FontWeight::BOLD)
                     })
-                    .child(text(words, ids, on_link))
+                    .child(text(words, drawing))
             };
             for words in head {
-                cells.push(cell(words, true, ids));
+                cells.push(cell(words, true, drawing));
             }
             for row in rows {
                 // A row with fewer cells than the head is filled out.
                 for at in 0..head.len().max(1) {
                     match row.get(at) {
-                        Some(words) => cells.push(cell(words, false, ids)),
+                        Some(words) => cells.push(cell(words, false, drawing)),
                         None => {
                             cells.push(div().border_b_1().border_r_1().border_color(theme.border))
                         }
@@ -467,7 +583,7 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
             // wide picture of a name) makes the table wider than the pane,
             // and it then scrolls sideways, by a sideways movement only.
             div()
-                .id(("table", next(ids)))
+                .id(("table", drawing.next_id()))
                 .flex()
                 .overflow_x_scroll()
                 .restrict_scroll_to_axis()
@@ -487,11 +603,16 @@ pub fn render(block: &Shown, ids: &mut usize, on_link: &OnLink) -> AnyElement {
     }
 }
 
-/// A piece of text, with its styles, and its links to click.
-fn text(words: &Words, ids: &mut usize, on_link: &OnLink) -> AnyElement {
+/// A piece of text, the next of the item, with its styles, what is
+/// selected of it, and its links to click.
+fn text(words: &Words, drawing: &mut Drawing) -> AnyElement {
     let theme = theme();
+    let piece = drawing.next_piece();
+    let marker = drawing.marker;
     if words.spans.is_empty() {
-        return StyledText::new(words.text.clone()).into_any_element();
+        return marker
+            .plain(piece, &words.text, Vec::new())
+            .into_any_element();
     }
     let highlights = words.spans.iter().map(|span| {
         let style = &span.style;
@@ -521,35 +642,39 @@ fn text(words: &Words, ids: &mut usize, on_link: &OnLink) -> AnyElement {
         .iter()
         .filter(|span| span.style.code)
         .map(|span| (span.range.clone(), SharedString::from(CODE_FONT)));
-    let styled = StyledText::new(words.text.clone())
-        .with_highlights(highlights.collect::<Vec<_>>())
+    let styled = marker
+        .text(piece, &words.text, highlights.collect())
         .with_font_family_overrides(code);
+    let placed = styled.layout().clone();
     let (ranges, addresses): (Vec<_>, Vec<_>) = words
         .spans
         .iter()
         .filter_map(|span| Some((span.range.clone(), span.style.link.clone()?)))
         .unzip();
     if ranges.is_empty() {
-        return styled.into_any_element();
+        return marker.spot(piece, placed, styled).into_any_element();
     }
-    let on_link = on_link.clone();
-    InteractiveText::new(("words", next(ids)), styled)
-        .on_click(ranges, move |index, window, cx| {
+    let on_link = drawing.on_link.clone();
+    let linked = InteractiveText::new(("words", drawing.next_id()), styled).on_click(
+        ranges,
+        move |index, window, cx| {
             if let Some(address) = addresses.get(index) {
                 on_link(address, window, cx);
             }
-        })
-        .into_any_element()
+        },
+    );
+    marker.spot(piece, placed, linked).into_any_element()
 }
 
 /// A Mermaid diagram, at its own size (zoomed: larger than the pixels it
 /// was made with past 200%) or the width there is, whichever is less;
-/// or, when it can't be drawn, why, over its text.
-fn diagram(diagram: &Diagram, ids: &mut usize) -> AnyElement {
+/// or, when it can't be drawn, why, over its text. Nothing of it is
+/// selected.
+fn diagram(diagram: &Diagram, drawing: &mut Drawing) -> AnyElement {
     let theme = theme();
     match &diagram.picture {
         Ok(picture) => div()
-            .id(("diagram", next(ids)))
+            .id(("diagram", drawing.next_id()))
             .w_full()
             .flex()
             .justify_center()
@@ -562,7 +687,7 @@ fn diagram(diagram: &Diagram, ids: &mut usize) -> AnyElement {
             )
             .into_any_element(),
         Err(problem) => div()
-            .id(("diagram", next(ids)))
+            .id(("diagram", drawing.next_id()))
             .flex()
             .flex_col()
             .gap_1()
@@ -576,33 +701,39 @@ fn diagram(diagram: &Diagram, ids: &mut usize) -> AnyElement {
                 &SharedString::from("mermaid"),
                 &diagram.source,
                 &[],
-                ids,
+                None,
+                drawing,
             ))
             .into_any_element(),
     }
 }
 
 /// A block of code: what language it is and a button that copies it, over
-/// the code itself, which scrolls sideways where its lines are long.
+/// the code itself, which scrolls sideways where its lines are long. The
+/// code is the piece `piece` of the item, if it can be selected.
 fn code(
     language: &SharedString,
     text: &SharedString,
     tokens: &[(Range<usize>, TokenKind)],
-    ids: &mut usize,
+    piece: Option<usize>,
+    drawing: &mut Drawing,
 ) -> AnyElement {
     let theme = theme();
-    let highlights = tokens.iter().map(|(range, kind)| {
-        (
-            range.clone(),
-            HighlightStyle {
-                color: Some(syntax_color(*kind)),
-                ..Default::default()
-            },
-        )
-    });
+    let highlights: Vec<_> = tokens
+        .iter()
+        .map(|(range, kind)| {
+            (
+                range.clone(),
+                HighlightStyle {
+                    color: Some(syntax_color(*kind)),
+                    ..Default::default()
+                },
+            )
+        })
+        .collect();
     let copied = text.clone();
     let copy = div()
-        .id(("copy-code", next(ids)))
+        .id(("copy-code", drawing.next_id()))
         .w(scaled(20.))
         .h(scaled(20.))
         .flex()
@@ -615,6 +746,15 @@ fn code(
             cx.write_to_clipboard(ClipboardItem::new_string(copied.to_string()));
         })
         .child(icon(icons::COPY, theme.text_muted).size(scaled(ICON_SIZE)));
+    let code_text = match piece {
+        Some(piece) => drawing
+            .marker
+            .plain(piece, text, highlights)
+            .into_any_element(),
+        None => StyledText::new(text.clone())
+            .with_highlights(highlights)
+            .into_any_element(),
+    };
     div()
         .rounded_md()
         .bg(theme.code_block)
@@ -642,7 +782,7 @@ fn code(
         )
         .child(
             div()
-                .id(("code", next(ids)))
+                .id(("code", drawing.next_id()))
                 // A flex row, the text in a child that is not shrunk: laid
                 // out as a block, the text is cut to the width, and there
                 // would be nothing to scroll.
@@ -658,9 +798,7 @@ fn code(
                 .line_height(relative(1.5))
                 .whitespace_nowrap()
                 .text_color(theme.text)
-                .child(div().flex_none().child(
-                    StyledText::new(text.clone()).with_highlights(highlights.collect::<Vec<_>>()),
-                )),
+                .child(div().flex_none().child(code_text)),
         )
         .into_any_element()
 }
@@ -715,5 +853,63 @@ mod tests {
         assert_ne!(before[1].1, after[1].1);
         assert_eq!(before[2].1, after[2].1);
         assert_eq!(after[1].0.plain(), "One more");
+    }
+
+    #[test]
+    fn the_texts_of_a_block_are_listed_in_the_order_they_are_drawn() {
+        let text = "# Head\n\nPara **bold**\n\n- one\n- two\n  - nested\n1. first\n\n\
+                    > quoted\n> more\n\n| a | b |\n|---|---|\n| 1 | 2 | 3 |\n| 4 |\n\n\
+                    ```rust\nfn x() {}\n```\n\n---\n";
+        let listed: Vec<Vec<(String, String)>> = prepare(text)
+            .into_iter()
+            .map(|(block, _, _)| {
+                pieces(std::slice::from_ref(&block))
+                    .into_iter()
+                    .map(|piece| (piece.text.to_string(), piece.before))
+                    .collect()
+            })
+            .collect();
+        let expected: Vec<Vec<(&str, &str)>> = vec![
+            vec![("Head", "\n\n")],
+            vec![("Para bold", "\n\n")],
+            vec![("one", "\n\n- "), ("two", "\n- "), ("nested", "\n  - ")],
+            vec![("first", "\n\n1. ")],
+            vec![("quoted\nmore", "\n\n> ")],
+            // A cell past the head's is not drawn, nor listed; a row
+            // short of cells is read with empty ones.
+            vec![
+                ("a", "\n\n"),
+                ("b", "\t"),
+                ("1", "\n"),
+                ("2", "\t"),
+                ("4", "\n"),
+                ("", "\t"),
+            ],
+            vec![("fn x() {}", "\n\n")],
+            vec![],
+        ];
+        let expected: Vec<Vec<(String, String)>> = expected
+            .into_iter()
+            .map(|pieces| {
+                pieces
+                    .into_iter()
+                    .map(|(text, before)| (text.to_string(), before.to_string()))
+                    .collect()
+            })
+            .collect();
+        assert_eq!(listed, expected);
+        // A diagram is a picture: nothing of it is selected.
+        let diagram = Shown::Diagram(Diagram {
+            source: "flowchart LR\n A --> B".into(),
+            picture: Err("not drawn".into()),
+        });
+        assert!(pieces(&[diagram]).is_empty());
+        // A spec's description is one item: its blocks count on.
+        let column = prepare_blocks("One\n\n- two");
+        let texts: Vec<String> = pieces(&column)
+            .into_iter()
+            .map(|piece| format!("{:?}{}", piece.before, piece.text))
+            .collect();
+        assert_eq!(texts, ["\"\\n\\n\"One", "\"\\n\\n- \"two"]);
     }
 }

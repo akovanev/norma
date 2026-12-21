@@ -72,6 +72,33 @@ pub(crate) fn grip(
         })
 }
 
+/// As `follow`, but `moved` is given the whole event, so it can tell
+/// whether a button is still held.
+pub(crate) fn follow_event<V: 'static>(
+    view: Entity<V>,
+    moved: fn(&mut V, &MouseMoveEvent, &mut Window, &mut gpui::Context<V>),
+    released: fn(&mut V, &mut gpui::Context<V>),
+) -> Canvas<()> {
+    canvas(
+        |_, _, _| (),
+        move |_, _, window, _| {
+            let on_move = view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Capture {
+                    on_move.update(cx, |view, cx| moved(view, event, window, cx));
+                }
+            });
+            window.on_mouse_event(move |_: &MouseUpEvent, phase, _, cx| {
+                if phase == DispatchPhase::Capture {
+                    view.update(cx, released);
+                }
+            });
+        },
+    )
+    .absolute()
+    .size_0()
+}
+
 /// Hears the mouse for `view` for as long as it is drawn, anywhere in the
 /// window: `moved` as the pointer moves, `released` when the button is let
 /// go. Draw it only while something is being dragged.

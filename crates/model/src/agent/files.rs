@@ -174,6 +174,8 @@ pub(crate) struct Call {
     pub(crate) shown: Value,
     /// What it reaches may hold secrets.
     pub(crate) secret: bool,
+    /// The most bytes a read gives, [`MOST_READ`] unless set.
+    most_read: usize,
 }
 
 /// The names, whatever their capitals, of what holds secrets more often
@@ -352,6 +354,7 @@ pub(crate) fn prepare(
         title,
         shown,
         secret,
+        most_read: MOST_READ,
     })
 }
 
@@ -413,6 +416,12 @@ fn place_new(root: &Path, folder: &Path, given: &str) -> Result<PathBuf, String>
 }
 
 impl Call {
+    /// With a read giving at most `most` bytes (`None`: [`MOST_READ`]).
+    pub(crate) fn reading(mut self, most: Option<usize>) -> Self {
+        self.most_read = most.unwrap_or(MOST_READ).max(1);
+        self
+    }
+
     /// The folder it looks in, with every link followed: what the
     /// user's leave is kept for.
     pub(crate) fn root(&self) -> &Path {
@@ -440,7 +449,7 @@ impl Call {
     pub(crate) fn run(&self) -> Result<String, String> {
         match &self.kind {
             Kind::List => list(&self.target),
-            Kind::Read { from, lines } => read(&self.target, *from, *lines),
+            Kind::Read { from, lines } => read(&self.target, *from, *lines, self.most_read),
             Kind::Search { pattern, around } => {
                 Ok(search(&self.root, &self.target, pattern, *around))
             }
@@ -559,12 +568,12 @@ fn text_of(file: &Path) -> Result<String, String> {
 }
 
 /// The text of `file` from the line `from` on (counted from 1), at most
-/// [`MOST_READ`] bytes of it, cut between two lines where it can be.
+/// `most` bytes of it (a call's, [`MOST_READ`] unless set), cut between two lines where it can be.
 /// What is cut says which lines these were and where to read on; a part
 /// that does not start the file says which lines it is, too. With
 /// `count`, no more lines than that, and where to read on if there are
 /// more.
-fn read(file: &Path, from: usize, count: Option<usize>) -> Result<String, String> {
+fn read(file: &Path, from: usize, count: Option<usize>, most: usize) -> Result<String, String> {
     let text = text_of(file)?;
     let lines = text.split_inclusive('\n').count();
     let mut start = 0;
@@ -594,7 +603,7 @@ fn read(file: &Path, from: usize, count: Option<usize>) -> Result<String, String
         }
         None => rest,
     };
-    if rest.len() <= MOST_READ {
+    if rest.len() <= most {
         // Lines were left out after it: it ends in a line break.
         if start + rest.len() < text.len() {
             let last = from + rest.split_inclusive('\n').count() - 1;
@@ -612,7 +621,7 @@ fn read(file: &Path, from: usize, count: Option<usize>) -> Result<String, String
         }
         return Ok(rest.to_string());
     }
-    let mut end = MOST_READ;
+    let mut end = most;
     while !rest.is_char_boundary(end) {
         end -= 1;
     }
@@ -626,13 +635,48 @@ fn read(file: &Path, from: usize, count: Option<usize>) -> Result<String, String
                 last + 1
             ))
         }
-        // One line longer than can be given: only its start.
-        None => Ok(format!(
-            "{}\n… (the first {end} bytes of line {from}, which is too long to read whole; \
-             read on with from_line {})",
-            &rest[..end],
-            from + 1
-        )),
+        // No line ends in what is given. The smaller limit is for cutting
+        // between lines: the first line is given whole if it fits in
+        // `MOST_READ`, and cut only past that.
+        None => {
+            let line = rest.find('\n').map_or(rest.len(), |at| at + 1);
+            let mut cap = most.max(MOST_READ).min(rest.len());
+            while !rest.is_char_boundary(cap) {
+                cap -= 1;
+            }
+            if line <= cap {
+                let given = &rest[..line];
+                if start + line < text.len() {
+                    return Ok(format!(
+                        "{given}… (lines {from} to {from} of {lines}; read on with from_line {})",
+                        from + 1
+                    ));
+                }
+                if from > 1 {
+                    let gap = if given.ends_with('\n') { "" } else { "\n" };
+                    return Ok(format!(
+                        "{given}{gap}… (lines {from} to {lines} of {lines})"
+                    ));
+                }
+                return Ok(given.to_string());
+            }
+            // One line longer than can be given: only its start.
+            if rest[..line].ends_with('\n') && start + line < text.len() {
+                Ok(format!(
+                    "{}\n… (the first {cap} bytes of line {from}, which is too long to read \
+                     whole; read on with from_line {})",
+                    &rest[..cap],
+                    from + 1
+                ))
+            } else {
+                // The file's last line: no line after it to read on from.
+                Ok(format!(
+                    "{}\n… (the first {cap} of the {line} bytes of line {from}, the last line \
+                     of the file, which is too long to read whole)",
+                    &rest[..cap]
+                ))
+            }
+        }
     }
 }
 
@@ -1122,11 +1166,91 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_worker_reads_less_at_once() {
+        let dir = project("worker-read");
+        let root = dir.join("project");
+        let line = "a line of words\n";
+        let all = MOST_READ / line.len() * 2;
+        fs::write(root.join("lines.txt"), line.repeat(all)).unwrap();
+        let read = |most: Option<usize>| {
+            prepare(&root, "read_file", &json!({"path": "lines.txt"}), false)
+                .unwrap()
+                .reading(most)
+                .run()
+                .unwrap()
+        };
+        // Whole lines under the most, and where to read on.
+        let given = 32_000 / line.len();
+        let small = read(Some(32_000));
+        assert!(small.len() <= 32_000 + 100, "{}", small.len());
+        assert!(small.starts_with(line));
+        assert!(small.ends_with(&format!(
+            "a line of words\n… (lines 1 to {given} of {all}; read on with from_line {})",
+            given + 1
+        )));
+        // Without one, as before: 100,000.
+        let given = MOST_READ / line.len();
+        assert!(read(None).ends_with(&format!(
+            "a line of words\n… (lines 1 to {given} of {all}; read on with from_line {})",
+            given + 1
+        )));
+    }
+
+    #[test]
+    fn a_worker_reads_a_long_line_whole() {
+        let dir = project("worker-long-line");
+        let root = dir.join("project");
+        let read = |name: &str| {
+            prepare(&root, "read_file", &json!({"path": name}), false)
+                .unwrap()
+                .reading(Some(32_000))
+                .run()
+                .unwrap()
+        };
+        // One line of 50,000 bytes fits in MOST_READ: whole.
+        let line = "x".repeat(50_000);
+        fs::write(root.join("one.json"), &line).unwrap();
+        assert_eq!(read("one.json"), line);
+        // With more lines after it: whole, and where to read on.
+        fs::write(root.join("two.json"), format!("{line}\nnext\n")).unwrap();
+        assert_eq!(
+            read("two.json"),
+            format!("{line}\n… (lines 1 to 1 of 2; read on with from_line 2)")
+        );
+        // 150,000 bytes: cut at 100,000, and no line past the end is named.
+        let long = "y".repeat(150_000);
+        fs::write(root.join("long.json"), &long).unwrap();
+        let text = read("long.json");
+        assert_eq!(
+            text,
+            format!(
+                "{}\n… (the first 100000 of the 150000 bytes of line 1, the last line of the \
+                 file, which is too long to read whole)",
+                &long[..100_000]
+            )
+        );
+        assert!(!text.contains("from_line"));
+    }
+
+    #[test]
     fn a_long_file_is_cut_between_characters() {
         let dir = project("long");
         let root = dir.join("project");
         fs::write(root.join("long.txt"), "é".repeat(MOST_READ)).unwrap();
         let read = run(&root, "read_file", json!({"path": "long.txt"})).unwrap();
+        // The file's only line: no line 2 to read on from.
+        assert!(read.ends_with(&format!(
+            "\n… (the first {MOST_READ} of the {} bytes of line 1, the last line of the \
+             file, which is too long to read whole)",
+            "é".len() * MOST_READ
+        )));
+        // Not the last line: read on from the next.
+        fs::write(
+            root.join("two.txt"),
+            format!("{}\nnext\n", "é".repeat(MOST_READ)),
+        )
+        .unwrap();
+        let read = run(&root, "read_file", json!({"path": "two.txt"})).unwrap();
         assert!(read.ends_with(&format!(
             "\n… (the first {MOST_READ} bytes of line 1, which is too long to read whole; \
              read on with from_line 2)"

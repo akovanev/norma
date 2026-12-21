@@ -97,6 +97,9 @@ pub struct Proposal {
 /// The tools of Claude Code's that a planner, or a task that only looks,
 /// is given: reading, and commands, which Claude Code asks about (and the
 /// user answers) unless its own settings let them be.
+/// The most bytes one read gives a worker on Ollama: all it reads is sent
+/// again in every round, so less than a conversation's 100,000.
+const WORKER_MOST_READ: usize = 32_000;
 const LOOKING_TOOLS: &str = "Read,Bash";
 /// Claude Code's tools that touch one file, by its path (`file_path`):
 /// answered by the run where the path is in the task's copy.
@@ -686,6 +689,7 @@ impl Conductor {
         // it was told, the task itself, is left out without a word.
         options.whole = true;
         options.context = self.settings.setup.ollama_tokens();
+        options.most_read = Some(WORKER_MOST_READ);
         // How hard it is to think, as the place was set: Claude Code is
         // told it as it starts (`--effort`), Codex with each turn. Ollama
         // takes none.
@@ -2128,6 +2132,43 @@ fn used(using: &Use) -> String {
     text
 }
 
+/// Where a model of Ollama's spent its time, for the end of its row's
+/// time: `load 12s · prompt 1.2M in 8m 03s (2.5k/s) · write 10k in 3m 10s
+/// (52/s)`, a part left out where it is zero. Empty where nothing is
+/// known of it, which is every row of Claude Code's and Codex's.
+fn where_time_went(using: &Use) -> String {
+    // A phase under a second is written in milliseconds, not as `0s`.
+    let span = |millis: u64| {
+        if millis < 1000 {
+            format!("{millis}ms")
+        } else {
+            took(millis / 1000)
+        }
+    };
+    let rate = |count: u64, millis: u64| tokens(count.saturating_mul(1000) / millis.max(1));
+    let mut parts = Vec::new();
+    if using.load_ms > 0 {
+        parts.push(format!("load {}", span(using.load_ms)));
+    }
+    if using.prompt_ms > 0 {
+        parts.push(format!(
+            "prompt {} in {} ({}/s)",
+            tokens(using.input),
+            span(using.prompt_ms),
+            rate(using.input, using.prompt_ms)
+        ));
+    }
+    if using.write_ms > 0 {
+        parts.push(format!(
+            "write {} in {} ({}/s)",
+            tokens(using.output),
+            span(using.write_ms),
+            rate(using.output, using.write_ms)
+        ));
+    }
+    parts.join(" · ")
+}
+
 /// What every worker spent, as it is said before a turn ends: a row for
 /// each model of each worker (the planner first, then the tasks in the
 /// plan's order, then the integrator; each try), its time on its first;
@@ -2161,6 +2202,16 @@ fn spent_table(spending: &[Spending], all_took: Duration) -> String {
                 &using.model
             };
             let time = if index == 0 { time.as_str() } else { "" };
+            let went = if spending.provider == Provider::Ollama {
+                where_time_went(using)
+            } else {
+                String::new()
+            };
+            let time = match (time.is_empty(), went.is_empty()) {
+                (_, true) => time.to_string(),
+                (true, false) => went,
+                (false, false) => format!("{time} · {went}"),
+            };
             text.push_str(&format!(
                 "| {label} | {} | {} | {time} |\n",
                 cell(model),

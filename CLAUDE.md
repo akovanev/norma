@@ -345,7 +345,10 @@ both (`default-members`).
     for each model of each worker: its agent's id with the task's title,
     the model, the tokens as `1.2k (in 1.0k, out 200)` with `cache …`
     if any were read or written, and its time on its first row (`—`
-    for one that said nothing spent); the planner first, then the tasks
+    for one that said nothing spent), and for a model of Ollama's, after
+    its time, where it went (`where_time_went`: `load 12s · prompt 1.2M
+    in 8m 03s (2.5k/s) · write 10k in 3m 10s (52/s)`, a part that is
+    zero left out, a time under a second in milliseconds, `950ms`; the export copies the table as it is); the planner first, then the tasks
     in the plan's order with every try, then the integrator. Under it
     `**By model:** … — **all** … in <time>`, the time since the turn
     began. Nothing is said if no worker was hired. A worker's words are kept by block, in order,
@@ -368,7 +371,9 @@ both (`default-members`).
     how long a turn
     took as it is shown (`took`: `12s`, `1m 05s`, `1h 02m`).
     `Event::Spent(Spent)` is what the session has spent so far, its
-    totals, not what one turn cost: sent before each `Event::TurnEnded`,
+    totals, not what one turn cost: sent before each `Event::TurnEnded`
+    (Ollama's also after each answer of a turn, so a worker cut off
+    mid-turn still has what its finished answers spent),
     so whoever hears it keeps the latest and never adds them up. `Spent`
     is a `Use` for each model (input, output, cache read, cache written,
     `total()`), kept in the order of the models' names, and `millis`.
@@ -429,18 +434,23 @@ both (`default-members`).
     models Ollama keeps on this machine, asked over HTTP by
     `agent/http.rs` (one request a connection, no TLS); what it spent is
     `prompt_eval_count` and `eval_count` of each answer's last chunk
-    added up, and `total_duration`, said when a turn fails or is
-    stopped too. With `Options::whole` it is sent `truncate` and
+    added up, and `total_duration`, `load_duration`,
+    `prompt_eval_duration` and `eval_duration` (`Use::load_ms`,
+    `prompt_ms`, `write_ms`, zero for the other providers), said when a
+    turn fails or is stopped too. With `Options::whole` it is sent `truncate` and
     `shift` off, and with `Options::context` `options.num_ctx`: Ollama
     then refuses with a 400 what is more than the model takes at once
     ("What it was given no longer fits…", `does_not_fit`), where left
     to itself it leaves out the oldest of what was said, the task
-    first, and answers what is left. Only a run's workers say so.
+    first, and answers what is left. Only a run's workers say so, and a
+    worker is also sent `keep_alive` 30m, so its model stays loaded.
     `agent/files.rs` is the tools such a model is given to look at the
     open folder with (list a folder, read a file, look for text), which
     change nothing and reach nothing outside it; a file is read from
     a line on (`from_line`, from 1; the start without), at most
-    100,000 bytes and whole lines of it, and what is cut ends by
+    100,000 bytes for a conversation and 32,000 for a run's worker (a
+    single line longer than that is still given whole up to 100,000)
+    (`Options::most_read`), and whole lines of it, and what is cut ends by
     saying which lines those were and which to read on from; only so
     many lines with `lines`, and a search shows up to 5 lines around
     each line found with `context` (`name-12- …` beside `name:13: …`,
@@ -721,8 +731,11 @@ both (`default-members`).
     stands for each block to tell one that changed; and its Mermaid
     diagrams made into pictures (`Diagrams`), and the picture of an
     SVG previewed (`Diagrams::picture`). The assistant still
-    draws its answers its own way (`assistant/markdown.rs`), with a
-    selection; nothing here is selectable.
+    draws its answers its own way (`assistant/markdown.rs`); a
+    preview's texts are selected as the assistant's are
+    (`assistant/selection.rs`),
+    each numbered as it is drawn (`Drawing`) and listed in that order
+    by `pieces`, a diagram's not among them.
   - `settings.rs` — the `SettingsPanel` view, the root of the Settings
     window (Norma → Settings… on macOS, File → Settings… elsewhere): the
     list of themes, and under it three groups of − and +: Editor &
@@ -1179,7 +1192,11 @@ both (`default-members`).
   which items changed (`remeasure_items`, or `splice` when the count
   changed), never `reset`, which would scroll back to the top at every
   key; except for the first text, where a splice at the top would push
-  the list to its end.
+  the list to its end. So is its selection, one per tab (`Tab::marked`,
+  by item, piece and byte; `Tab::spots` where its texts were painted,
+  emptied in `render_preview`): when it is made again, one wholly
+  before or after the items that changed stays (moved with the items
+  after them), any other goes (`kept_selection`).
 - **A preview follows its text's tab, not its own scroll**
   (`follow_previews`, called at the top of `Editor::render`). The tab
   of the file looked at (the active pane's, or the first that shows it)
@@ -2452,7 +2469,9 @@ platform behaviour.
   model asks for the lines around, or for a part of a file by its
   lines, in place of reading all of it was never tried with a real
   one, nor what time it saves a run), a
-  file is read 100,000 bytes at a time (the model has to ask for the
+  file is read 100,000 bytes at a time (32,000 for a run's worker, which
+  is also sent `keep_alive` 30m; a single line longer than that is still
+  given whole up to 100,000) (the model has to ask for the
   next part by its line; a line longer than that is cut and its rest
   can't be read), and one over 2 MB or not
   UTF-8 not at all. A chat opened again from the list is sent what was
@@ -2867,8 +2886,17 @@ The first click of a double click follows the link. The model chosen, the panel'
   assistant's answers are (a line break in a paragraph is kept, no
   HTML, no pictures, no footnotes), and
   drawn by a copy of the assistant's drawing (`markdown_view`), not the
-  same one. Nothing in a preview can be selected or copied but a block
-  of code. Code blocks and tables wider than the pane move sideways,
+  same one. Its text (paragraphs, headings, items of lists, quotes,
+  cells, code, and the Markdown of a spec's descriptions) is selected
+  with the mouse and copied as plain text, the marks of lists put back;
+  diagrams, pictures and SVG previews are not, nor what a spec draws
+  outside its descriptions' Markdown (method, path, an operation's
+  summary, names, types, servers, and the descriptions of parameters,
+  bodies, responses and properties); no Select All, no keys that move
+  the selection, the first click of a double click on a link follows
+  it, and a drag past the top or bottom scrolls only while the mouse
+  moves. Selecting was only tried in the headless window
+  (`previewing::selecting`), in the dark colours. Code blocks and tables wider than the pane move sideways,
   by a sideways movement only (two fingers, or Shift and the wheel),
   with no scrollbar; a table's columns are as wide as their longest
   word needs, so a cell of plain words may not wrap before it scrolls.

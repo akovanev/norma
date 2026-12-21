@@ -252,6 +252,7 @@ impl Wire {
                     output: number(used, "outputTokens").unwrap_or(0),
                     cache_read: number(used, "cacheReadInputTokens").unwrap_or(0),
                     cache_written: number(used, "cacheCreationInputTokens").unwrap_or(0),
+                    ..Use::default()
                 })
                 .collect(),
             (None, Some(used)) => vec![Use {
@@ -260,6 +261,7 @@ impl Wire {
                 output: number(used, "output_tokens").unwrap_or(0),
                 cache_read: number(used, "cache_read_input_tokens").unwrap_or(0),
                 cache_written: number(used, "cache_creation_input_tokens").unwrap_or(0),
+                ..Use::default()
             }],
             (None, None) => return None,
         };
@@ -1362,6 +1364,7 @@ mod tests {
             output,
             cache_read: read,
             cache_written: written,
+            ..Use::default()
         }
     }
 

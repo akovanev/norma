@@ -541,3 +541,194 @@ pub fn preview_dragged_back() {
     ui.screenshot("text-again");
     assert_eq!(ui.lines()[0], "# Previewed 😀");
 }
+
+const SELECTING: &str = "Alpha bravo charlie delta echo.\n\nFoxtrot golf hotel india juliet.\n\n\
+```\nfirst line\nsecond line\n```\n\nSee [the other page](docs/other.md) for more.\n\n\
+| A | B |\n| - | - |\n|   | C |\n";
+
+/// Where the first line of the text of item `item` of the preview looked
+/// at is, `x` into it: its left edge and the middle of its first row.
+fn preview_text_at(ui: &mut Ui, item: usize, x: f32) -> (f32, f32) {
+    let bounds = ui
+        .editor(move |editor, _, _| editor.preview_item_bounds(item))
+        .unwrap_or_else(|| panic!("item {item} of the preview is not in view"));
+    // The items are 24 wide on each side; the first has 16 over it, and a
+    // row of text at 14 is 21.7 tall.
+    let top = if item == 0 { 16. } else { 0. };
+    (
+        f32::from(bounds.left()) + 24. + x,
+        f32::from(bounds.top()) + top + 11.,
+    )
+}
+
+/// The text of a preview selected with the mouse and copied: a drag across
+/// two paragraphs, a word, a line of code, Shift; the button of a block of
+/// code still copies all of it; a link is followed by a plain click only;
+/// and typing in the file keeps the selection inside what is shown.
+pub fn selecting() {
+    let mut ui = Ui::new("preview-selecting");
+    let root = folder(&ui);
+    fs::write(root.join("selecting.md"), SELECTING).unwrap();
+    ui.open_folders(&[&root]);
+    ui.click_row("selecting.md");
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    open_preview_keys(&mut ui);
+    wait_for_preview(&mut ui, "See the other page for more.");
+    ui.draw();
+    // Opening it leaves the keyboard in the file.
+    assert_eq!(ui.active_pane(), 0);
+    let first = "Alpha bravo charlie delta echo.";
+    let second = "Foxtrot golf hotel india juliet.";
+
+    // A drag from inside the first paragraph into the second: the end of
+    // the one and the start of the other, a line left empty between.
+    let from = preview_text_at(&mut ui, 0, 60.);
+    let to = preview_text_at(&mut ui, 1, 50.);
+    ui.drag(from, to);
+    // The press gave the preview the keyboard.
+    assert_eq!(ui.active_pane(), 1);
+    ui.screenshot("dragged");
+    let copied = ui.copy().expect("nothing was copied");
+    let (end, start) = copied
+        .split_once("\n\n")
+        .unwrap_or_else(|| panic!("not two paragraphs: {copied:?}"));
+    assert!(
+        !end.is_empty() && end.len() < first.len() && first.ends_with(end),
+        "{copied:?}"
+    );
+    assert!(
+        !start.is_empty() && start.len() < second.len() && second.starts_with(start),
+        "{copied:?}"
+    );
+    // Copy did nothing to the file.
+    assert!(!ui.is_dirty(&root.join("selecting.md")));
+
+    // A release the window never saw: the press is still held as far as
+    // the preview knows, and a move with no button held changes nothing.
+    let (x, y) = preview_text_at(&mut ui, 0, 60.);
+    ui.mouse_down(x, y, false);
+    ui.draw();
+    let (x, y) = preview_text_at(&mut ui, 1, 50.);
+    ui.mouse_move_free(x, y);
+    assert_eq!(ui.editor(|editor, _, _| editor.selected_in_preview()), "");
+    let (x, y) = preview_text_at(&mut ui, 1, 90.);
+    ui.mouse_move_free(x, y);
+    assert_eq!(ui.editor(|editor, _, _| editor.selected_in_preview()), "");
+    ui.mouse_up(x, y);
+
+    // A double click takes a word.
+    let (x, y) = preview_text_at(&mut ui, 0, 14.);
+    ui.double_click(x, y);
+    ui.screenshot("word");
+    assert_eq!(ui.copy().as_deref(), Some("Alpha"));
+
+    // A triple click takes a line of a block of code: under its header of
+    // 24, its border and its padding of 8.
+    let (x, y) = preview_text_at(&mut ui, 2, 30.);
+    ui.triple_click(x, y + 1. + 24. + 1. + 8.);
+    assert_eq!(ui.copy().as_deref(), Some("first line"));
+
+    // Shift with a click carries it on, across the code.
+    let (x, y) = preview_text_at(&mut ui, 0, 0.);
+    ui.click(x, y);
+    let (x, y) = preview_text_at(&mut ui, 3, 20.);
+    ui.shift_click(x, y);
+    ui.screenshot("shift");
+    let copied = ui.copy().expect("nothing was copied");
+    assert!(copied.starts_with(first), "{copied:?}");
+    assert!(
+        copied.contains(&format!(
+            "{first}\n\n{second}\n\nfirst line\nsecond line\n\nSe"
+        )),
+        "{copied:?}"
+    );
+
+    // A table with an empty cell copies as the rows it has: the cell's
+    // tab is kept.
+    let (x, y) = preview_text_at(&mut ui, 3, 0.);
+    ui.click(x, y);
+    let table = ui
+        .editor(|editor, _, _| editor.preview_item_bounds(4))
+        .expect("the table is not in view");
+    ui.shift_click(
+        f32::from(table.right()) - 25.,
+        f32::from(table.bottom()) - 2.,
+    );
+    let copied = ui.copy().expect("nothing was copied");
+    assert!(copied.ends_with("A\tB\n\tC"), "{copied:?}");
+
+    // The button of the block of code copies all of it, as before: at the
+    // right end of its header.
+    let bounds = ui
+        .editor(|editor, _, _| editor.preview_item_bounds(2))
+        .unwrap();
+    ui.clear_clipboard();
+    ui.click(
+        f32::from(bounds.right()) - 24. - 1. - 4. - 10.,
+        f32::from(bounds.top()) + 1. + 12.,
+    );
+    assert_eq!(ui.clipboard().as_deref(), Some("first line\nsecond line"));
+
+    // Typed in the file, the selection stays where it was in what did
+    // not change, moves with what is put in before it, and goes with what
+    // changed under it.
+    let (x, y) = preview_text_at(&mut ui, 1, 70.);
+    ui.double_click(x, y);
+    let golf = ui.editor(|editor, _, _| editor.selected_in_preview());
+    assert_eq!(golf, "golf");
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    ui.type_text("Zulu ");
+    wait_for_preview(&mut ui, "Zulu Alpha");
+    assert_eq!(
+        ui.editor(|editor, _, _| editor.selected_in_preview()),
+        "golf"
+    );
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    ui.type_text("New");
+    ui.key("enter");
+    ui.key("enter");
+    ui.wait_until("a paragraph put in at the top", |ui| {
+        preview(ui).is_some_and(|lines| lines[0] == "New")
+    });
+    assert_eq!(
+        preview(&mut ui).unwrap()[..3],
+        ["New", "Zulu Alpha bravo charlie delta echo.", second]
+    );
+    assert_eq!(
+        ui.editor(|editor, _, _| editor.selected_in_preview()),
+        "golf"
+    );
+    ui.screenshot("typed");
+    // Typed into the paragraph that is selected: it goes, and nothing is
+    // copied.
+    ui.click(TEXT_LEFT + 1., line_y(4));
+    ui.type_text("Yankee ");
+    wait_for_preview(&mut ui, "Yankee");
+    assert_eq!(ui.editor(|editor, _, _| editor.selected_in_preview()), "");
+    // Every start of the text typed over a selection is drawn, never a
+    // panic.
+    let (x, y) = preview_text_at(&mut ui, 0, 0.);
+    ui.click(x, y);
+    let (x, y) = preview_text_at(&mut ui, 4, 20.);
+    ui.shift_click(x, y);
+    ui.click(TEXT_LEFT + 1., line_y(0));
+    for _ in 0..5 {
+        ui.key("delete");
+        ui.draw();
+    }
+    ui.type_text("Xray ");
+    wait_for_preview(&mut ui, "Xray Zulu");
+    ui.draw();
+
+    // A drag that ends on a link selects; it does not follow it.
+    let (x, y) = preview_text_at(&mut ui, 3, 40.);
+    ui.drag((x, y), (x + 50., y));
+    assert_eq!(pane_titles(&mut ui, 0), ["selecting.md"]);
+    assert!(
+        !ui.editor(|editor, _, _| editor.selected_in_preview())
+            .is_empty()
+    );
+    // A plain click on it follows it.
+    ui.click(x + 20., y);
+    assert_eq!(pane_titles(&mut ui, 0), ["selecting.md", "other.md"]);
+}

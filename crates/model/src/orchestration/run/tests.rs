@@ -1689,6 +1689,7 @@ fn what_was_spent_is_said_in_a_table_of_its_own() {
                         output: 2_200,
                         cache_read: 500,
                         cache_written: 0,
+                        ..Use::default()
                     },
                     Use {
                         model: "haiku".to_string(),
@@ -1712,6 +1713,128 @@ fn what_was_spent_is_said_in_a_table_of_its_own() {
          \n**By model:** chosen 12.8k · haiku 11 — **all** 12.8k in 3m 05s"
     );
     assert!(spent_table(&spending[..1], Duration::ZERO).contains("**By model:** nothing counted"));
+}
+
+#[test]
+fn an_ollama_workers_row_says_where_its_time_went() {
+    let ollama = |load_ms, prompt_ms, write_ms| Spending {
+        job: Job::Task(0),
+        label: "plan1-task1".to_string(),
+        pick: "qwen".to_string(),
+        provider: Provider::Ollama,
+        spent: Some(Spent {
+            uses: vec![Use {
+                model: "qwen".to_string(),
+                input: 1_200_000,
+                output: 10_000,
+                load_ms,
+                prompt_ms,
+                write_ms,
+                ..Use::default()
+            }],
+            millis: 0,
+        }),
+        took: Duration::from_secs(900),
+    };
+    let rows = |spending: &Spending| {
+        spent_table(std::slice::from_ref(spending), Duration::ZERO)
+            .lines()
+            .nth(4)
+            .unwrap()
+            .to_string()
+    };
+    assert_eq!(
+        rows(&ollama(12_000, 483_000, 190_000)),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s · load 12s · \
+         prompt 1.2M in 8m 03s (2.5k/s) · write 10.0k in 3m 10s (52/s) |"
+    );
+    // A phase under a second is written in milliseconds.
+    assert_eq!(
+        rows(&ollama(0, 950, 190_000)),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s · \
+         prompt 1.2M in 950ms (1.3M/s) · write 10.0k in 3m 10s (52/s) |"
+    );
+    // A part that is zero is left out, all zero leaves the row as it was.
+    assert_eq!(
+        rows(&ollama(0, 0, 190_000)),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s · write 10.0k in 3m 10s (52/s) |"
+    );
+    assert_eq!(
+        rows(&ollama(0, 0, 0)),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s |"
+    );
+    // The same figures on a row of Claude Code's are not looked at.
+    let mut claude = ollama(12_000, 483_000, 190_000);
+    claude.provider = Provider::Claude;
+    assert_eq!(
+        rows(&claude),
+        "| plan1-task1 | qwen | 1.2M (in 1.2M, out 10.0k) | 15m 00s |"
+    );
+}
+
+#[test]
+fn a_model_of_ollamas_that_timed_out_keeps_what_its_finished_rounds_spent() {
+    let Some(repo) = repo("run-late-spent", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("late-spent");
+    // An Ollama that answers the first round (a tool, with its durations)
+    // and then never answers.
+    let host = serve(|asked, stream| {
+        use std::io::Read;
+        let said: Value = serde_json::from_str(&asked.body).unwrap();
+        let last = said["messages"].as_array().unwrap().last().unwrap().clone();
+        chunked_head(stream);
+        if last["role"] == "user" {
+            let done = json!({
+                "message": {"content": "", "tool_calls": [
+                    {"function": {"name": "read_file", "arguments": {"path": "README.md"}}}
+                ]},
+                "done": true,
+                "prompt_eval_count": 100,
+                "eval_count": 10,
+                "total_duration": 1_500_000_000u64,
+                "load_duration": 400_000_000u64,
+                "prompt_eval_duration": 700_000_000u64,
+                "eval_duration": 300_000_000u64,
+            });
+            chunk(stream, &format!("{done}\n"));
+            chunk(stream, "");
+        } else {
+            stream
+                .set_read_timeout(Some(Duration::from_secs(20)))
+                .unwrap();
+            let _ = stream.read(&mut [0; 16]);
+        }
+    });
+    let plan = plan_answer(&[("s", "simple", "TASK-S", &[])]);
+    let mut settings = settings(shared.join("runs"));
+    settings.setup.set_ollama_seconds(1);
+    let (session, woken) = start_with(&repo, &shared, &plan, "planner", Some(host), settings);
+    planned(&session, &woken);
+    session.run(HashMap::new());
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(
+        told_it_failed(
+            &events,
+            "plan1-task1",
+            "It took more than 1s, the most a model of Ollama's is given."
+        ),
+        "{events:#?}"
+    );
+    // The row of the model that was cut off has what its first round spent.
+    let spent = spent_said(&events);
+    let row = spent
+        .lines()
+        .find(|line| line.starts_with("| plan1-task1") && line.contains("| qwen |"))
+        .unwrap_or_else(|| panic!("no row of qwen's: {spent}"));
+    assert!(row.contains("| 110 (in 100, out 10) |"), "{row}");
+    assert!(
+        row.contains("load 400ms · prompt 100 in 700ms (142/s) · write 10 in 300ms (33/s)"),
+        "{row}"
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
 }
 
 #[test]

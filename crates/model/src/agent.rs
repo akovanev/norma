@@ -291,6 +291,12 @@ pub struct Use {
     pub output: u64,
     pub cache_read: u64,
     pub cache_written: u64,
+    /// Where a model of Ollama's spent its time, in milliseconds, added up
+    /// from its answers: loading the model, reading the prompt, writing.
+    /// Zero for the other providers, which say nothing of it.
+    pub load_ms: u64,
+    pub prompt_ms: u64,
+    pub write_ms: u64,
 }
 
 impl Use {
@@ -332,6 +338,9 @@ impl Spent {
         kept.output = kept.output.saturating_add(more.output);
         kept.cache_read = kept.cache_read.saturating_add(more.cache_read);
         kept.cache_written = kept.cache_written.saturating_add(more.cache_written);
+        kept.load_ms = kept.load_ms.saturating_add(more.load_ms);
+        kept.prompt_ms = kept.prompt_ms.saturating_add(more.prompt_ms);
+        kept.write_ms = kept.write_ms.saturating_add(more.write_ms);
     }
 }
 
@@ -467,6 +476,10 @@ pub struct Options {
     /// How many tokens a model of Ollama's is given at once (`num_ctx`);
     /// as Ollama has it set without.
     pub context: Option<u32>,
+    /// The most bytes one read of a model of Ollama's gives; `None` is
+    /// the usual 100,000. A run's workers are given less, since all a
+    /// model reads is sent again in every round.
+    pub most_read: Option<usize>,
     /// What the orchestrator hands work out by: the setup, the models
     /// offered, and where its copies go. Only for
     /// [`Provider::Orchestrator`].
@@ -505,6 +518,7 @@ impl Options {
             tools: None,
             whole: false,
             context: None,
+            most_read: None,
             run: None,
             agents: None,
             codex_roles: Vec::new(),

@@ -174,6 +174,7 @@ impl Count {
             output: self.output.saturating_sub(before.output),
             cache_read: self.cached.saturating_sub(before.cached),
             cache_written: self.cache_written.saturating_sub(before.cache_written),
+            ..Use::default()
         }
     }
 }

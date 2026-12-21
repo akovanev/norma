@@ -11,6 +11,10 @@
 //! is known only for those painted in the frame being shown ([`Spot`],
 //! left by [`Selectable`] as it paints): the framework's text layout ends
 //! the program when it is asked about a text it has not placed.
+//!
+//! The preview of a file (`editor::preview`) is selected the same way: a
+//! part is then an item of its list, a block of Markdown or a part of a
+//! spec.
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
@@ -24,7 +28,7 @@ use crate::{model::text_area::TextArea, ui::theme::theme};
 
 /// A place in a conversation: a byte of a piece of text of a part.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct Place {
+pub(crate) struct Place {
     /// Which part of the conversation.
     pub part: usize,
     /// Which piece of text of the part, in the order they are drawn.
@@ -35,12 +39,15 @@ pub(super) struct Place {
 
 /// A piece of text of a part, as it is copied.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) struct Piece {
+pub(crate) struct Piece {
     pub text: SharedString,
     /// What is between it and the piece before it of the same part: a
     /// line break, the mark of an item of a list, the gap between two
     /// cells.
     pub before: String,
+    /// Whether `before` is copied even when the piece says nothing: a
+    /// table's empty cell still takes its place between the others.
+    pub keeps_before: bool,
 }
 
 impl Piece {
@@ -48,6 +55,15 @@ impl Piece {
         Self {
             text: text.into(),
             before: before.into(),
+            keeps_before: false,
+        }
+    }
+
+    /// A cell of a table: as `new`, but an empty one keeps its separator.
+    pub fn cell(text: impl Into<SharedString>, before: impl Into<String>) -> Self {
+        Self {
+            keeps_before: true,
+            ..Self::new(text, before)
         }
     }
 }
@@ -55,7 +71,7 @@ impl Piece {
 /// What is selected in a conversation: from where the mouse went down to
 /// where it is now, whichever comes first.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) struct Selection {
+pub(crate) struct Selection {
     pub anchor: Place,
     pub head: Place,
 }
@@ -121,20 +137,58 @@ impl Selection {
         (from < to).then_some(from..to)
     }
 
+    /// Whether the piece `piece` of the part `part` is between the two
+    /// ends of the selection, whatever it says.
+    fn reaches(&self, part: usize, piece: usize) -> bool {
+        let (start, end) = self.ends();
+        let here = (part, piece);
+        here >= (start.part, start.piece) && here <= (end.part, end.piece)
+    }
+
     /// What is selected, as it is copied. `pieces_of` says the pieces of
     /// text of a part, in the order they are drawn.
-    pub fn text(&self, mut pieces_of: impl FnMut(usize) -> Vec<Piece>) -> String {
+    pub fn text(&self, pieces_of: impl FnMut(usize) -> Vec<Piece>) -> String {
+        self.joined(pieces_of, false)
+    }
+
+    /// The same, but a part that starts with the mark of an item of a
+    /// list or a quote (what is before its first piece, after the line
+    /// left empty) keeps it: a preview's parts are its blocks, so a list
+    /// is a part of its own.
+    pub fn text_with_marks(&self, pieces_of: impl FnMut(usize) -> Vec<Piece>) -> String {
+        self.joined(pieces_of, true)
+    }
+
+    fn joined(&self, mut pieces_of: impl FnMut(usize) -> Vec<Piece>, marks: bool) -> String {
         let (start, end) = self.ends();
         let mut said = String::new();
         for part in start.part..=end.part {
             let mut first = true;
-            for (piece, Piece { text, before }) in pieces_of(part).iter().enumerate() {
-                let Some(range) = self.in_piece(part, piece, text) else {
-                    continue;
+            for (
+                piece,
+                Piece {
+                    text,
+                    before,
+                    keeps_before,
+                },
+            ) in pieces_of(part).iter().enumerate()
+            {
+                // An empty cell has no text to copy but keeps its
+                // separator, when it lies inside what is selected.
+                let range = match self.in_piece(part, piece, text) {
+                    Some(range) => range,
+                    None if text.is_empty() && *keeps_before && self.reaches(part, piece) => 0..0,
+                    None => continue,
                 };
                 if !said.is_empty() {
-                    // A line left empty between two parts.
-                    said.push_str(if first { "\n\n" } else { before });
+                    // A line left empty between two parts (with the mark
+                    // the part starts with, if asked and it says so).
+                    let between = match before.as_str() {
+                        _ if !first => before.as_str(),
+                        apart if marks && apart.starts_with("\n\n") => apart,
+                        _ => "\n\n",
+                    };
+                    said.push_str(between);
                 }
                 first = false;
                 said.push_str(&text[range]);
@@ -146,17 +200,27 @@ impl Selection {
 
 /// The word of `text` at `index`, or the blanks or the marks there: what
 /// a double click selects, as in the message.
-pub(super) fn word_at(text: &str, index: usize) -> Range<usize> {
+pub(crate) fn word_at(text: &str, index: usize) -> Range<usize> {
     let mut area = TextArea::default();
     area.set_text(text);
     area.select_word_at(index.min(text.len()));
     area.selection()
 }
 
+/// The line of `text` that `index` is in, without its break: what a
+/// triple click selects in a preview (a line of a block of code, or a
+/// paragraph whole).
+pub(crate) fn line_at(text: &str, index: usize) -> Range<usize> {
+    let index = text.floor_char_boundary(index.min(text.len()));
+    let start = text[..index].rfind('\n').map_or(0, |at| at + 1);
+    let end = text[index..].find('\n').map_or(text.len(), |at| index + at);
+    start..end
+}
+
 /// `highlights` with the bytes `selected` drawn on `color` as well.
 /// `highlights` are in order and apart, as the text element wants them,
 /// and so is what is handed back; nothing of it is empty.
-pub(super) fn with_selection(
+pub(crate) fn with_selection(
     highlights: Vec<(Range<usize>, HighlightStyle)>,
     selected: Range<usize>,
     color: Hsla,
@@ -205,7 +269,7 @@ pub(super) fn with_selection(
 }
 
 /// Where a piece of text was painted in the frame being shown.
-pub(super) struct Spot {
+pub(crate) struct Spot {
     part: usize,
     piece: usize,
     layout: TextLayout,
@@ -222,12 +286,12 @@ impl Spot {
 
 /// The pieces painted in the frame being shown. Emptied as the panel is
 /// drawn, filled as its texts are painted.
-pub(super) type Spots = Rc<RefCell<Vec<Spot>>>;
+pub(crate) type Spots = Rc<RefCell<Vec<Spot>>>;
 
 /// The place in the conversation nearest to `position` in the window, if
 /// any text is in view: in the piece under it, or the one nearest above
 /// or below, then sideways.
-pub(super) fn place_at(spots: &[Spot], position: Point<Pixels>) -> Option<Place> {
+pub(crate) fn place_at(spots: &[Spot], position: Point<Pixels>) -> Option<Place> {
     let (x, y) = (f32::from(position.x), f32::from(position.y));
     // How far outside `from..to` `at` is.
     let beyond =
@@ -262,7 +326,7 @@ pub(super) fn place_at(spots: &[Spot], position: Point<Pixels>) -> Option<Place>
 
 /// What the drawing of a part needs to mark what is selected of it, and
 /// to say where its texts are.
-pub(super) struct Marker {
+pub(crate) struct Marker {
     pub part: usize,
     pub selection: Option<Selection>,
     pub spots: Spots,
@@ -314,7 +378,7 @@ impl Marker {
 }
 
 /// A piece of text of a conversation, which says where it was painted.
-pub(super) struct Selectable {
+pub(crate) struct Selectable {
     inner: AnyElement,
     part: usize,
     piece: usize,
@@ -399,6 +463,37 @@ mod tests {
             font_weight: Some(FontWeight::BOLD),
             ..Default::default()
         }
+    }
+
+    #[test]
+    fn an_empty_cell_keeps_its_separator_when_copied() {
+        // | A | B |
+        // |   | C |
+        let table = |_: usize| {
+            vec![
+                Piece::cell("A", "\n\n"),
+                Piece::cell("B", "\t"),
+                Piece::cell("", "\n"),
+                Piece::cell("C", "\t"),
+            ]
+        };
+        let all = Selection {
+            anchor: place(0, 0, 0),
+            head: place(0, 3, 1),
+        };
+        assert_eq!(all.text(table), "A\tB\n\tC");
+        // Selected from the middle of B: the empty cell is still inside.
+        let from_b = Selection {
+            anchor: place(0, 1, 0),
+            head: place(0, 3, 1),
+        };
+        assert_eq!(from_b.text(table), "B\n\tC");
+        // An empty cell past the end of the selection adds nothing.
+        let short = Selection {
+            anchor: place(0, 0, 0),
+            head: place(0, 1, 1),
+        };
+        assert_eq!(short.text(table), "A\tB");
     }
 
     #[test]
@@ -499,6 +594,36 @@ mod tests {
         assert_eq!(word_at("saved by itself", 99), 9..15);
         assert_eq!(word_at("день 😀", 2), 0..8);
         assert_eq!(word_at("", 0), 0..0);
+    }
+
+    #[test]
+    fn a_triple_click_takes_the_line_under_it() {
+        let code = "fn main() {\n    let ж = 1;\n}";
+        assert_eq!(&code[line_at(code, 0)], "fn main() {");
+        assert_eq!(&code[line_at(code, 14)], "    let ж = 1;");
+        // In the middle of a letter of several bytes, and past the end.
+        assert_eq!(&code[line_at(code, 21)], "    let ж = 1;");
+        assert_eq!(&code[line_at(code, 99)], "}");
+        assert_eq!(line_at("", 3), 0..0);
+        assert_eq!(&code[line_at(code, 11)], "fn main() {");
+    }
+
+    #[test]
+    fn a_part_that_starts_with_a_list_keeps_its_mark() {
+        // The blocks of a preview are parts of their own: one that is a
+        // list says so before its first item.
+        let pieces = |part: usize| match part {
+            0 => vec![Piece::new("Some words", "\n\n")],
+            _ => vec![Piece::new("one", "\n\n- "), Piece::new("two", "\n- ")],
+        };
+        let across = Selection {
+            anchor: place(0, 0, 5),
+            head: place(1, 1, 3),
+        };
+        assert_eq!(across.text_with_marks(pieces), "words\n\n- one\n- two");
+        // The assistant's answers are parts of their own, copied as they
+        // were.
+        assert_eq!(across.text(pieces), "words\n\none\n- two");
     }
 
     /// Checks what [`with_selection`] made of `highlights` in `text`: in

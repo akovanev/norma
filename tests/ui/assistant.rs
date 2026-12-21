@@ -2921,6 +2921,7 @@ fn spent(uses: &[(&str, u64, u64)]) -> Spent {
                 output,
                 cache_read: 0,
                 cache_written: 0,
+                ..Use::default()
             })
             .collect(),
         millis: 0,

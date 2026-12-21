@@ -22,21 +22,32 @@
 //! of the preview, as far down it as the line is into the item's lines
 //! (`follow_previews`). Only a change in the file's tab does this, so the
 //! preview can be scrolled by hand in between.
+//!
+//! Its texts are selected with the mouse and copied, as the assistant's
+//! answers are (`assistant::selection`): each tab has its own selection,
+//! by item, piece of text and byte, never by pixels, since the items out
+//! of view are not built. A press gives the tab the keyboard, a drag
+//! selects across items, a double click takes a word, a triple click a
+//! line, Shift with a click carries the selection on; Copy takes it as
+//! plain text, with the marks of lists put back. Diagrams, pictures and
+//! the labels of a spec drawn here (a method, a path, a name) are not
+//! selected.
 
 use std::{
     collections::HashMap,
     hash::{DefaultHasher, Hash, Hasher},
+    ops::Range,
     path::Path,
     rc::Rc,
 };
 
 use gpui::{
-    AnyElement, App, Bounds, Context, Div, FontWeight, Hsla, ListAlignment, ListOffset, ListState,
-    ObjectFit, Pixels, SharedString, StyledImage, SvgRenderer, Window, div, img, list, prelude::*,
-    px, relative,
+    AnyElement, App, Bounds, ClipboardItem, Context, Div, FontWeight, Hsla, ListAlignment,
+    ListOffset, ListState, MouseButton, MouseDownEvent, MouseMoveEvent, ObjectFit, Pixels,
+    SharedString, StyledImage, SvgRenderer, Window, div, img, list, prelude::*, px, relative,
 };
 
-use super::{Editor, FileId, display::CODE_FONT};
+use super::{Editor, FileId, Marked, PaneId, display::CODE_FONT};
 use crate::{
     model::{
         follow,
@@ -44,7 +55,9 @@ use crate::{
         svg,
     },
     ui::{
-        markdown_view::{self, Diagram, Diagrams, OnLink, Picture, Shown, TEXT_SIZE},
+        assistant::selection::{Marker, Piece, Selection, line_at, place_at, word_at},
+        markdown_view::{self, Diagram, Diagrams, Drawing, OnLink, Picture, Shown, TEXT_SIZE},
+        resize::follow_event,
         theme::{is_dark, theme},
         zoom::{ZoomedList, at_zoom, scaled, wheel_zooms},
     },
@@ -382,6 +395,41 @@ impl Preview {
     pub(super) fn source(&self) -> FileId {
         self.file
     }
+
+    /// The texts of the item at `item`, in the order they are drawn, as
+    /// they are copied: those of its Markdown. A note, a picture and the
+    /// labels of a spec have none.
+    fn pieces_of(&self, item: usize) -> Vec<Piece> {
+        match self.items.get(item) {
+            Some(Item::Block(block)) => markdown_view::pieces(std::slice::from_ref(block)),
+            Some(Item::Head(head)) => markdown_view::pieces(&head.description),
+            Some(Item::Group { description, .. }) => markdown_view::pieces(description),
+            Some(Item::Operation(operation)) => markdown_view::pieces(&operation.description),
+            Some(Item::Schema(schema)) => markdown_view::pieces(&schema.description),
+            _ => Vec::new(),
+        }
+    }
+}
+
+/// What is left of the selection `marked` once the items `changed` of a
+/// preview were made again as `count` others: as it was if it is wholly
+/// before them, moved with the items after them if it is wholly after,
+/// none if any of it was in them.
+fn kept_selection(marked: Marked, changed: &Range<usize>, count: usize) -> Option<Marked> {
+    let before = |part: usize| part < changed.start;
+    let after = |part: usize| part >= changed.end;
+    let (anchor, head) = (marked.anchor, marked.head);
+    if before(anchor.part) && before(head.part) {
+        return Some(marked);
+    }
+    if after(anchor.part) && after(head.part) {
+        let moved = |part: usize| part - changed.len() + count;
+        let mut marked = marked;
+        marked.anchor.part = moved(anchor.part);
+        marked.head.part = moved(head.part);
+        return Some(marked);
+    }
+    None
 }
 
 impl Editor {
@@ -596,15 +644,21 @@ impl Editor {
             .count();
         let changed = same_start..old.len() - same_end;
         let count = new.len() - same_start - same_end;
-        for tab in self.panes.iter().flat_map(|pane| &pane.tabs) {
+        for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
             if tab.file != id {
                 continue;
             }
+            // What was selected of the items made again goes; the rest is
+            // where it was, in texts that are the same.
+            tab.marked = tab
+                .marked
+                .and_then(|marked| kept_selection(marked, &changed, count));
             if let Some(list) = &tab.list {
                 // The first document starts at the top: items put in
                 // before where the list is scrolled to would push it on.
                 if old.is_empty() || list.item_count() != old.len() {
                     list.reset(new.len());
+                    tab.marked = None;
                 } else if changed.len() == count {
                     // As many as there were: the place scrolled to stays,
                     // to the pixel.
@@ -784,9 +838,15 @@ impl Editor {
             });
         let starts = (following && text_of.is_some() && preview.made_of == text_of)
             .then(|| preview.starts.clone());
+        let selecting = self
+            .selecting_preview
+            .is_some_and(|pane| pane == self.panes[index].id);
         let pane = &mut self.panes[index];
+        let pane_id = pane.id;
         let active = pane.active;
         let tab = pane.tabs.get_mut(active)?;
+        // Where the texts are is said again as this frame is painted.
+        tab.spots.borrow_mut().clear();
         let state = tab
             .list
             .get_or_insert_with(|| {
@@ -795,14 +855,22 @@ impl Editor {
             .at_zoom();
         if state.item_count() != count {
             state.reset(count);
+            tab.marked = None;
         }
         if let Some(starts) = starts {
             Self::scroll_to_followed(tab, &state, &starts, line_count, cx);
         }
+        let marked = tab.marked;
+        let spots = tab.spots.clone();
         let editor = cx.entity();
         let document = list(state, move |item, window, cx: &mut App| {
+            let marker = Marker {
+                part: item,
+                selection: marked,
+                spots: spots.clone(),
+            };
             editor.update(cx, |editor, cx| {
-                editor.render_preview_item(id, item, window, cx)
+                editor.render_preview_item(id, item, pane_id, &marker, window, cx)
             })
         })
         .size_full();
@@ -813,10 +881,25 @@ impl Editor {
             .relative()
             .bg(theme.background)
             .text_color(theme.text)
-            // The keyboard is here while the pane is the active one,
-            // though no key does anything to what is shown.
+            // The keyboard is here while the pane is the active one: Copy
+            // takes what is selected (`Editor::copy`), and no other key
+            // does anything to what is shown.
             .track_focus(&pane.focus)
             .key_context("Preview")
+            // What is shown is selected with the mouse.
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                    this.press_preview(pane_id, event, window, cx)
+                }),
+            )
+            .children(selecting.then(|| {
+                follow_event(
+                    cx.entity(),
+                    Self::select_preview_to,
+                    Self::stop_selecting_preview,
+                )
+            }))
             .child(at_zoom(
                 div()
                     .size_full()
@@ -852,11 +935,14 @@ impl Editor {
         )
     }
 
-    /// Item `item` of the preview `id`.
+    /// Item `item` of the preview `id`, as the tab of the pane `pane`
+    /// shows it: `marker` marks what is selected of it there.
     fn render_preview_item(
         &mut self,
         id: FileId,
         item: usize,
+        pane: PaneId,
+        marker: &Marker,
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -871,24 +957,29 @@ impl Editor {
         let on_link: OnLink = Rc::new(move |address, window, cx| {
             editor
                 .update(cx, |editor, cx| {
+                    // Unless the press and the release selected some of
+                    // it (a drag, a double click, Shift), which is what
+                    // they were for.
+                    if editor.preview_has_selection(pane) {
+                        return;
+                    }
                     editor.follow_preview_link(source, address, window, cx)
                 })
                 .ok();
         });
         // Ids inside count from nothing: each item has an id of its own.
-        let mut ids = 0;
+        // So do its texts, each a piece of the item.
+        let drawing = &mut Drawing::new(&on_link, marker);
         let inner = match shown {
-            Item::Block(block) => markdown_view::render(block, &mut ids, &on_link),
+            Item::Block(block) => markdown_view::render(block, drawing),
             Item::Note(note) => div()
                 .py_4()
                 .text_color(theme().text_muted)
                 .child(SharedString::from(note.clone()))
                 .into_any_element(),
-            Item::Head(head) => render_head(head, &mut ids, &on_link),
-            Item::Group { name, description } => {
-                render_group(name, description, &mut ids, &on_link)
-            }
-            Item::Operation(operation) => render_operation(operation, &mut ids, &on_link),
+            Item::Head(head) => render_head(head, drawing),
+            Item::Group { name, description } => render_group(name, description, drawing),
+            Item::Operation(operation) => render_operation(operation, drawing),
             Item::SchemasHeading => div()
                 .pt_6()
                 .pb_1()
@@ -898,7 +989,7 @@ impl Editor {
                 .font_weight(FontWeight::SEMIBOLD)
                 .child("Schemas")
                 .into_any_element(),
-            Item::Schema(schema) => render_schema(schema, &mut ids, &on_link),
+            Item::Schema(schema) => render_schema(schema, drawing),
             Item::Picture(picture) => render_picture(picture),
         };
         let last = item + 1 == preview.items.len();
@@ -963,6 +1054,167 @@ impl Editor {
         self.open(path, cx);
     }
 
+    // ---- Selecting what is shown ----
+
+    /// The tab shown in the pane `pane`, if it shows a preview: the
+    /// pane's place, and the tab.
+    fn preview_tab_in(&mut self, pane: PaneId) -> Option<(usize, &mut super::Tab)> {
+        let index = self.pane_index(pane)?;
+        let id = self.panes[index].tab()?.file;
+        self.preview_by_id(id)?;
+        let pane = &mut self.panes[index];
+        let active = pane.active;
+        Some((index, pane.tabs.get_mut(active)?))
+    }
+
+    /// Whether something is selected in the preview shown in the pane
+    /// `pane`.
+    fn preview_has_selection(&self, pane: PaneId) -> bool {
+        self.pane_index(pane)
+            .and_then(|index| self.panes[index].tab())
+            .and_then(|tab| tab.marked)
+            .is_some_and(|marked| !marked.is_empty())
+    }
+
+    /// The mouse went down in the preview shown in the pane `pane`: the
+    /// pane takes the keyboard (so that Copy is asked of it, not of the
+    /// file beside it), and a selection begins where the mouse is, or is
+    /// carried on to there with Shift; twice takes the word, three times
+    /// the line.
+    fn press_preview(
+        &mut self,
+        pane: PaneId,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(index) = self.pane_index(pane) else {
+            return;
+        };
+        // First: making the pane the active one forgets a drag begun
+        // before it is.
+        self.focus_pane_at(index, window, cx);
+        let Some((_, tab)) = self.preview_tab_in(pane) else {
+            return;
+        };
+        let id = tab.file;
+        let place = place_at(&tab.spots.borrow(), event.position);
+        let Some(place) = place else {
+            tab.marked = None;
+            cx.notify();
+            return;
+        };
+        let text = self
+            .preview_by_id(id)
+            .and_then(|preview| preview.pieces_of(place.part).get(place.piece).cloned())
+            .map(|piece| piece.text)
+            .unwrap_or_default();
+        let Some((_, tab)) = self.preview_tab_in(pane) else {
+            return;
+        };
+        tab.marked = Some(match (event.click_count, tab.marked) {
+            (1, Some(marked)) if event.modifiers.shift => Selection {
+                anchor: marked.anchor,
+                head: place,
+            },
+            (1, _) => Selection::at(place),
+            (2, _) => Selection::of(place, word_at(&text, place.index)),
+            _ => Selection::of(place, line_at(&text, place.index)),
+        });
+        self.selecting_preview = (event.click_count == 1).then_some(pane);
+        cx.notify();
+    }
+
+    /// The mouse moved with the button held: the selection ends where it
+    /// is now. Past the top or the bottom of what is in view, more comes
+    /// into view.
+    fn select_preview_to(
+        &mut self,
+        event: &MouseMoveEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(pane) = self.selecting_preview else {
+            return;
+        };
+        // The button was released where the window could not see it.
+        if event.pressed_button != Some(MouseButton::Left) {
+            self.selecting_preview = None;
+            cx.notify();
+            return;
+        }
+        let position = event.position;
+        let Some((_, tab)) = self.preview_tab_in(pane) else {
+            self.selecting_preview = None;
+            return;
+        };
+        let place = place_at(&tab.spots.borrow(), position);
+        if let (Some(place), Some(marked)) = (place, &mut tab.marked) {
+            marked.head = place;
+        }
+        if let Some(list) = &tab.list {
+            let view = list.viewport_bounds();
+            let past = if position.y < view.top() {
+                position.y - view.top()
+            } else if position.y > view.bottom() {
+                position.y - view.bottom()
+            } else {
+                px(0.)
+            };
+            list.scroll_by(past.clamp(px(-40.), px(40.)));
+        }
+        cx.notify();
+    }
+
+    fn stop_selecting_preview(&mut self, cx: &mut Context<Self>) {
+        self.selecting_preview = None;
+        cx.notify();
+    }
+
+    /// Puts what is selected in the preview shown in the pane `pane` on
+    /// the clipboard, as plain text.
+    pub(super) fn copy_preview(&mut self, pane: PaneId, cx: &mut Context<Self>) {
+        let copied = self.preview_selected(pane);
+        if !copied.is_empty() {
+            cx.write_to_clipboard(ClipboardItem::new_string(copied));
+        }
+    }
+
+    /// What is selected in the preview shown in the pane `pane`, as it is
+    /// copied.
+    fn preview_selected(&self, pane: PaneId) -> String {
+        let Some(tab) = self
+            .pane_index(pane)
+            .and_then(|index| self.panes[index].tab())
+        else {
+            return String::new();
+        };
+        let (Some(marked), Some(preview)) = (tab.marked, self.preview_by_id(tab.file)) else {
+            return String::new();
+        };
+        marked.text_with_marks(|part| preview.pieces_of(part))
+    }
+
+    /// What is selected in the first preview shown that has a selection,
+    /// as it would be copied; nothing if none has. For tests.
+    pub fn selected_in_preview(&self) -> String {
+        self.panes
+            .iter()
+            .map(|pane| self.preview_selected(pane.id))
+            .find(|selected| !selected.is_empty())
+            .unwrap_or_default()
+    }
+
+    /// The preview looked at: of the file shown in the active pane, or the
+    /// one shown there.
+    fn preview_looked_at(&self) -> Option<&Preview> {
+        let tab = self.panes.get(self.active_pane)?.tab()?;
+        match self.file_by_id(tab.file) {
+            Some(file) => self.previews.iter().find(|preview| preview.file == file.id),
+            None => self.preview_by_id(tab.file),
+        }
+    }
+
     /// Follows the link to `address` in the preview of the file shown in
     /// the active pane, as a click on it does. For tests.
     pub fn follow_link_in_preview(
@@ -977,14 +1229,11 @@ impl Editor {
         }
     }
 
-    /// What the preview of the file shown in the active pane says, an item
-    /// to a line (or a few); `None` when it has none. For tests.
+    /// What the preview looked at (of the file shown in the active pane,
+    /// or shown there) says, an item to a line (or a few); `None` when it
+    /// has none. For tests.
     pub fn preview_lines(&self) -> Option<Vec<String>> {
-        let (_, file) = self.shown()?;
-        let preview = self
-            .previews
-            .iter()
-            .find(|preview| preview.file == file.id)?;
+        let preview = self.preview_looked_at()?;
         if preview.made_of.is_none() {
             return Some(vec!["!making".to_string()]);
         }
@@ -995,14 +1244,10 @@ impl Editor {
         Some(lines)
     }
 
-    /// Where item `item` of the preview of the file shown in the active
-    /// pane is drawn, if it is in view. For tests.
+    /// Where item `item` of the preview looked at is drawn, if it is in
+    /// view. For tests.
     pub fn preview_item_bounds(&self, item: usize) -> Option<Bounds<Pixels>> {
-        let (_, file) = self.shown()?;
-        let preview = self
-            .previews
-            .iter()
-            .find(|preview| preview.file == file.id)?;
+        let preview = self.preview_looked_at()?;
         self.panes
             .iter()
             .filter_map(|pane| pane.tab().filter(|tab| tab.file == preview.id))
@@ -1060,7 +1305,7 @@ impl Item {
 }
 
 /// What the API is called, its version, and where it is served.
-fn render_head(head: &Head, ids: &mut usize, on_link: &OnLink) -> AnyElement {
+fn render_head(head: &Head, drawing: &mut Drawing) -> AnyElement {
     let theme = theme();
     let badge = |text: SharedString, color: Hsla| {
         div()
@@ -1117,23 +1362,14 @@ fn render_head(head: &Head, ids: &mut usize, on_link: &OnLink) -> AnyElement {
                 .child(badge(head.dialect.clone(), theme.line_changed)),
         )
         .when(!head.description.is_empty(), |column| {
-            column.child(markdown_view::render_column(
-                &head.description,
-                ids,
-                on_link,
-            ))
+            column.child(markdown_view::render_column(&head.description, drawing))
         })
         .children(servers)
         .into_any_element()
 }
 
 /// The heading of the operations of a tag.
-fn render_group(
-    name: &SharedString,
-    description: &[Shown],
-    ids: &mut usize,
-    on_link: &OnLink,
-) -> AnyElement {
+fn render_group(name: &SharedString, description: &[Shown], drawing: &mut Drawing) -> AnyElement {
     let theme = theme();
     div()
         .pt_5()
@@ -1153,7 +1389,7 @@ fn render_group(
             group.child(
                 div()
                     .text_color(theme.text_muted)
-                    .child(markdown_view::render_column(description, ids, on_link)),
+                    .child(markdown_view::render_column(description, drawing)),
             )
         })
         .into_any_element()
@@ -1257,7 +1493,7 @@ fn method_badge(method: Method) -> Div {
 
 /// An operation: its method, path and summary, and under them what it
 /// takes and what it answers.
-fn render_operation(item: &OperationItem, ids: &mut usize, on_link: &OnLink) -> AnyElement {
+fn render_operation(item: &OperationItem, drawing: &mut Drawing) -> AnyElement {
     let theme = theme();
     let operation = &item.operation;
     let color = theme.method_color(operation.method);
@@ -1298,11 +1534,7 @@ fn render_operation(item: &OperationItem, ids: &mut usize, on_link: &OnLink) -> 
 
     let mut details = div().px_3().py_2().flex().flex_col().gap_2();
     if !item.description.is_empty() {
-        details = details.child(markdown_view::render_column(
-            &item.description,
-            ids,
-            on_link,
-        ));
+        details = details.child(markdown_view::render_column(&item.description, drawing));
     }
     if let Some(id) = &operation.id {
         details = details.child(
@@ -1386,7 +1618,7 @@ fn render_operation(item: &OperationItem, ids: &mut usize, on_link: &OnLink) -> 
 }
 
 /// A schema: its name and kind, and its properties.
-fn render_schema(item: &SchemaItem, ids: &mut usize, on_link: &OnLink) -> AnyElement {
+fn render_schema(item: &SchemaItem, drawing: &mut Drawing) -> AnyElement {
     let theme = theme();
     let schema = &item.schema;
     let mut card = div()
@@ -1416,11 +1648,7 @@ fn render_schema(item: &SchemaItem, ids: &mut usize, on_link: &OnLink) -> AnyEle
         card = card.child(
             div()
                 .text_color(theme.text_muted)
-                .child(markdown_view::render_column(
-                    &item.description,
-                    ids,
-                    on_link,
-                )),
+                .child(markdown_view::render_column(&item.description, drawing)),
         );
     }
     for property in &schema.properties {

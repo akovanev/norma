@@ -1,9 +1,8 @@
 # Norma
 
-Norma is my personal IDE project: a small, fast code editor written in Rust.
+Norma is my personal IDE project: a small, fast code editor written in Rust. It is being developed within Norma itself, apart from the initial commits.
 
-It keeps the feature set deliberately minimal and puts agents first: Claude Code
-and local models through Ollama work right beside the code.
+Norma puts AI agents at its core, bringing Claude, Codex, and local Ollama models directly into your editor. Its built-in orchestrator lets you configure models and task-specific rules, and coordinate different models — from Opus to Astra — to get the job done.
 
 **Small:** a ~16 MB app with no runtime to install.
 

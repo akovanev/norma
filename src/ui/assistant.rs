@@ -23,7 +23,7 @@ mod plan;
 mod presence;
 mod profile;
 mod search;
-mod selection;
+pub(crate) mod selection;
 mod servers;
 mod subagents;
 mod tab_menu;

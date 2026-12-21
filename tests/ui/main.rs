@@ -388,6 +388,10 @@ fn main() {
             previewing::wide_blocks,
         ),
         (
+            "previewing: text selected with the mouse and copied",
+            previewing::selecting,
+        ),
+        (
             "previewing: Mermaid diagrams in Markdown",
             previewing::diagrams,
         ),

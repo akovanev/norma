@@ -303,7 +303,7 @@ pub fn planned_and_run() {
         "{summary}"
     );
     assert!(
-        summary.contains("✓ Write a (Sonnet 5.5): `a.txt`"),
+        summary.contains("● Write a (Sonnet 5.5): `a.txt`"),
         "{summary}"
     );
     assert!(!root.join("a.txt").exists());
@@ -463,7 +463,7 @@ pub fn one_task_given_on_and_stopped() {
         "{summary}"
     );
     assert!(summary.contains("■ Write a: stopped."), "{summary}");
-    assert!(summary.contains("✓ Write b (Sonnet 5.5)"), "{summary}");
+    assert!(summary.contains("● Write b (Sonnet 5.5)"), "{summary}");
     ui.screenshot("one-stopped");
 
     // The orchestrator chosen again in its own conversation is turned
@@ -846,8 +846,9 @@ pub fn changes_applied_and_discarded() {
         notes
     );
 
-    // What the integrator put in is named first on the card, then what
-    // was left out after all.
+    // What the integrator brought in is named first on the card, with
+    // what Norma found of it, then what was left out after all, then the
+    // command it ran that failed.
     let heard = norma::model::orchestration::integrate::Changes {
         top: root.clone(),
         files: vec![norma::model::orchestration::integrate::FileChange {
@@ -856,7 +857,26 @@ pub fn changes_applied_and_discarded() {
             after: Some(b"# Norma, put together\n".to_vec()),
         }],
         left_out: vec![("Task late".to_string(), "It collided.".to_string())],
-        settled: vec!["Task readme".to_string()],
+        delivered: vec![
+            norma::model::orchestration::verify::Delivered {
+                title: "Task readme".to_string(),
+                collided: true,
+                verdict: norma::model::orchestration::verify::Verdict::Inconclusive(
+                    "1 of the 2 lines it added or took out are not so in the result.".to_string(),
+                ),
+            },
+            norma::model::orchestration::verify::Delivered {
+                title: "Task clean".to_string(),
+                collided: false,
+                verdict: norma::model::orchestration::verify::Verdict::Verified(
+                    "Its patch went into the result as it was written.".to_string(),
+                ),
+            },
+        ],
+        commands: Some(vec![norma::model::orchestration::verify::Ran {
+            line: "cargo test".to_string(),
+            failed: Some(true),
+        }]),
         findings: 1,
     };
     ui.assistant(|assistant, _, cx| {
@@ -870,11 +890,19 @@ pub fn changes_applied_and_discarded() {
     });
     let rows = changes_rows(&mut ui).expect("the card of the changes");
     assert_eq!(rows[0], "M README.md");
-    assert!(
-        rows[1].starts_with("“Task readme” collided, and was put in by the integrator"),
-        "{rows:#?}"
+    // The integrator having ended well is not said as the work being
+    // in: what Norma found of it is, and a task verified has no line.
+    assert_eq!(
+        rows[1],
+        "“Task readme” collided and was given to the integrator; not verified: 1 of the 2 \
+         lines it added or took out are not so in the result."
     );
     assert!(rows[2].contains("Task late"), "{rows:#?}");
+    assert!(
+        rows[3].contains("ended with an error") && rows[3].contains("`cargo test`"),
+        "{rows:#?}"
+    );
+    assert_eq!(rows.len(), 4, "{rows:#?}");
     ui.screenshot("integrated");
     // Applied with a review finding left: Claude Code, in this
     // conversation, with the notice and a hint to fix what was found.
@@ -1082,8 +1110,8 @@ pub fn a_tasks_model_edited() {
         summary.starts_with("answer: **2 of 2 tasks done.**"),
         "{summary}"
     );
-    assert!(summary.contains("✓ Write a (Haiku 5.5)"), "{summary}");
-    assert!(summary.contains("✓ Write b (Sonnet 5.5)"), "{summary}");
+    assert!(summary.contains("● Write a (Haiku 5.5)"), "{summary}");
+    assert!(summary.contains("● Write b (Sonnet 5.5)"), "{summary}");
     let started = |task: &str| std::fs::read_to_string(marks.join(task)).unwrap_or_default();
     assert!(
         started("task-a").contains("--model haiku"),

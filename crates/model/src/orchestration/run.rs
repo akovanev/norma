@@ -10,6 +10,12 @@
 //! patches are kept for what comes after (putting them together, then
 //! the user's Apply), with the copies, until the run is let go.
 //!
+//! That a worker ended well is one thing, and what Norma found of its
+//! work another ([`super::verify`]): a task's `State` in the schedule is
+//! the first, and the second is kept beside it (`TaskRun::delivery`,
+//! `doubts`, `checked`) and said in a block of its own
+//! (`planN-verified`) before the changes are.
+//!
 //! The run is heard as the events of any conversation: each worker is an
 //! agent (`AgentStarted` … `AgentEnded`, by an id of this plan's), what it
 //! says and does is wrapped in `Event::Subagent`, and what it asks the
@@ -26,6 +32,7 @@
 
 use std::{
     collections::HashMap,
+    fs,
     io::Write,
     path::{Component, Path, PathBuf},
     sync::{Arc, Mutex, mpsc},
@@ -35,11 +42,12 @@ use std::{
 
 use super::{
     Offered, Pick, Setup, Work,
-    integrate::{Changes, changes_of, put_together},
+    integrate::{Changes, WENT_IN, changes_of, put_together},
     plan::{self, Kind, Plan},
     room::{Copy, Patch, Room},
     route::{Route, route},
     schedule::{Outcome, Schedule, Start, State},
+    verify::{self, Delivered, Ran, Sides, Verdict},
 };
 use crate::{
     agent::{
@@ -261,6 +269,11 @@ struct Role {
     pick: String,
     /// The latest of what it said it has spent, in all.
     spent: Option<Spent>,
+    /// How many tools it used.
+    tools: usize,
+    /// The commands it ran, by the use of the tool, each with how it
+    /// ended once that was heard.
+    commands: Vec<(String, Ran)>,
     hired: Instant,
     /// From when the time a model of Ollama's is given counts: when it
     /// was hired, or when the user last answered what it asked.
@@ -341,6 +354,18 @@ struct TaskRun {
     report: String,
     /// The worker on it now.
     worker: Option<u64>,
+    /// What Norma found of a look's report, once done: never verified.
+    checked: Option<Verdict>,
+    /// What is in doubt of a task that changed files, found as it ended:
+    /// files its plan named that it left alone, commands that failed.
+    doubts: Vec<String>,
+    /// How many commands it ran, if it changed files.
+    commands: usize,
+    /// Whether its changes are in the result put together, once that is
+    /// known.
+    delivery: Option<Verdict>,
+    /// Its work collided with the rest when it was put together.
+    collided: bool,
 }
 
 /// The run's thread: all it knows, and what it does with what it is told.
@@ -381,6 +406,11 @@ impl Role {
             .map(|(_, text)| text.as_str())
             .collect::<Vec<_>>()
             .join("\n\n")
+    }
+
+    /// The commands it ran, in order.
+    fn ran(&self) -> Vec<Ran> {
+        self.commands.iter().map(|(_, ran)| ran.clone()).collect()
     }
 }
 
@@ -522,6 +552,8 @@ impl Conductor {
                 label,
                 pick: pick.to_string(),
                 spent: None,
+                tools: 0,
+                commands: Vec::new(),
                 hired: Instant::now(),
                 clock: Instant::now(),
             },
@@ -735,6 +767,20 @@ impl Conductor {
                 self.say(wrapped(Event::Said { block, text }));
             }
             Event::ToolUsed(tool) => {
+                if let Some(role) = self.roles.get_mut(&number) {
+                    role.tools += 1;
+                    // Said once more of the same use, it is the same.
+                    let known = role.commands.iter().any(|(id, _)| *id == tool.id);
+                    if tool.name == COMMAND_TOOL && !known {
+                        role.commands.push((
+                            tool.id.clone(),
+                            Ran {
+                                line: tool.summary.clone(),
+                                failed: None,
+                            },
+                        ));
+                    }
+                }
                 self.say(Event::AgentProgress {
                     id: id.clone(),
                     tokens: 0,
@@ -742,7 +788,24 @@ impl Conductor {
                 });
                 self.say(wrapped(Event::ToolUsed(tool)));
             }
-            Event::ToolAnswered { .. } => self.say(wrapped(event)),
+            Event::ToolAnswered {
+                id: used,
+                text,
+                failed,
+            } => {
+                if let Some((_, ran)) = self
+                    .roles
+                    .get_mut(&number)
+                    .and_then(|role| role.commands.iter_mut().find(|(id, _)| *id == used))
+                {
+                    ran.failed = Some(failed);
+                }
+                self.say(wrapped(Event::ToolAnswered {
+                    id: used,
+                    text,
+                    failed,
+                }));
+            }
             Event::Tokens(tokens) => self.say(Event::AgentProgress {
                 id,
                 tokens,
@@ -781,9 +844,13 @@ impl Conductor {
     /// The worker `number` asks `tool` with `leave`: answered here when
     /// it only touches the task's copy, else passed up to the user.
     fn asked(&mut self, number: u64, request: String, tool: Tool, leave: Asks) {
-        let Some(role) = self.roles.get(&number) else {
+        let Some(role) = self.roles.get_mut(&number) else {
             return;
         };
+        // Ollama says a tool only by asking about it.
+        if role.provider == Provider::Ollama {
+            role.tools += 1;
+        }
         let (job, provider) = (role.job, role.provider);
         let copy = match job {
             Job::Task(place) => self
@@ -1238,6 +1305,17 @@ impl Conductor {
             // next model is asked.
             None if task.kind == Kind::Look => match report_of(&role.words()) {
                 Some(report) => {
+                    // Done is that it reported; what it reported is taken
+                    // on its word, and said so.
+                    let folders: Vec<&Path> = run
+                        .copy
+                        .iter()
+                        .flat_map(|copy| [copy.folder(), copy.root()])
+                        .collect();
+                    run.checked = Some(verify::report_verdict(
+                        role.tools,
+                        &verify::cited(&report, &folders),
+                    ));
                     run.report = report;
                     Outcome::Done
                 }
@@ -1251,6 +1329,9 @@ impl Conductor {
                     Outcome::Failed("It changed nothing.".to_string())
                 }
                 Some(Ok(patch)) => {
+                    let ran = role.ran();
+                    run.doubts = doubts_of(&task, run.copy.as_ref(), &patch, &ran);
+                    run.commands = verify::last_runs(&ran).len();
                     run.patch = Some(patch);
                     run.report = role.words();
                     working.ended.push(place);
@@ -1315,6 +1396,10 @@ impl Conductor {
             .filter(|place| working.tasks[*place].patch.is_some())
             .collect();
         if places.is_empty() {
+            inbox.push(Event::Said {
+                block: format!("plan{plans}-verified"),
+                text: verification(working, None),
+            });
             end(&inbox);
             return;
         }
@@ -1339,10 +1424,27 @@ impl Conductor {
                     block: format!("plan{plans}-together"),
                     text: format!("The work could not be put together: {why}"),
                 });
+                inbox.push(Event::Said {
+                    block: format!("plan{plans}-verified"),
+                    text: verification(working, None),
+                });
                 end(&inbox);
                 return;
             }
         };
+        // What git put in as it was written is in the result; what
+        // collided is not, unless the integrator brings it in.
+        for (at, place) in places.iter().enumerate() {
+            let left = together.left.iter().position(|left| *left == at);
+            working.tasks[*place].collided = left.is_some();
+            working.tasks[*place].delivery = Some(match left {
+                Some(left) => Verdict::Failed(format!(
+                    "It collided with the rest and is left out of the changes: {}",
+                    together.changes.left_out[left].1
+                )),
+                None => Verdict::Verified(WENT_IN.to_string()),
+            });
+        }
         if together.left.is_empty() {
             self.offer(together.whole, together.changes);
             return;
@@ -1424,8 +1526,14 @@ impl Conductor {
         }
     }
 
-    /// The integrator's turn is over: its work is kept if it did any, else
-    /// undone and its fallback asked, or what collided left out.
+    /// The integrator's turn is over. That it ended well and changed
+    /// something says nothing of what it brought in: each task's own
+    /// changes are looked for in the result ([`found_after`]), those that
+    /// went in before it too, since it may have written over them. Its
+    /// work is kept if it changed a file of any task that collided, each
+    /// task with what was found of it and those it did not touch left
+    /// out; else it is undone and its fallback asked, or what collided
+    /// left out.
     fn integrator_ended(&mut self, role: Role, failure: Option<String>) {
         let plans = self.plans;
         let id = self.agent(Job::Integrator);
@@ -1444,21 +1552,48 @@ impl Conductor {
         } else {
             match git::note_tree(&root) {
                 Ok(tree) if tree == integrating.before => Err("It changed nothing.".to_string()),
-                Ok(_) => changes_of(
-                    &integrating.whole,
-                    &named_files(&working.plan, &working.tasks),
-                )
-                .map(|files| (files, role.words())),
+                Ok(_) => {
+                    // The files it changed, as git says them: work none
+                    // of whose files it touched was not brought in.
+                    let touched: Vec<PathBuf> = git::changed_since(
+                        &root,
+                        &integrating.before,
+                        &integrating
+                            .whole
+                            .named(&named_files(&working.plan, &working.tasks)),
+                    )
+                    .map(|changed| changed.into_iter().map(|(path, _)| path).collect())
+                    .unwrap_or_default();
+                    let found: Vec<(usize, bool, Verdict)> = working
+                        .ended
+                        .iter()
+                        .filter(|place| working.tasks[**place].patch.is_some())
+                        .map(|place| {
+                            let collided = integrating.left.contains(place);
+                            let run = &working.tasks[*place];
+                            let verdict = found_after(run, collided, &integrating.whole, &touched);
+                            (*place, collided, verdict)
+                        })
+                        .collect();
+                    let none = found
+                        .iter()
+                        .filter(|(_, collided, _)| *collided)
+                        .all(|(_, _, verdict)| matches!(verdict, Verdict::Failed(_)));
+                    if none {
+                        Err("It brought in none of the work that collided.".to_string())
+                    } else {
+                        changes_of(
+                            &integrating.whole,
+                            &named_files(&working.plan, &working.tasks),
+                        )
+                        .map(|files| (files, role.words(), found))
+                    }
+                }
                 Err(error) => Err(error.to_string()),
             }
         };
         match done {
-            Ok((files, report)) => {
-                let titles = integrating
-                    .left
-                    .iter()
-                    .map(|place| working.plan.tasks[*place].title.clone())
-                    .collect();
+            Ok((files, report, found)) => {
                 let model = integrating
                     .route
                     .tries
@@ -1467,7 +1602,28 @@ impl Conductor {
                 let mut changes = integrating.changes.clone();
                 changes.files = files;
                 changes.left_out.clear();
-                changes.settled = titles;
+                let mut lines = Vec::new();
+                for (place, collided, verdict) in found {
+                    let title = working.plan.tasks[place].title.clone();
+                    if collided || !verdict.is_verified() {
+                        lines.push(format!(
+                            "- {} “{title}”: {}. {}",
+                            verdict.mark(),
+                            verdict.label(),
+                            verdict.why()
+                        ));
+                    }
+                    // Only of a task that collided: it was not brought
+                    // in. The rest are said with the changes (`offer`).
+                    if let Verdict::Failed(why) = &verdict {
+                        changes.left_out.push((title, why.clone()));
+                    }
+                    working.tasks[place].delivery = Some(verdict);
+                }
+                let ran = role.ran();
+                let commands = verify::commands_note(Some(&ran)).1;
+                changes.commands = Some(verify::last_runs(&ran));
+                let lines = lines.join("\n");
                 let whole = working
                     .integrating
                     .take()
@@ -1481,7 +1637,8 @@ impl Conductor {
                 self.say(Event::Said {
                     block: format!("plan{plans}-integrated"),
                     text: format!(
-                        "**What collided was put together by the integrator**{model}.\n\n{report}"
+                        "**The integrator{model} ended. What Norma found of the work in the \
+                         result:**\n\n{lines}\n\n{commands}\n\nThe integrator said:\n\n{report}"
                     ),
                 });
                 self.offer(whole, changes);
@@ -1530,7 +1687,35 @@ impl Conductor {
     /// Offers what the run changed: when the run was started with a
     /// review, after one independent review of the patch; else at once,
     /// with no reviewer hired and no Review block said.
+    /// Says what Norma checked of each task itself, before the changes
+    /// `changes` are said, and puts the same into them: each task whose
+    /// work is offered with what was found of it, so the card and what
+    /// is said agree.
+    fn say_verification(&self, changes: &mut Changes) {
+        let Some(working) = &self.working else {
+            return;
+        };
+        changes.delivered = working
+            .ended
+            .iter()
+            .filter_map(|place| {
+                let (task, run) = (&working.plan.tasks[*place], &working.tasks[*place]);
+                let verdict = verdict_of(task, run);
+                (!matches!(verdict, Verdict::Failed(_))).then(|| Delivered {
+                    title: task.title.clone(),
+                    collided: run.collided,
+                    verdict,
+                })
+            })
+            .collect();
+        self.say(Event::Said {
+            block: format!("plan{}-verified", self.plans),
+            text: verification(working, Some(&*changes)),
+        });
+    }
+
     fn offer(&mut self, whole: Copy, mut changes: Changes) {
+        self.say_verification(&mut changes);
         let Some(working) = &self.working else {
             return;
         };
@@ -1787,7 +1972,9 @@ impl Conductor {
             block: format!("plan{}-integrated", self.plans),
             text: "Stopped: what collided is left out of the changes.".to_string(),
         });
-        self.say(Event::Changed(integrating.changes));
+        let mut changes = integrating.changes;
+        self.say_verification(&mut changes);
+        self.say(Event::Changed(changes));
         self.end_turn(None);
     }
 
@@ -1948,6 +2135,8 @@ fn inside(root: &Path, path: &Path) -> bool {
 
 /// The line a task that only looks is to write over what it found.
 const REPORT: &str = "REPORT";
+/// The tool a command is run with, as every provider's is shown.
+const COMMAND_TOOL: &str = "Bash";
 /// Why a look that wrote no such line, or nothing under it, failed.
 const NO_REPORT: &str = "It did not say what it found: there was no line REPORT in its answer, \
                          or nothing under it.";
@@ -2315,9 +2504,9 @@ fn summary(working: &Working) -> String {
                         .collect()
                 });
                 if files.is_empty() {
-                    format!("- ✓ {}{model}", task.title)
+                    format!("- ● {}{model}", task.title)
                 } else {
-                    format!("- ✓ {}{model}: {}", task.title, files.join(", "))
+                    format!("- ● {}{model}: {}", task.title, files.join(", "))
                 }
             }
             Some(State::Failed(why)) => format!("- ✗ {}{model}: {why}", task.title),
@@ -2334,7 +2523,157 @@ fn summary(working: &Working) -> String {
         text.push('\n');
     }
     text.push_str(
-        "\nWhat was changed is kept apart; nothing in the folder changes until it is applied.",
+        "\n● says a task's worker ended well, not that its work was checked: what Norma \
+         checked itself is under Verification. What was changed is kept apart; nothing in the \
+         folder changes until it is applied.",
+    );
+    text
+}
+
+/// What is in doubt of a task that changed files, as it ended: the files
+/// its plan named that it left alone, and the commands it ran that ended
+/// with an error the last time.
+fn doubts_of(task: &plan::Task, copy: Option<&Copy>, patch: &Patch, ran: &[Ran]) -> Vec<String> {
+    let mut doubts = Vec::new();
+    let prefix = copy
+        .and_then(|copy| copy.folder().strip_prefix(copy.root()).ok())
+        .unwrap_or(Path::new(""));
+    let untouched = verify::untouched(&task.files, &patch.files, prefix);
+    if !untouched.is_empty() {
+        let files: Vec<String> = untouched.iter().map(|file| format!("`{file}`")).collect();
+        doubts.push(format!(
+            "It left alone {} of the {} files the plan named for it: {}.",
+            untouched.len(),
+            task.files.len(),
+            files.join(", ")
+        ));
+    }
+    let failed = verify::failed_commands(ran);
+    if !failed.is_empty() {
+        doubts.push(format!(
+            "A command it ran ended with an error and was not run again: {}.",
+            failed.join(", ")
+        ));
+    }
+    match verify::unheard(ran) {
+        0 => {}
+        1 => doubts.push("How a command it ran ended was not heard.".to_string()),
+        many => doubts.push(format!("How {many} commands it ran ended was not heard.")),
+    }
+    doubts
+}
+
+/// Whether the changes the task of `run` made in its own copy are in
+/// the copy of the whole as it is now: each file it changed as the task
+/// found it, as it left it and as the whole has it. Blocking.
+fn delivery_of(run: &TaskRun, whole: &Copy) -> Verdict {
+    let (Some(copy), Some(patch)) = (&run.copy, &run.patch) else {
+        return Verdict::Inconclusive(
+            "Its copy is gone: there is nothing to compare the result with.".to_string(),
+        );
+    };
+    let files: Vec<Sides> = patch
+        .files
+        .iter()
+        .map(|path| Sides {
+            path: path.clone(),
+            base: git::blob(copy.root(), copy.base(), path).ok(),
+            task: fs::read(copy.root().join(path)).ok(),
+            now: fs::read(whole.root().join(path)).ok(),
+        })
+        .collect();
+    verify::delivered(&files)
+}
+
+/// What Norma found of a task's work in the whole once the integrator,
+/// which changed the files `touched`, ended well. A task that collided
+/// and none of whose files it changed was not brought in; one that had
+/// gone in and whose files it left alone is as it went in. For the rest
+/// the task's own lines are looked for ([`delivery_of`]); where none is
+/// there as written it is still not known whether they were rewritten
+/// to fit or left out, since the integrator did change the file.
+fn found_after(run: &TaskRun, collided: bool, whole: &Copy, touched: &[PathBuf]) -> Verdict {
+    let files = run.patch.as_ref().map_or(&[][..], |patch| &patch.files);
+    if !files.iter().any(|file| touched.contains(file)) {
+        return if collided {
+            Verdict::Failed(
+                "The integrator changed none of the files this task changed.".to_string(),
+            )
+        } else {
+            Verdict::Verified(WENT_IN.to_string())
+        };
+    }
+    match delivery_of(run, whole) {
+        Verdict::Failed(why) => Verdict::Inconclusive(format!(
+            "{why} The integrator changed the file, so it may have rewritten the work to \
+             fit, or left it out."
+        )),
+        found => found,
+    }
+}
+
+/// What Norma found of a task that is done: a look's report is never
+/// verified; a task that changed files is verified only if its changes
+/// are in the result and nothing of it is in doubt.
+fn verdict_of(task: &plan::Task, run: &TaskRun) -> Verdict {
+    if task.kind == Kind::Look {
+        return run.checked.clone().unwrap_or_else(|| {
+            Verdict::Inconclusive("What a report says is not checked.".to_string())
+        });
+    }
+    match &run.delivery {
+        None => Verdict::Failed("Its work is in no result: it was not put together.".to_string()),
+        Some(Verdict::Failed(why)) => Verdict::Failed(why.clone()),
+        // Where its work is, is all that was checked of one that ran
+        // nothing: the tick is not to be read as a check that passed.
+        Some(Verdict::Verified(why)) if run.doubts.is_empty() => Verdict::Verified(format!(
+            "{why} {}",
+            if run.commands == 0 {
+                "It ran no command."
+            } else {
+                "No command it ran ended with an error."
+            }
+        )),
+        Some(found) if run.doubts.is_empty() => found.clone(),
+        Some(found) => Verdict::Inconclusive(format!("{} {}", run.doubts.join(" "), found.why())),
+    }
+}
+
+/// What Norma checked of each task itself, as it is said before the
+/// changes are: how its worker ended, and beside it what was found of
+/// its work; then, where there are `changes`, the commands run on them.
+fn verification(working: &Working, changes: Option<&Changes>) -> String {
+    let mut text = "**Verification**: what Norma checked itself, whatever the workers said.\n\n\
+                    | Task | Its worker | Checked by Norma |\n|---|---|---|\n"
+        .to_string();
+    for (task, run) in working.plan.tasks.iter().zip(&working.tasks) {
+        let state = working.schedule.state(&task.id);
+        let ended = match state {
+            Some(State::Done) => "ended well",
+            Some(State::Failed(_)) => "failed",
+            Some(State::Skipped(_)) => "not started",
+            Some(State::Stopped) => "stopped",
+            _ => "—",
+        };
+        let checked = match state {
+            Some(State::Done) => verdict_of(task, run).said(),
+            _ => "—".to_string(),
+        };
+        text.push_str(&format!(
+            "| {} | {ended} | {} |\n",
+            cell(&task.title),
+            cell(&checked)
+        ));
+    }
+    if let Some(changes) = changes {
+        text.push('\n');
+        text.push_str(&verify::commands_note(changes.commands.as_deref()).1);
+        text.push('\n');
+    }
+    text.push_str(
+        "\nVerified says that a task's changes are in the result as it wrote them, that it \
+         changed the files the plan named for it, and that no command it ran ended with an \
+         error. It does not say the work is right, and a report is never verified.",
     );
     text
 }

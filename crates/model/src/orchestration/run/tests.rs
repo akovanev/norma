@@ -57,7 +57,9 @@ fn plan_answer(tasks: &[(&str, &str, &str, &[&str])]) -> String {
 /// tokens read and 200 written on its model. As the planner (`--model planner`) it
 /// answers `plan`; as `badplanner` something that is no plan. As
 /// `worker` it does what the word in its task says; `fixer` makes a
-/// file whatever it is told; `dies` ends at once; `slow` waits a minute,
+/// file whatever it is told; as the integrator, `rewriter` writes one
+/// line of its own in place of the two that collided, and `checker` runs
+/// a command that fails and says the checks passed; `dies` ends at once; `slow` waits a minute,
 /// having left its number in the shared folder. Each start is logged
 /// there with its model, tools and folder, and the effort it was given
 /// (`--effort`), if any, apart.
@@ -66,6 +68,13 @@ fn claude(shared: &Path, plan: &str) -> String {
     let plan = quoted(&said_line("plan-1", plan));
     let no_plan = quoted(&said_line("plan-1", "I can't plan that."));
     let after = quoted(&said_line("plan-2", "Shall I go on?"));
+    // A command that ended with an error, as Claude Code says it.
+    let check = quoted(
+        &json!({"type": "assistant", "message": {"id": "check-1", "content": [{"type": "tool_use", "id": "toolu_check", "name": "Bash", "input": {"command": "make test"}}]}}).to_string(),
+    );
+    let check_failed = quoted(
+        &json!({"type": "user", "message": {"content": [{"type": "tool_result", "tool_use_id": "toolu_check", "content": "1 test failed", "is_error": true}]}}).to_string(),
+    );
     let ask = quoted(
         &json!({"type": "control_request", "request_id": "ask-1", "request": {"subtype": "can_use_tool", "tool_name": "Bash", "input": {"command": "make"}, "tool_use_id": "toolu_1"}}).to_string(),
     );
@@ -120,6 +129,9 @@ while IFS= read -r line; do
           esac ;;
         tabler) say review "Looked.\n\n| # | Severity | Location | Finding | Impact |\n|---|---|---|---|---|\n| 1 | high | README.md:1 | First. | Bad. |\n| 2 | low | README.md:2 | Second. | Mild. |\n\nCould not run it."; done_turn ;;
         spoiler) echo half > README.md; echo junk > junk.txt; exit 3 ;;
+        rewriter) echo "by one and by two" > README.md; say i "Put them together."; done_turn ;;
+        checker) printf '%s\n' {check}; printf '%s\n' {check_failed}
+          printf 'by one\nby two\n' > README.md; say i "Put them together. The checks passed."; done_turn ;;
         idler) say i "Looked, and left it."; done_turn ;;
         askedit) edit edit-in "$PWD/edited.txt" ;;
         askbash) printf '%s\n' {ask} ;;
@@ -133,6 +145,9 @@ while IFS= read -r line; do
             *"Do TASK-ONE."*) echo one > one.txt; say o "Made one."; done_turn ;;
             *"Do TASK-RA."*) echo "by one" > README.md; say r "Said one."; done_turn ;;
             *"Do TASK-RB."*) echo "by two" > README.md; say r "Said two."; done_turn ;;
+            *"Do TASK-RC."*) echo "by three" > README.md; say r "Said three."; done_turn ;;
+            *"Do TASK-CHECK."*) printf '%s\n' {check}; printf '%s\n' {check_failed}
+              echo checked > checked.txt; say k "Made it. The tests pass."; done_turn ;;
             *"Do TASK-LOOK."*) say l "I read it.\n\nREPORT\nFOUND the answer is 42"; done_turn ;;
             *"Do TASK-LOST."*) say l "I have read the file. How can I help you?"; done_turn ;;
             *"Do TASK-USES."*) case "$line" in *"FOUND the answer is 42"*) echo 42 > uses.txt ;; esac
@@ -234,6 +249,8 @@ fn settings(runs: PathBuf) -> Settings {
         "reviewer",
         "tabler",
         "spoiler",
+        "rewriter",
+        "checker",
         "idler",
         "askedit",
         "askbash",
@@ -506,14 +523,55 @@ fn a_plan_is_made_then_run_side_by_side_in_copies() {
     // C was given A's work; the task that used what was looked at was
     // told it; the look changed nothing and made no patch.
     assert!(
-        summary.contains("- ✓ Task c (worker): `c.txt`"),
+        summary.contains("- ● Task c (worker): `c.txt`"),
         "{summary}"
     );
     assert!(
-        summary.contains("- ✓ Task uses (worker): `uses.txt`"),
+        summary.contains("- ● Task uses (worker): `uses.txt`"),
         "{summary}"
     );
-    assert!(summary.contains("- ✓ Task look (worker)\n"), "{summary}");
+    assert!(summary.contains("- ● Task look (worker)\n"), "{summary}");
+    // That a worker ended well is said apart from what Norma checked: a
+    // patch that went in as written is verified, a report never is (it
+    // used no tool and names no file, which is said), and no command was
+    // run on the result.
+    let verified = said(&events, "plan1-verified");
+    assert!(
+        verified.contains(
+            "| Task c | ended well | ✓ verified: Its patch went into the result as it was \
+             written. It ran no command. |"
+        ),
+        "{verified}"
+    );
+    assert!(
+        verified.contains(
+            "| Task look | ended well | ? not verified: What a report says is not checked. Its \
+             worker used no tool, so it may not have looked. It names no file to look for. |"
+        ),
+        "{verified}"
+    );
+    assert!(
+        verified.contains("No command was run on the result put together"),
+        "{verified}"
+    );
+    let block = |ending: &str| {
+        events
+            .iter()
+            .position(|event| matches!(event, Event::Said { block, .. } if block.ends_with(ending)))
+    };
+    let changed = events
+        .iter()
+        .position(|event| matches!(event, Event::Changed(_)));
+    assert!(block("plan1-done") < block("plan1-verified"));
+    assert!(block("plan1-verified") < changed);
+    let made = changes(&events);
+    assert_eq!(made.delivered.len(), 4);
+    assert!(
+        made.delivered
+            .iter()
+            .all(|task| task.verdict.is_verified() && !task.collided)
+    );
+    assert_eq!(made.commands, None);
     // The tasks worked in copies, not in the folder, which is as it was;
     // the look with only the tools that look, the rest with all theirs.
     for line in lines(&shared.join("started.log")).iter().skip(1) {
@@ -631,15 +689,15 @@ fn what_touches_only_a_copy_is_answered_by_the_run_and_the_rest_asked() {
     let summary = said(&events, "plan1-done");
     assert!(summary.starts_with("**3 of 4 tasks done.**"), "{summary}");
     assert!(
-        summary.contains("- ✓ Task ask (worker): `allowed.txt`"),
+        summary.contains("- ● Task ask (worker): `allowed.txt`"),
         "{summary}"
     );
     assert!(
-        summary.contains("- ✓ Task edit (worker): `edited.txt`"),
+        summary.contains("- ● Task edit (worker): `edited.txt`"),
         "{summary}"
     );
     assert!(
-        summary.contains("- ✓ Task local (qwen): `local.txt`"),
+        summary.contains("- ● Task local (qwen): `local.txt`"),
         "{summary}"
     );
     // Refused, it is not given to its fallback.
@@ -681,7 +739,7 @@ fn a_task_that_fails_goes_to_its_fallback_and_what_needs_one_that_fails_is_skipp
     assert!(summary.starts_with("**3 of 5 tasks done.**"), "{summary}");
     // Changed nothing, then done by the fallback, which is told why.
     assert!(
-        summary.contains("- ✓ Task nothing (fixer): `fixed.txt`"),
+        summary.contains("- ● Task nothing (fixer): `fixed.txt`"),
         "{summary}"
     );
     assert!(events.iter().any(|event| matches!(
@@ -692,11 +750,11 @@ fn a_task_that_fails_goes_to_its_fallback_and_what_needs_one_that_fails_is_skipp
     )));
     // Its worker died, then the fallback did it.
     assert!(
-        summary.contains("- ✓ Task hard (fixer): `fixed.txt`"),
+        summary.contains("- ● Task hard (fixer): `fixed.txt`"),
         "{summary}"
     );
     assert!(
-        summary.contains("- ✓ Task gone (fixer): `fixed.txt`"),
+        summary.contains("- ● Task gone (fixer): `fixed.txt`"),
         "{summary}"
     );
     assert!(summary.contains("- ✗ Task lk (dies): "), "{summary}");
@@ -744,7 +802,7 @@ fn a_look_that_says_no_report_has_failed_and_the_next_model_is_asked() {
     let why = "It did not say what it found: there was no line REPORT in its answer, or \
                nothing under it.";
     assert!(told_it_failed(&events, "plan1-task1", why), "{events:#?}");
-    assert!(summary.contains("- ✓ Task lk (worker)\n"), "{summary}");
+    assert!(summary.contains("- ● Task lk (worker)\n"), "{summary}");
     // The task that needs it is told what is under the line, not what
     // was said while looking, and which models planned, looked and are
     // to do it.
@@ -774,7 +832,7 @@ fn a_look_that_says_no_report_has_failed_and_the_next_model_is_asked() {
     );
     assert!(!told.contains("I read it."), "{told}");
     assert!(
-        summary.contains("- ✓ Task uses (worker): `uses.txt`"),
+        summary.contains("- ● Task uses (worker): `uses.txt`"),
         "{summary}"
     );
     // One that no model reports on has failed, and what needs it is not
@@ -957,7 +1015,7 @@ fn one_task_is_stopped_alone_or_given_to_its_next_model() {
     assert!(summary.starts_with("**1 of 3 tasks done.**"), "{summary}");
     assert!(summary.contains("- ■ Task slow: stopped."), "{summary}");
     assert!(
-        summary.contains("- ✓ Task one (worker): `one.txt`"),
+        summary.contains("- ● Task one (worker): `one.txt`"),
         "{summary}"
     );
     assert!(
@@ -995,7 +1053,7 @@ fn one_task_is_stopped_alone_or_given_to_its_next_model() {
     assert!(next_said(&events, "plan2-task1", None));
     let summary = said(&events, "plan2-done");
     assert!(
-        summary.contains("- ✓ Task slow (fixer): `fixed.txt`"),
+        summary.contains("- ● Task slow (fixer): `fixed.txt`"),
         "{summary}"
     );
     // (It finds the fixer's file made already, and makes nothing.)
@@ -1077,11 +1135,11 @@ fn a_model_of_ollamas_that_takes_too_long_has_failed() {
     let summary = said(&events, "plan1-done");
     assert!(summary.starts_with("**2 of 2 tasks done.**"), "{summary}");
     assert!(
-        summary.contains("- ✓ Task s (fixer): `fixed.txt`"),
+        summary.contains("- ● Task s (fixer): `fixed.txt`"),
         "{summary}"
     );
     // Claude Code's are given all the time they take.
-    assert!(summary.contains("- ✓ Task one (worker)"), "{summary}");
+    assert!(summary.contains("- ● Task one (worker)"), "{summary}");
     // The model taken off was hung up on, not left to go on.
     let since = Instant::now();
     while !hung_up.exists() {
@@ -1163,7 +1221,7 @@ fn a_run_needs_a_repository_and_its_plan_waits_till_it_has_one() {
     session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert_eq!(failure(&events), None, "{events:#?}");
-    assert!(said(&events, "plan1-done").contains("- ✓ Task a (worker): `one.txt`"));
+    assert!(said(&events, "plan1-done").contains("- ● Task a (worker): `one.txt`"));
     drop(session);
     cleared(&shared.join("runs"), &folder);
 }
@@ -1301,14 +1359,50 @@ fn what_collides_is_put_together_by_the_integrator() {
     assert!(told.contains("```diff"), "{told}");
     assert!(told.contains("+by "), "{told}");
     assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Done)));
+    // Norma looked for each task's own lines in the result: both are
+    // there, the one that collided too, so both are verified. The
+    // integrator's own words come after, as its words; it ran nothing.
+    let note = said(&events, "plan1-integrated");
     assert!(
-        said(&events, "plan1-integrated")
-            .starts_with("**What collided was put together by the integrator** (integrator).")
+        note.starts_with(
+            "**The integrator (integrator) ended. What Norma found of the work in the \
+             result:**\n\n- ✓ “Task r"
+        ),
+        "{note}"
     );
+    assert!(
+        note.contains("verified. The 2 lines it added or took out are so in the result."),
+        "{note}"
+    );
+    assert!(
+        note.contains("The integrator ran no command on the result"),
+        "{note}"
+    );
+    assert!(
+        note.ends_with("The integrator said:\n\nPut them together. The checks passed."),
+        "{note}"
+    );
+    let verified = said(&events, "plan1-verified");
+    assert_eq!(verified.matches("| ended well | ✓ verified: ").count(), 2);
     // The changes have both, and nothing is left out.
     let changes = changes(&events);
     assert!(changes.left_out.is_empty());
-    assert_eq!(changes.settled.len(), 1);
+    assert_eq!(changes.delivered.len(), 2);
+    assert_eq!(
+        changes
+            .delivered
+            .iter()
+            .filter(|task| task.collided)
+            .count(),
+        1
+    );
+    assert!(
+        changes
+            .delivered
+            .iter()
+            .all(|task| task.verdict.is_verified())
+    );
+    assert_eq!(changes.commands, Some(Vec::new()));
     assert_eq!(changes.files.len(), 1);
     assert_eq!(
         changes.files[0].after.as_deref(),
@@ -1548,7 +1642,15 @@ fn an_integrator_that_fails_is_undone_then_followed_or_what_collided_left_out() 
     );
     let left = changes(&events);
     assert_eq!(left.left_out.len(), 1);
-    assert!(left.settled.is_empty());
+    assert!(left.delivered.iter().all(|task| !task.collided));
+    assert_eq!(left.commands, None);
+    // The task left out is not verified; the one that went in is.
+    let verified = said(&events, "plan1-verified");
+    assert_eq!(verified.matches("| ended well | ✓ verified: ").count(), 1);
+    assert!(
+        verified.contains("| ended well | ✗ failed: It collided with the rest and is left out"),
+        "{verified}"
+    );
     assert_eq!(left.files.len(), 1, "the spoiler's junk is gone");
     let after = left.files[0].after.as_deref().unwrap();
     assert!(after == b"by one\n" || after == b"by two\n", "{after:?}");
@@ -1606,20 +1708,31 @@ fn the_integrator_is_answered_only_in_the_whole_copy_and_a_refusal_has_no_fallba
     };
     let shared = shared("integrator-asks");
 
-    // An edit inside the copy of the whole is answered by the run.
+    // An edit inside the copy of the whole is answered by the run. It
+    // ended well having made a file of its own, and brought in nothing
+    // of what collided: that is not work put together. It is undone,
+    // and the task stays left out.
     let settings = integrated_by(shared.join("runs"), "askedit", None);
     let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
     planned(&session, &woken);
     session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     assert!(asked_of_user(&events).is_empty(), "{events:#?}");
-    let made = changes(&events);
-    assert!(made.left_out.is_empty());
-    assert_eq!(made.settled.len(), 1);
+    assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Failed)));
+    let note = said(&events, "plan1-integrated");
     assert!(
-        made.files
+        note.contains("It brought in none of the work that collided."),
+        "{note}"
+    );
+    let made = changes(&events);
+    assert_eq!(made.left_out.len(), 1);
+    assert!(made.delivered.iter().all(|task| !task.collided));
+    assert!(
+        !made
+            .files
             .iter()
-            .any(|change| change.path == Path::new("edited.txt"))
+            .any(|change| change.path == Path::new("edited.txt")),
+        "what it did was kept"
     );
     drop(session);
     cleared(&shared.join("runs"), &repo);
@@ -1691,6 +1804,266 @@ fn an_integrator_that_changes_nothing_or_none_at_all_leaves_what_collided_out() 
     assert_eq!(left.files.len(), 1);
     drop(session);
     cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn an_integrator_that_ends_well_with_none_of_what_collided_is_followed() {
+    let Some(repo) = repo("run-integrator-omits", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator-omits");
+    // The fixer makes a file of its own and says it is done: the tree
+    // changed, and nothing of the task that collided is in it. Its work
+    // is undone and the fallback asked, which brings both in.
+    let settings = integrated_by(shared.join("runs"), "fixer", Some("integrator"));
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new(), false);
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(events.iter().any(|event| matches!(
+        event,
+        Event::Subagent { tool, event } if tool == "plan1-integrator"
+            && matches!(&**event, Event::Told { text }
+                if text == "(It failed: It brought in none of the work that collided. Given to integrator.)")
+    )));
+    let made = changes(&events);
+    assert!(made.left_out.is_empty());
+    assert_eq!(
+        made.files
+            .iter()
+            .map(|change| change.path.to_string_lossy().into_owned())
+            .collect::<Vec<_>>(),
+        ["README.md"],
+        "the fixer's file is gone"
+    );
+    assert!(made.delivered.iter().all(|task| task.verdict.is_verified()));
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn of_what_collided_only_what_the_integrator_brought_in_is_verified() {
+    let Some(repo) = repo("run-integrator-partly", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator-partly");
+    // Three tasks write the one line, each its own way; whichever ends
+    // first goes in and the other two collide. The integrator writes
+    // "by one" and "by two", ends well and says all is put together:
+    // "by three" is nowhere, whether it had gone in or collided.
+    let plan = plan_answer(&[
+        ("ra", "medium", "TASK-RA", &[]),
+        ("rb", "medium", "TASK-RB", &[]),
+        ("rc", "medium", "TASK-RC", &[]),
+    ]);
+    let settings = integrated_by(shared.join("runs"), "integrator", None);
+    let (session, woken) = start_with(&repo, &shared, &plan, "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new(), false);
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Done)));
+    let made = changes(&events);
+    assert_eq!(
+        made.files[0].after.as_deref(),
+        Some(&b"by one\nby two\n"[..])
+    );
+    assert!(made.left_out.is_empty());
+    assert_eq!(made.delivered.len(), 3);
+    assert_eq!(
+        made.delivered.iter().filter(|task| task.collided).count(),
+        2
+    );
+    for task in &made.delivered {
+        assert_eq!(
+            task.verdict.is_verified(),
+            task.title != "Task rc",
+            "{task:?}"
+        );
+    }
+    let omitted = made
+        .delivered
+        .iter()
+        .find(|task| task.title == "Task rc")
+        .unwrap();
+    assert!(
+        matches!(&omitted.verdict, Verdict::Inconclusive(why)
+            if why.starts_with("1 of the 2 lines it added or took out are not so in the result")),
+        "{omitted:?}"
+    );
+    // All three workers ended well; one is not verified, and it is said
+    // before the integrator's own words and in the table.
+    let summary = said(&events, "plan1-done");
+    assert!(summary.starts_with("**3 of 3 tasks done.**"), "{summary}");
+    assert!(!summary.contains("✓"), "{summary}");
+    let verified = said(&events, "plan1-verified");
+    assert!(
+        verified.contains("| Task rc | ended well | ? not verified: "),
+        "{verified}"
+    );
+    assert_eq!(verified.matches("| ended well | ✓ verified: ").count(), 2);
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_task_whose_command_failed_is_not_verified_though_its_patch_went_in() {
+    let Some(repo) = repo("run-task-check", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("task-check");
+    let plan = plan_answer(&[("k", "medium", "TASK-CHECK", &[])]);
+    let (session, woken) = start(&repo, &shared, &plan, "planner", None);
+    planned(&session, &woken);
+    session.run(HashMap::new(), false);
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(ended(&events).contains(&("plan1-task1".to_string(), AgentEnd::Done)));
+    // What is said and what the card is given agree.
+    let made = changes(&events);
+    assert_eq!(made.delivered.len(), 1);
+    let why = "A command it ran ended with an error and was not run again: `make test`. Its \
+               patch went into the result as it was written.";
+    assert_eq!(
+        made.delivered[0].verdict,
+        Verdict::Inconclusive(why.to_string())
+    );
+    assert!(
+        said(&events, "plan1-verified")
+            .contains(&format!("| Task k | ended well | ? not verified: {why} |")),
+    );
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn work_the_integrator_rewrote_is_kept_and_said_not_to_be_verified() {
+    let Some(repo) = repo("run-integrator-rewrites", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator-rewrites");
+    // One line in place of the two: the line each task took out is
+    // gone, the line each wrote is not there as written. Neither is
+    // verified, the one that had gone in by itself neither.
+    let settings = integrated_by(shared.join("runs"), "rewriter", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new(), false);
+    let events = wait_for(&session, &woken, turn_ended);
+    assert!(ended(&events).contains(&("plan1-integrator".to_string(), AgentEnd::Done)));
+    let made = changes(&events);
+    assert!(made.left_out.is_empty());
+    assert_eq!(made.delivered.len(), 2);
+    for task in &made.delivered {
+        assert!(
+            matches!(&task.verdict, Verdict::Inconclusive(why)
+                if why.starts_with("1 of the 2 lines it added or took out are not so in the result (`README.md`)")),
+            "{task:?}"
+        );
+    }
+    let note = said(&events, "plan1-integrated");
+    assert_eq!(note.matches("- ? “Task r").count(), 2, "{note}");
+    let verified = said(&events, "plan1-verified");
+    assert_eq!(
+        verified.matches("| ended well | ? not verified: ").count(),
+        2,
+        "{verified}"
+    );
+    assert!(!verified.contains("✓"), "{verified}");
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn a_command_the_integrator_ran_that_failed_is_said_whatever_it_says() {
+    let Some(repo) = repo("run-integrator-checks", &[("README.md", "hi\n")]) else {
+        return;
+    };
+    let shared = shared("integrator-checks");
+    let settings = integrated_by(shared.join("runs"), "checker", None);
+    let (session, woken) = start_with(&repo, &shared, &colliding(), "planner", None, settings);
+    planned(&session, &woken);
+    session.run(HashMap::new(), false);
+    let events = wait_for(&session, &woken, turn_ended);
+    let made = changes(&events);
+    // Both tasks' lines are there, and it says the checks passed.
+    assert!(made.delivered.iter().all(|task| task.verdict.is_verified()));
+    assert_eq!(
+        made.commands,
+        Some(vec![Ran {
+            line: "make test".to_string(),
+            failed: Some(true),
+        }])
+    );
+    let failed = "The integrator ran 1 command on the result; ended with an error and not run \
+                  again: `make test`.";
+    let note = said(&events, "plan1-integrated");
+    assert!(note.contains(failed), "{note}");
+    assert!(
+        note.find(failed) < note.find("The checks passed."),
+        "{note}"
+    );
+    assert!(said(&events, "plan1-verified").contains(failed));
+    drop(session);
+    cleared(&shared.join("runs"), &repo);
+}
+
+#[test]
+fn what_is_in_doubt_of_a_task_keeps_it_from_being_verified() {
+    let task = plan::Task {
+        id: "a".to_string(),
+        title: "Task a".to_string(),
+        todo: "Do it.".to_string(),
+        needs: Vec::new(),
+        kind: Kind::Medium,
+        files: vec!["src/a.rs".to_string(), "src/b.rs".to_string()],
+    };
+    let patch = Patch {
+        bytes: Vec::new(),
+        files: vec![PathBuf::from("src/a.rs")],
+    };
+    let ran = [Ran {
+        line: "cargo test".to_string(),
+        failed: Some(true),
+    }];
+    let doubts = doubts_of(&task, None, &patch, &ran);
+    assert_eq!(
+        doubts,
+        [
+            "It left alone 1 of the 2 files the plan named for it: `src/b.rs`.",
+            "A command it ran ended with an error and was not run again: `cargo test`."
+        ]
+    );
+    let went_in = Some(Verdict::Verified(WENT_IN.to_string()));
+    // Its patch is in the result, and it is still not verified.
+    let run = TaskRun {
+        doubts,
+        delivery: went_in.clone(),
+        ..TaskRun::default()
+    };
+    let verdict = verdict_of(&task, &run);
+    assert!(
+        matches!(&verdict, Verdict::Inconclusive(why)
+            if why.contains("`src/b.rs`") && why.contains("`cargo test`") && why.ends_with(WENT_IN)),
+        "{verdict:?}"
+    );
+    // With nothing in doubt it is; left out, or in no result, it failed.
+    let run = TaskRun {
+        delivery: went_in,
+        ..TaskRun::default()
+    };
+    assert!(verdict_of(&task, &run).is_verified());
+    assert!(matches!(
+        verdict_of(&task, &TaskRun::default()),
+        Verdict::Failed(_)
+    ));
+    // A look is never verified, whatever became of it.
+    let look = plan::Task {
+        kind: Kind::Look,
+        ..task
+    };
+    assert!(matches!(
+        verdict_of(&look, &TaskRun::default()),
+        Verdict::Inconclusive(_)
+    ));
 }
 
 #[test]
@@ -2016,7 +2389,7 @@ fn a_task_given_to_a_model_of_codexs_is_done_by_the_codex_program() {
     session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     let summary = said(&events, "plan1-done");
-    assert!(summary.contains("- ✓ Task lk (luna)"), "{summary}");
+    assert!(summary.contains("- ● Task lk (luna)"), "{summary}");
     // Only the planner was Claude Code.
     let log = fs::read_to_string(shared.join("started.log")).unwrap();
     assert_eq!(log.lines().count(), 1, "{log}");
@@ -2090,8 +2463,8 @@ fn a_workers_effort_is_the_one_its_place_was_set_to() {
     session.run(HashMap::new(), true);
     let events = wait_for(&session, &woken, turn_ended);
     let summary = said(&events, "plan1-done");
-    assert!(summary.contains("- ✓ Task lk (luna)"), "{summary}");
-    assert!(summary.contains("- ✓ Task one (qwen)"), "{summary}");
+    assert!(summary.contains("- ● Task lk (luna)"), "{summary}");
+    assert!(summary.contains("- ● Task one (qwen)"), "{summary}");
     // Only the planner was given an effort on its command line.
     assert_eq!(lines(&shared.join("efforts.log")), ["planner|max"]);
     let turns = fs::read_to_string(&turns).unwrap();

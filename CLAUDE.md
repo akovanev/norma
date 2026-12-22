@@ -242,8 +242,12 @@ both (`default-members`).
     is the whole, its `Changes` and the places of those left out); the
     `Changes` are each file the whole differs
     in from the folder as the run began (`git::changed_since`), with its
-    bytes before (`git::blob`) and after (`FileChange`), and the titles
-    of the tasks the integrator put in after all (`settled`).
+    bytes before (`git::blob`) and after (`FileChange`), the tasks whose
+    work is in them, each with what Norma found of it there
+    (`delivered`: a patch git put in as written is verified, `WENT_IN`;
+    the run puts its own verdicts there before the changes are said),
+    and the commands the integrator ran on the result (`commands`, none
+    where no integrator worked on it).
     `put_together` and `changes_of` take `named`, the files the tasks
     name, which are carried even where git ignores them. `apply` takes
     each file as it is now (or as it is typed, for an open file with
@@ -253,6 +257,24 @@ both (`default-members`).
     collide) or left, and said why; a file the run deleted goes to the
     Trash only if it is as it was; one already as the run had it is let
     be. Blocking.
+    `orchestration/verify.rs` is what Norma checks of a run's work
+    itself, with no model asked, apart from whether its worker ended
+    well (`Verdict`: Verified, Inconclusive, Failed, each with why; a
+    tick only for Verified): `delivered`, whether the changes a task
+    made to its files (`Sides`: as the task found the file, as it left
+    it, as the result has it) are in the result, by the lines it added
+    and took out, counted, blank lines aside (all so is verified, none
+    failed, some inconclusive; what is not text, a deleted file and a
+    change of blank lines alone are compared whole); `untouched`, the
+    files a task's plan named that it left alone; `cited` and
+    `report_verdict`, the files a look's report names in code that are
+    not in its copy, or whose line is past the file's end, and how many
+    tools it used: a report is never verified, only said to be taken on
+    its word with that beside it; and `Ran`, `last_runs`,
+    `failed_commands`, `commands_note`: the commands a worker ran, each
+    as it ended the last time, never said to be checks that passed.
+    `cited` reads the disk. Whatever the text, an answer, not a panic
+    (`every_start_of_a_report_is_read`).
     `orchestration/route.rs` is the one place that says which models a
     piece of work is asked on (`route` → `Route`: `tries`, at most two,
     each once, and `passed`): the task's own choice or the default of
@@ -319,10 +341,41 @@ both (`default-members`).
     in the whole copy: told the plan, each task left out with what it
     was to do, what it said and its patch (cut at 40,000 bytes), to bring
     them in by hand and run the project's checks (`told_integrator`).
+    **That the integrator ended well and changed something is not that
+    the work is in** (`integrator_ended`, `found_after`): git is asked
+    which files it changed, and each task's own changes are looked for
+    in the result (`delivery_of`, through `verify::delivered`, from the
+    task's copy, which is kept), those that had gone in by themselves
+    too where it touched their files. A task that collided and none of
+    whose files it changed is left out as before; one whose lines are
+    all there is verified; any other is kept and said not to be
+    verified (lines rewritten to fit can't be told from lines left
+    out). One that touched no file of any task that collided has failed
+    ("It brought in none of the work that collided."). `planN-integrated`
+    says what Norma found first, then the commands it ran
+    (`Role::commands`, from `ToolUsed` of `Bash` and `ToolAnswered`),
+    then, under "The integrator said:", its words.
     One that fails or changes nothing has what it did undone
     (`restore_tree` to the tree noted before it) and its fallback asked,
     else what collided stays left out; a refusal (a question denied) and
     Stop undo it too, with no fallback.
+    **That a task's worker ended well and what Norma found of its work
+    are kept apart**: the first is its `State` in the schedule, which
+    alone decides fallbacks and what is skipped; the second is beside
+    it (`TaskRun::checked` for a look, `doubts` and `delivery` for a
+    task that changed files, put together by `verdict_of`) and said in
+    one block `planN-verified` before `Event::Changed` (`offer`,
+    `stop_integrating`), or before the turn's end where nothing was put
+    together (`verification`): a table of each task, how its worker
+    ended and what Norma checked, then the commands run on the result
+    (`verify::commands_note`), then what Verified means. A tick there
+    is only for work whose changes are in the result as written, with
+    no file the plan named left alone and no command that failed last
+    or was not heard to end (and it says whether the task ran any);
+    `planN-done` marks a worker that ended well with `●`, never a
+    tick, and says so. `say_verification` puts the same verdicts into
+    the changes (`Changes::delivered`, from `verdict_of`), so the card
+    and the block agree.
     **A run reviews only when the chat's Review switch is on at Run**
     (`Session::run(chosen, review)`, kept as `Working::review`, decided
     at Run for that run alone; `offer` looks at it first): the patch put
@@ -1990,7 +2043,14 @@ both (`default-members`).
   A, M or D, a click on which shows it compared (`compare_change` →
   `AssistantEvent::Compare` → a comparison of the two texts given,
   `DiffSource::given`, titled `<name> ↔ Run`, which git's refresh
-  leaves alone), and the tasks whose work was left out; Discard lets
+  leaves alone), and under them (`left_out_lines`) each task that
+  collided and was given to the integrator with what Norma found of
+  it ("the integrator brought it in" only where verified, in
+  `text_muted`; else "was given to the integrator; not verified" and
+  why, in `warning`, as the rest), a task that went in by itself only
+  when it is not verified, the tasks whose work was left out, and a
+  command the integrator ran that failed or was not heard to end, or
+  that it ran none; Discard lets
   the changes and the copies go. Apply (`AssistantEvent::Apply`, one
   at a time, `applying`) is done by the workspace as a discard is:
   `hold_writes` on the files, `writes_settled`, the unsaved text of
@@ -2923,13 +2983,22 @@ The first click of a double click follows the link. The model chosen, the panel'
   integrator (step 10), only against the stand-in: its checks are what
   the model chooses to run, as it is told, not a command set anywhere;
   what it ran is asked of the user as any worker's Bash is, and whether
-  they passed is only what it says. One integrator for all that
-  collided, tried once and once on its fallback. Its work is taken
-  whole, by its word: once it ended well having changed something,
-  every task left out is named on the card as put in, whether or not
-  it brought each in; one that ended badly brings in none. What its
+  they passed is not known: the commands it ran are recorded with how
+  each ended (as its provider's tool says: Claude Code's `is_error`,
+  not checked against a real command that failed; none for a model of
+  Ollama's, which runs none), and Norma can't tell which of them are
+  checks, runs none itself and requires none. One integrator for all that
+  collided, tried once and once on its fallback. What it brought in is
+  looked for by lines, as written: a task is verified only if every
+  line it added is in the result and every line it took out is gone,
+  counted, so work rewritten to fit is "not verified" though it may be
+  right, a line another task also added or took out can stand for it,
+  and where the integrator touched a task's file with none of its
+  lines there the task is kept as not verified, not left out. Verified
+  never says the work is right, only that it is there. One that ended
+  badly brings in none. What its
   checks write that git does not ignore (a log, a cache) is in the
-  changes as files added. The card's line of a task put in was seen
+  changes as files added. The card's lines of what Norma found were seen
   only fed to the card in the headless window (in the colour of those
   left out), never after a real integrator. Apply is all or
   nothing that can be (no file by file); an open file typed in while
@@ -2959,9 +3028,16 @@ The first click of a double click follows the link. The model chosen, the panel'
   change files were tried from a probe with the real qwen3.6 and
   qwen4 on one small task each (read, one edit, a new file: both did
   it right in about 20 s), never in the window. There is no tool that
-  deletes or renames a file. A look is judged only by whether it wrote
+  deletes or renames a file. A look is done by whether it wrote
   the line REPORT with something under it, never by what is there: one
-  that reports nothing true is done; that a real model writes the line as it is read was
+  that reports nothing true is done, and is always said to be not
+  verified, with only how many tools it used and whether the files it
+  names in code are in its copy to go by (a file it rightly says is
+  missing is listed as not there). A task that changed files is
+  verified by where its changes are, the files its plan named (a plan
+  that names a file the task rightly left alone keeps it from being
+  verified) and how its commands ended, never by whether it did what
+  it was asked; that a real model writes the line as it is read was
   tried once, with Haiku, from a probe. As Norma starts, a model of
   Ollama's is given what Ollama gives it (32,768 tokens on the owner's
   machine, by `ollama ps`), which one reading of a file of 100,000 bytes nearly fills:

@@ -30,6 +30,7 @@ use crate::{
             room,
             route::route,
             run::{Known, Proposal, Settings},
+            verify,
         },
     },
     ui::theme::theme,
@@ -270,7 +271,7 @@ impl AssistantPanel {
                 .files
                 .iter()
                 .map(|change| format!("{} {}", change.letter(), shown_path(&change.path)))
-                .chain(left_out_lines(changes))
+                .chain(left_out_lines(changes).into_iter().map(|(_, line)| line))
                 .collect(),
         )
     }
@@ -1448,11 +1449,15 @@ impl AssistantPanel {
                         .child(SharedString::from(shown_path(&change.path))),
                 )
         });
-        let left = left_out_lines(changes).into_iter().map(|line| {
+        let left = left_out_lines(changes).into_iter().map(|(warns, line)| {
             div()
                 .pt_1()
                 .text_size(px(11.))
-                .text_color(theme.warning)
+                .text_color(if warns {
+                    theme.warning
+                } else {
+                    theme.text_muted
+                })
                 .child(SharedString::from(line))
         });
         let button = |name: &'static str, label: &'static str, strong: bool| {
@@ -1593,20 +1598,40 @@ fn shown_path(path: &std::path::Path) -> String {
     path.to_string_lossy().replace('\\', "/")
 }
 
-/// What the card says of the tasks whose work collided: put in by the
-/// integrator, or left out.
-fn left_out_lines(changes: &Changes) -> Vec<String> {
-    changes
-        .settled
+/// What the card says under the files, each line with whether it warns:
+/// of each task whose work collided and was given to the integrator,
+/// what Norma found of it in the result ("brought it in" only where
+/// that was verified); of one that went in by itself, only what is in
+/// doubt; the tasks left out; and, where the integrator worked on the
+/// result, a command that failed or was not heard to end, or that none
+/// was run.
+fn left_out_lines(changes: &Changes) -> Vec<(bool, String)> {
+    let delivered = changes.delivered.iter().filter_map(|task| {
+        let title = &task.title;
+        let found = format!("{}: {}", task.verdict.label(), task.verdict.why());
+        match (task.collided, task.verdict.is_verified()) {
+            (true, true) => Some((
+                false,
+                format!("“{title}” collided; the integrator brought it in, {found}"),
+            )),
+            (true, false) => Some((
+                true,
+                format!("“{title}” collided and was given to the integrator; {found}"),
+            )),
+            (false, false) => Some((true, format!("“{title}” is {found}"))),
+            (false, true) => None,
+        }
+    });
+    let left_out = changes
+        .left_out
         .iter()
-        .map(|title| format!("“{title}” collided, and was put in by the integrator"))
-        .chain(
-            changes
-                .left_out
-                .iter()
-                .map(|(title, why)| format!("“{title}” was left out: {why}")),
-        )
-        .collect()
+        .map(|(title, why)| (true, format!("“{title}” was left out: {why}")));
+    let commands = changes
+        .commands
+        .as_deref()
+        .map(|ran| verify::commands_note(Some(ran)))
+        .filter(|(warns, _)| *warns);
+    delivered.chain(left_out).chain(commands).collect()
 }
 
 /// The files two tasks of the plan that may run side by side both name,

@@ -42,6 +42,7 @@ pub mod room;
 pub mod route;
 pub mod run;
 pub mod schedule;
+pub mod verify;
 
 use std::{
     fs, io,

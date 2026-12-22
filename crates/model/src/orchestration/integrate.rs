@@ -21,7 +21,10 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use super::room::{Copy, Patch, Room};
+use super::{
+    room::{Copy, Patch, Room},
+    verify::{Delivered, Ran, Verdict},
+};
 use crate::{
     file_ops,
     git::{self, Since},
@@ -67,9 +70,15 @@ pub struct Changes {
     /// The tasks whose work did not go in with the rest, by title, and
     /// why.
     pub left_out: Vec<(String, String)>,
-    /// The tasks whose work collided and was put in by the integrator, by
-    /// title.
-    pub settled: Vec<String>,
+    /// The tasks whose work is offered with the changes, and what Norma
+    /// found of each itself: a patch that went in as it was written is
+    /// verified, unless something else of the task is in doubt; one that
+    /// collided and was given to the integrator is whatever the result
+    /// shows of it ([`super::verify::delivered`]).
+    pub delivered: Vec<Delivered>,
+    /// The commands the integrator ran on the result, each with how it
+    /// ended; `None` where no integrator worked on it.
+    pub commands: Option<Vec<Ran>>,
     /// How many findings the review of the whole made (0 where there was
     /// none, or it found nothing).
     pub findings: usize,
@@ -104,6 +113,7 @@ pub fn put_together(
     let whole = room.copy("whole", &[])?;
     let mut left_out = Vec::new();
     let mut left = Vec::new();
+    let mut delivered = Vec::new();
     for (at, (title, patch)) in done.iter().enumerate() {
         let before = git::note_tree(whole.root()).map_err(|error| error.to_string())?;
         if let Err(error) = git::apply_patch(whole.root(), &patch.bytes) {
@@ -111,6 +121,12 @@ pub fn put_together(
                 .map_err(|error| error.to_string())?;
             left_out.push((title.clone(), first_line(&error.to_string())));
             left.push(at);
+        } else {
+            delivered.push(Delivered {
+                title: title.clone(),
+                collided: false,
+                verdict: Verdict::Verified(WENT_IN.to_string()),
+            });
         }
     }
     let files = changes_of(&whole, named)?;
@@ -120,12 +136,16 @@ pub fn put_together(
             top: room.top().to_path_buf(),
             files,
             left_out,
-            settled: Vec::new(),
+            delivered,
+            commands: None,
             findings: 0,
         },
         left,
     })
 }
+
+/// What is verified of a patch git put into the whole as it was written.
+pub const WENT_IN: &str = "Its patch went into the result as it was written.";
 
 /// The first line of what git said, which says it.
 fn first_line(said: &str) -> String {

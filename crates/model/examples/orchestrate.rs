@@ -46,6 +46,7 @@ use norma_model::{
         self,
         integrate::{self, Applied, Changes},
         run::{Known, Proposal, Settings},
+        verify,
     },
     session::Key,
 };
@@ -594,8 +595,16 @@ fn main() -> ExitCode {
         for change in &changes.files {
             println!("  {} {}", change.letter(), change.path.display());
         }
+        for task in &changes.delivered {
+            if task.collided || !task.verdict.is_verified() {
+                println!("  {}: {}", task.title, task.verdict.said());
+            }
+        }
         for (title, why) in &changes.left_out {
             println!("  left out: {title}: {why}");
+        }
+        if let Some(ran) = &changes.commands {
+            println!("  {}", verify::commands_note(Some(ran)).1);
         }
         if args.apply && !changes.files.is_empty() {
             let applied = integrate::apply(changes, &HashMap::new(), file_ops::trash);

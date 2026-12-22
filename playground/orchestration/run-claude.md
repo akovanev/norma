@@ -1,16 +1,21 @@
-# Run 1: Opus with subagents
+# Run 1: Opus with Norma's subagents
 
 Part of the model test (`test-scenario.md`). One strong model makes the
-investigation with four subagents side by side.
+investigation with four subagents side by side, Norma's own (`norma-look`
+and the rest), on the models ORCHESTRATION sets for them.
 
-In Norma, open a new Claude Code conversation, set its model to Opus in the
-menu of models, and with nothing else said in it type:
+In Norma, turn Subagents On on the Claude Code side of ORCHESTRATION (and
+choose the models of its rows there), open a new Claude Code conversation,
+set its model to Opus in the menu of models, turn Subagents on in it, and
+with nothing else said in it type:
 
 ```text
-/model-test-run @playground/orchestration/run-opus.md
+/model-test-run @playground/orchestration/run-claude.md
 ```
 
-or paste the block below as it is.
+or paste the block below as it is. `scripts/model-test.sh opus` does the same
+from a terminal, giving `claude -p` the subagents the setup has
+(`--agents`, from `crates/model/examples/agents.rs`).
 
 ````text
 You are run 1 of a test that compares two ways of making the same
@@ -57,7 +62,11 @@ Nothing in the code is to be changed: only the report is written.
 HOW TO DO IT
 
 1. Start four subagents with the Agent tool, one per area, all four in one
-   message so that they run side by side. Tell each one: its area (and that
+   message so that they run side by side. They are to be Norma's own
+   subagent `norma-look` (`subagent_type: "norma-look"`): it only reads, and
+   its model is the one ORCHESTRATION set for it. Use no other kind. If
+   `norma-look` is not among the agents you can start, say so in Notes and
+   stop: do not use a general-purpose agent in its place. Tell each one: its area (and that
    it looks at no other), the three rules exactly as written above, that it
    changes nothing, and that it is to answer with its findings only: for
    each finding the five items above, then the candidates it checked and
@@ -68,14 +77,16 @@ HOW TO DO IT
 3. Write the report to `investigations/<YYYY-MM-DD>-run1-opus.md`, with
    today's date, creating the folder if it is not there. It is in this
    shape, with these headings in this order: a title and the date; Run (run
-   1, Opus with subagents); Summary (a table of the counts of high, medium
+   1, Opus with Norma's subagents); Summary (a table of the counts of high, medium
    and low findings for each rule, and a few sentences); Findings (a table
    for each rule: where, code, why, confidence); Checked and fine; Method
    (which subagent looked at which area, and what you checked yourself);
    Models used (a table: agent or task, provider, model); Tokens (a table:
    model, input, output, cache read, cache written, total); Time (a table:
    the whole run and each subagent); Notes.
-4. In Models used, list yourself and each subagent with its model. In
+4. In Models used, list yourself and each subagent (its name, `norma-look`)
+   with the model its tool result or its record names; if none is named, the
+   model its definition gave it, said so in Notes. In
    Tokens and Time, list each subagent's model, `total_tokens` and
    `duration_ms` exactly as its tool result gave them. Write `(step 3)` for
    your own tokens and for the total time of the run: you cannot see them.

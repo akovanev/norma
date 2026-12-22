@@ -1,16 +1,16 @@
 ---
 name: model-test-run
-description: Run the prompt block of a model-test file (playground/orchestration/run-opus.md, run-norma.md, run-codex.md, compare.md, result.md) in this conversation, as if it was pasted. Use when the user types /model-test-run <file> [N], for example /model-test-run @playground/orchestration/run-opus.md (N only for a file of several blocks).
+description: Run the prompt block of a model-test file (playground/orchestration/run-claude.md, run-norma.md, run-codex.md, compare.md, result.md) in this conversation, as if it was pasted. Use when the user types /model-test-run <file> [N], for example /model-test-run @playground/orchestration/run-claude.md (N only for a file of several blocks).
 ---
 
 # Run a prompt of the model test
 
 Takes a file and, for a file of several blocks, a number:
-`/model-test-run @playground/orchestration/run-opus.md`. A leading `@` on the
+`/model-test-run @playground/orchestration/run-claude.md`. A leading `@` on the
 path is dropped (it only completes file names). A prompt block is a fence of
 four backticks and `text`; a file of one block needs no number, and N is the
 Nth block of a file of several. The files of the model test
-(`playground/orchestration/`) have one each: `run-opus.md` (run 1),
+(`playground/orchestration/`) have one each: `run-claude.md` (run 1),
 `run-norma.md` (run 2), `run-codex.md` (run 3), `compare.md` (step 3),
 `result.md` (step 4).
 
@@ -53,14 +53,14 @@ come and keep the run as a chat of Norma's for the export.
 
 ## Run 1
 
-Run 1 (`run-opus.md`) is to be run in a new conversation on Opus, with nothing else said in
+Run 1 (`run-claude.md`) is to be run in a new conversation on Opus, with nothing else said in
 it: what is said before it is in the run's figures and the run is not
 comparable. If this conversation has said anything else, or is not on Opus,
 say so in one line and stop instead of running it, unless the user told you to
 go on.
 
 The run's conversation is found later by its first message, which is this
-command (`/model-test-run <file>`, the file `run-opus.md`);
+command (`/model-test-run <file>`, the file `run-claude.md`);
 `/model-test-export` reads it so. Keep the command as it is: no words after
 the file but `1`.
 Never run `/model-test-export` in a run's own conversation.

@@ -259,7 +259,7 @@ pub fn name_of(work: Work) -> &'static str {
 }
 
 /// When Claude Code is to hand a subagent work, as it is told.
-pub(crate) fn description_of(work: Work) -> &'static str {
+pub fn description_of(work: Work) -> &'static str {
     match work {
         Work::Simple => {
             "Small, plain changes: a rename, a typo, a short function, a test of something \

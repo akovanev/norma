@@ -840,12 +840,12 @@ both (`default-members`).
   subagents against the orchestrator, and optionally Codex, on one
   investigation, by hand in Norma: `test-scenario.md` (what is tested,
   the report's shape, what to check), a file for each prompt,
-  `run-opus.md` (run 1), `run-norma.md` (run 2), `run-codex.md` (run 3,
+  `run-claude.md` (run 1), `run-norma.md` (run 2), `run-codex.md` (run 3,
   optional: pasted into a new conversation with Codex's strongest
   model), `compare.md` (step 3: two runs, or three when run 3's
   report and export are there) and `result.md` (step 4: rewrites
   `model-test-experiment-result.md`, the short result of the test).
-  `scripts/model-test.sh` runs all of it from a terminal, the words of
+  Runs 1 and 3 use Norma's own subagents as ORCHESTRATION sets them for their provider (`norma-look` is the one started; `crates/model/examples/agents.rs` prints Claude Code's `--agents` and writes Codex's role files and `-c agents.…` arguments from the setup, and the script refuses the run when Subagents is Off there). `scripts/model-test.sh` runs all of it from a terminal, the words of
   each model shown as they come (`opus`, `norma`, `codex`, `export`,
   `compare`, `result`; none is all): `claude -p` on Opus for run 1 and
   steps 3 and 4 (only reading, subagents and writing under
@@ -877,7 +877,7 @@ both (`default-members`).
   `token_usage_record` once, never `auth.json`), so nothing is said to
   the run. A file of the same name is replaced.
   `.claude/skills/model-test-run/` (`/model-test-run
-  @playground/orchestration/run-opus.md`, a number after it only for a
+  @playground/orchestration/run-claude.md`, a number after it only for a
   file of several blocks) carries out the prompt block of a file in a
   Claude Code conversation, or puts one that starts `/orchestrate` or
   is run 3's on the clipboard for Norma. And

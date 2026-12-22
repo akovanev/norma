@@ -8,7 +8,7 @@ reports look; the prompts are in files of their own, each run as it is with
 
 | Step | File | Where it runs |
 | --- | --- | --- |
-| Run 1 | `run-opus.md` | a new Claude Code conversation on Opus |
+| Run 1 | `run-claude.md` | a new Claude Code conversation on Opus |
 | Run 2 | `run-norma.md` | Norma's orchestrator (the skill puts it on the clipboard) |
 | Run 3 (optional) | `run-codex.md` | a new conversation with Codex's strongest model in Norma (the skill puts it on the clipboard) |
 | Step 3 | `compare.md` | a new Claude Code conversation on Opus |
@@ -16,7 +16,11 @@ reports look; the prompts are in files of their own, each run as it is with
 
 Or all of it from a terminal, each model's words shown as they come:
 `scripts/model-test.sh` (see `../help.md`), where run 2 is Norma's
-orchestrator run without the window, with the same setup.
+orchestrator run without the window, with the same setup. Runs 1 and 3 use
+the same setup too: each is given Norma's subagents (`norma-look` and the
+rest) as ORCHESTRATION sets them for its provider (Subagents On, and the
+models of the rows), and starts only `norma-look`, in its native way
+(Claude Code's Agent tool, Codex's roles).
 
 After each run, export its conversation (`/model-test-export opus`, `norma`
 or `codex`; `1`, `2`, `3` are the same) from anywhere but that run's own
@@ -40,7 +44,7 @@ Reports follow one shape (section 3), so they can be laid side by side.
 
 ## 2. The investigation
 
-This is the task the runs share. `run-opus.md`, `run-norma.md` and
+This is the task the runs share. `run-claude.md`, `run-norma.md` and
 `run-codex.md` repeat it in full, so each prompt can be pasted as it is; if it is changed here,
 change it there.
 
@@ -97,9 +101,9 @@ Date: <YYYY-MM-DD>
 
 ## Run
 
-Run <1, 2 or 3>: <how it was run: for run 1, Opus with subagents started by the
-Agent tool; for run 2, the orchestrator, a plan of tasks; for run 3, Codex, with
-subagents or without>.
+Run <1, 2 or 3>: <how it was run: for run 1, Opus with Norma's `norma-look` subagents started by the
+Agent tool; for run 2, the orchestrator, a plan of tasks; for run 3, Codex, with its `norma-look`
+role or without>.
 
 ## Summary
 

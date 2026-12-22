@@ -2,11 +2,17 @@
 
 Part of the model test (`test-scenario.md`). The same investigation as run 1,
 made by Codex in a Norma conversation with Codex: its strongest model, the
-four areas given to subagents if Codex has them, else done one after another.
+four areas given to Norma's own Codex subagent `norma-look`, on the model
+ORCHESTRATION sets for it on the Codex side.
 Run 3 is optional: step 3 (`compare.md`) takes it when its report is there.
 
 ## Before the run
 
+- Turn Subagents On on the Codex side of ORCHESTRATION (and choose its
+  roles' models there), and in the new conversation too: Norma then gives
+  that Codex its roles (`norma-look` and the rest). From a terminal,
+  `scripts/model-test.sh codex` gives `codex exec` the same roles as `-c
+  agents.…` arguments (`crates/model/examples/agents.rs`).
 - Open a new conversation with Codex in Norma (the menu of models, Codex's
   section; it is there only where Codex is installed) and choose Codex's
   strongest model in it, with the highest level of effort the model offers.
@@ -71,14 +77,22 @@ Nothing in the code is to be changed: only the report is written.
 
 HOW TO DO IT
 
-1. If you can start subagents, start four, one per area, all four at once so
-   that they run side by side. Tell each one: its area (and that it looks at
+1. Start four subagents of the role `norma-look` with your `spawn_agent` tool
+   (its agent type `norma-look`, named in that tool's own description; try it
+   before deciding it is not there), one per area, all four at
+   once so that they run side by side. It only reads, and its model is the
+   one ORCHESTRATION set for it. Tell each one: its area (and that it looks at
    no other), the three rules exactly as written above, that it changes
    nothing, and that it is to answer with its findings only: for each finding
    the five items above, then the candidates it checked and found fine. Tell
-   it to read CLAUDE.md first. Start exactly four, not fewer. If you cannot start
-   subagents, or one will not start, do the area (or all four) yourself, one after another, in the order
-   above, and say so in Method.
+   it to read CLAUDE.md first. Start exactly four, not fewer. If the role `norma-look`
+   is not there, or one will not start, do not use another kind: do the area
+   (or all four) yourself, one after another, in the order above, and say so
+   in Method and Notes.
+   Do not end your turn while a subagent is still working: wait for each
+   one (`wait_agent`) until it has answered. The run ends when your turn
+   does, and any subagent still working ends with it, so a turn ended early
+   leaves no report.
 2. When all four areas are done, gather the findings. Check every
    high-confidence finding yourself by reading the line it names, and say in
    the report whether it holds. Drop a finding that does not.
@@ -93,8 +107,8 @@ HOW TO DO IT
    (a table: agent or task, provider, model); Tokens (a table: model, input,
    output, cache read, cache written, total); Time (a table: the whole run
    and each subagent or area); Notes.
-4. In Models used, list yourself and each subagent with its model, provider
-   Codex. In Tokens and Time write `(step 3)` in every place a number would
+4. In Models used, list yourself and each subagent (`norma-look`) with its
+   model, provider Codex. In Tokens and Time write `(step 3)` in every place a number would
    go, for you and for each subagent: whatever you may be told of your own
    use, it is read from Codex's own record afterwards.
 5. Finish by saying where the report is and the number of findings for each

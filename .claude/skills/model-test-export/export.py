@@ -10,7 +10,7 @@ The runs are named `opus` (run 1), `norma` (run 2) and `codex` (run 3);
 argument, all three. A run that is not there is said so and passed over. For
 each, the newest conversation Norma kept for this folder whose first message
 starts "You are run N of a test" (for run 3 also of the provider Codex), or
-is `/model-test-run <file>` of the run's file (`run-opus.md` for 1,
+is `/model-test-run <file>` of the run's file (`run-claude.md` for 1,
 `run-norma.md` for 2) or `/model-test-run <file> N`, is
 written to `investigations/<date>-runN-chat.md`, the date being the day it
 was begun. Such a file is replaced; no other file is touched.
@@ -62,10 +62,10 @@ def first_said(chat):
 
 
 # The file each run's prompt is in (playground/orchestration/).
-RUN_FILES = {1: "run-opus.md", 2: "run-norma.md", 3: "run-codex.md"}
+RUN_FILES = {1: "run-claude.md", 2: "run-norma.md", 3: "run-codex.md"}
 # The names a run is asked for by, and the numbers that are the same.
 RUN_NAMES = {1: "opus", 2: "norma", 3: "codex"}
-ALIASES = {"1": 1, "2": 2, "3": 3, "orchestrator": 2, **{n: r for r, n in RUN_NAMES.items()}}
+ALIASES = {"1": 1, "2": 2, "3": 3, "orchestrator": 2, "claude": 1, **{n: r for r, n in RUN_NAMES.items()}}
 
 
 def by_command(said, run):

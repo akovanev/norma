@@ -12,7 +12,7 @@ git ignores.
 
 - `orchestration/` — the model test: one strong model with subagents
   against Norma's orchestrator, on one investigation (`test-scenario.md`).
-  - `run-opus.md` — run 1, Opus with subagents.
+  - `run-claude.md` — run 1, Opus with subagents.
   - `run-norma.md` — run 2, the orchestrator.
   - `run-codex.md` — run 3 (optional), Codex in a Norma conversation.
   - `compare.md` — step 3, the figures filled in and the runs compared (two,
@@ -31,7 +31,7 @@ needs no number, N picks the Nth of a file of several. With no N for a file of
 several, or one out of range, it lists the blocks and does nothing.
 
 ```text
-/model-test-run @playground/orchestration/run-opus.md
+/model-test-run @playground/orchestration/run-claude.md
 /model-test-run @playground/orchestration/run-norma.md
 /model-test-run @playground/orchestration/run-codex.md
 /model-test-run @playground/orchestration/compare.md
@@ -65,7 +65,7 @@ python3 -I .claude/skills/model-test-export/export.py [opus|norma|codex]
 ```
 
 A run is found by its first message: "You are run N of a test" (run 3 also
-in a conversation with Codex), or `/model-test-run` of `run-opus.md` (run 1)
+in a conversation with Codex), or `/model-test-run` of `run-claude.md` (run 1)
 or `run-norma.md` (run 2). The newest that fits wins, and a file of the same
 name is replaced: copy an earlier export first if you want it kept.
 
@@ -117,7 +117,7 @@ them for `exec`.
 
 ## The order of a test by hand
 
-1. `/model-test-run @playground/orchestration/run-opus.md` in a new
+1. `/model-test-run @playground/orchestration/run-claude.md` in a new
    conversation on Opus; when it is done, `/model-test-export 1` elsewhere.
 2. Set up ORCHESTRATION as `run-norma.md` says, then
    `/model-test-run @playground/orchestration/run-norma.md` and paste into

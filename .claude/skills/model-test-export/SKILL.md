@@ -1,6 +1,6 @@
 ---
 name: model-test-export
-description: Write the conversations of the model test's runs (opus: playground/orchestration/run-opus.md, norma: run-norma.md, codex: run-codex.md) out to investigations/, with their tokens and time, read from disk. Use when the user says a run of the model test is done and asks to export it, or types /model-test-export (optionally opus, norma or codex; 1, 2 and 3 are the same runs).
+description: Write the conversations of the model test's runs (opus: playground/orchestration/run-claude.md, norma: run-norma.md, codex: run-codex.md) out to investigations/, with their tokens and time, read from disk. Use when the user says a run of the model test is done and asks to export it, or types /model-test-export (optionally opus, norma or codex; 1, 2 and 3 are the same runs).
 ---
 
 # Export a run of the model test
@@ -43,7 +43,7 @@ test the files of an earlier one (same date) are replaced; copy those to keep.
 - The conversation: the newest one Norma kept for this folder
   (`~/Library/Application Support/Norma/chats/*/*.json`) whose first message
   starts "You are run N of a test" (`/orchestrate` in front is passed over)
-  or is `/model-test-run <file>` of the run's file (`run-opus.md` for run 1,
+  or is `/model-test-run <file>` of the run's file (`run-claude.md` for run 1,
   `run-norma.md` for run 2), or `/model-test-run <file> N` as runs were
   started before (the file with or without `@`). Run 3's must be a
   conversation with Codex (provider `codex`) that starts "You are run 3 of a

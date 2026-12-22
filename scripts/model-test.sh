@@ -8,17 +8,23 @@
 #   scripts/model-test.sh [options] [step...]
 #
 # Steps, in the order they run whatever order they are given in:
-#   opus     run 1: `claude -p` on Opus, the block of run-opus.md
+#   opus     run 1: `claude -p` on Opus, the block of run-claude.md, given
+#            Norma's subagents as ORCHESTRATION sets them up (`--agents`,
+#            norma-look and the rest, on the models chosen there)
 #   norma    run 2: Norma's orchestrator without the window
 #            (crates/model/examples/orchestrate.rs), the block of
 #            run-norma.md, planned, run and applied, with the setup the
 #            ORCHESTRATION sheet keeps
 #   codex    run 3: `codex exec` (workspace-write sandbox, subagents on),
-#            the block of run-codex.md
+#            the block of run-codex.md, given the roles ORCHESTRATION sets
+#            up for Codex (norma-look and the rest, as `-c agents.…`)
 #   export   .claude/skills/model-test-export/export.py of the runs made
 #   compare  step 3: `claude -p` on Opus, the block of compare.md
 #   result   step 4: `claude -p` on Opus, the block of result.md
 # With none: all of them (codex only where Codex is installed).
+# Runs 1 and 3 need "Subagents" On on the Claude Code and Codex sides of
+# ORCHESTRATION (`claude_agents`, `codex_agents` in the setup); else they
+# are refused. NORMA_SETUP names another setup file.
 #
 # Options:
 #   --yes                 allow what run 2's workers ask (Bash above all)
@@ -65,7 +71,7 @@ while [ $# -gt 0 ]; do
     --planner) PLANNER="$2"; shift ;;
     --dry-run) DRY=1 ;;
     -h|--help) sed -n '2,/^set -/ { /^#/p; }' "$SCRIPT" | sed 's/^# \{0,1\}//'; exit 0 ;;
-    opus|1) STEPS+=(opus) ;;
+    opus|claude|1) STEPS+=(opus) ;;
     norma|orchestrator|2) STEPS+=(norma) ;;
     codex|3) STEPS+=(codex) ;;
     export|compare|result) STEPS+=("$1") ;;
@@ -117,19 +123,33 @@ prepare_prompt() {
 READ_TOOLS="Read,Glob,Grep,Agent,Task,TodoWrite,Bash(ls:*),Bash(grep:*),Bash(rg:*),Bash(wc:*),Bash(date:*),Bash(mkdir -p investigations:*)"
 WRITE_REPORTS="Edit(/$ROOT/investigations/**)"
 
-# claude -p on Opus with the block of $1 as its prompt; more tools in $3.
+# The subagents ORCHESTRATION sets up, as the providers are given them
+# (crates/model/examples/agents.rs). Both say nothing and fail when the
+# provider's subagents are off in the setup.
+SETUP_ARGS=()
+[ -n "${NORMA_SETUP:-}" ] && SETUP_ARGS=(--setup "$NORMA_SETUP")
+agents_example() {
+  cargo build --release -q -p norma-model --example agents || return 1
+  target/release/examples/agents "$@" ${SETUP_ARGS[@]+"${SETUP_ARGS[@]}"}
+}
+SWITCH_HINT="turn Subagents On on that side of ORCHESTRATION in Norma (or give NORMA_SETUP another setup)"
+
+# claude -p on Opus with the block of $1 as its prompt; more tools in $3;
+# $5, if given, is the value of --agents.
 claude_step() {
-  local file="$1" log="$2" tools="$3" keep="${4:-}"
+  local file="$1" log="$2" tools="$3" keep="${4:-}" agents="${5:-}"
   local prompt="$WORK/prompt-$(basename "$file" .md).txt"
   prepare_prompt "$file" "$prompt" || return 1
   local keep_args=()
   [ -n "$keep" ] && keep_args=(--keep "$CHATS" --prompt "$prompt")
-  printf '\033[2m$ claude -p --model opus --output-format stream-json --verbose --allowedTools %s < %s\033[0m\n' "$tools" "$prompt"
+  local agent_args=()
+  [ -n "$agents" ] && agent_args=(--agents "$agents")
+  printf '\033[2m$ claude -p --model opus %s--output-format stream-json --verbose --allowedTools %s < %s\033[0m\n' "${agents:+--agents <norma subagents> }" "$tools" "$prompt"
   [ -n "$DRY" ] && return 0
   # One argument a rule: some have spaces in them.
   local rules=()
   IFS=, read -r -a rules <<< "$tools"
-  claude -p --model opus --output-format stream-json --verbose \
+  claude -p --model opus ${agent_args[@]+"${agent_args[@]}"} --output-format stream-json --verbose \
       --allowedTools "${rules[@]}" < "$prompt" \
     | python3 -I "$SKILLS/model-test-run/stream.py" claude ${keep_args[@]+"${keep_args[@]}"} \
     | tee "$log"
@@ -215,8 +235,14 @@ step() {
 }
 
 run_opus() {
-  say "Run 1: Opus with subagents ($TEST/run-opus.md)"
-  claude_step "$TEST/run-opus.md" "$WORK/$DATE-run1.log" "$READ_TOOLS,$WRITE_REPORTS" keep
+  say "Run 1: Opus with Norma's subagents ($TEST/run-claude.md)"
+  local agents
+  if ! agents="$(agents_example claude)"; then
+    echo "No Norma subagents for Claude Code: $SWITCH_HINT." >&2
+    [ -n "$DRY" ] || return 1
+    agents=""
+  fi
+  claude_step "$TEST/run-claude.md" "$WORK/$DATE-run1.log" "$READ_TOOLS,$WRITE_REPORTS" keep "$agents"
 }
 
 run_norma() {
@@ -244,7 +270,20 @@ run_codex() {
   if [ -z "$CODEX" ]; then echo "Codex is not installed."; return 1; fi
   local prompt="$WORK/prompt-run-codex.txt"
   prepare_prompt "$TEST/run-codex.md" "$prompt" || return 1
-  local args=(exec --json -C "$ROOT" --sandbox workspace-write --subagents)
+  # Codex's own limit on agent threads lets only three start by default
+  # ("agent thread limit reached" for the fourth); the prompt asks for four.
+  # 6 is enough whether or not the root thread counts.
+  local args=(exec --json -C "$ROOT" --sandbox workspace-write --subagents
+    -c agents.max_concurrent_threads_per_session=6)
+  # The roles ORCHESTRATION sets up for Codex, as its own conversations get them.
+  local roles
+  if roles="$(agents_example codex "$ROOT/$WORK/codex-agents")"; then
+    local line
+    while IFS= read -r line; do args+=(-c "$line"); done <<< "$roles"
+  else
+    echo "No Norma subagents for Codex: $SWITCH_HINT." >&2
+    [ -n "$DRY" ] || return 1
+  fi
   [ -n "$CODEX_MODEL" ] && args+=(--model "$CODEX_MODEL")
   [ -n "$CODEX_EFFORT" ] && args+=(-c "model_reasoning_effort=\"$CODEX_EFFORT\"")
   printf '\033[2m$ codex %s - < %s\033[0m\n' "${args[*]}" "$prompt"

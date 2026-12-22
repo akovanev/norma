@@ -1377,6 +1377,35 @@ pub fn find() -> Option<PathBuf> {
         .find(|program| program.is_file())
 }
 
+/// The config file of one role Codex is given (`agents.<name>.config_file`):
+/// the text of it, whoever writes it.
+pub fn role_toml(work: Work, model: Option<&str>, effort: Option<&str>) -> String {
+    use std::fmt::Write as _;
+    let mut text = String::new();
+    let _ = writeln!(text, "name = {}", json!(claude_agents::name_of(work)));
+    let _ = writeln!(
+        text,
+        "description = {}",
+        json!(claude_agents::description_of(work))
+    );
+    let _ = writeln!(
+        text,
+        "developer_instructions = {}",
+        json!(claude_agents::prompt_of(work))
+    );
+    if matches!(work, Work::Look | Work::Review) {
+        text.push_str("sandbox_mode = \"read-only\"\napproval_policy = \"never\"\n");
+    }
+    if let Some(model) = model {
+        let _ = writeln!(text, "model = {}", json!(model));
+    }
+    // One of the levels the model advertised, as it was chosen.
+    if let Some(effort) = effort.filter(|effort| !effort.trim().is_empty()) {
+        let _ = writeln!(text, "model_reasoning_effort = {}", json!(effort));
+    }
+    text
+}
+
 /// Keep the files alive until Codex exits. An unpinned role inherits
 /// the chat model and editing roles keep the user's permissions.
 struct Role {
@@ -1391,31 +1420,7 @@ fn roles(options: &Options) -> io::Result<Vec<Role>> {
             .prefix("norma-agent-")
             .suffix(".toml")
             .tempfile()?;
-        writeln!(file, "name = {}", json!(claude_agents::name_of(work)))?;
-        writeln!(
-            file,
-            "description = {}",
-            json!(claude_agents::description_of(work))
-        )?;
-        writeln!(
-            file,
-            "developer_instructions = {}",
-            json!(claude_agents::prompt_of(work))
-        )?;
-        if matches!(work, Work::Look | Work::Review) {
-            writeln!(
-                file,
-                r#"sandbox_mode = "read-only"
-approval_policy = "never""#
-            )?;
-        }
-        if let Some(model) = model {
-            writeln!(file, "model = {}", json!(model))?;
-        }
-        // One of the levels the model advertised, as it was chosen.
-        if let Some(effort) = effort.filter(|effort| !effort.trim().is_empty()) {
-            writeln!(file, "model_reasoning_effort = {}", json!(effort))?;
-        }
+        file.write_all(role_toml(work, model, effort).as_bytes())?;
         roles.push(Role { work, file });
         Ok(())
     };

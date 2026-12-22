@@ -1,7 +1,7 @@
 # Step 3: numbers and comparison
 
 Part of the model test (`test-scenario.md`). Done after runs 1 and 2
-(`run-opus.md`, `run-norma.md`) and their exports. Run 3 (`run-codex.md`) is
+(`run-claude.md`, `run-norma.md`) and their exports. Run 3 (`run-codex.md`) is
 optional: with its report and export in `investigations/` the step compares
 three runs, without them two. It fills the figures into the reports and
 writes `investigations/<YYYY-MM-DD>-comparison.md`.

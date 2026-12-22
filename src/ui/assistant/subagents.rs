@@ -35,9 +35,11 @@ pub(super) fn codex_hint(roles: &[CodexRole]) -> String {
         .map(|role| claude_agents::name_of(role.work))
         .collect::<Vec<_>>();
     if !names.is_empty() {
-        hint.push_str(" Prefer these roles when applicable: ");
+        hint.push_str(
+            " Prefer these roles when applicable, each an agent type spawn_agent takes: ",
+        );
         hint.push_str(&names.join(", "));
-        hint.push('.');
+        hint.push_str(". Wait for every agent you started before you end your turn.");
     }
     hint.push(')');
     hint

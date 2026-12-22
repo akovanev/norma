@@ -1439,6 +1439,30 @@ fn roles(options: &Options) -> io::Result<Vec<Role>> {
     Ok(roles)
 }
 
+/// How many agents of a conversation given Norma's roles may work at
+/// once, and the key Codex takes it by.
+pub const AGENT_THREADS: u32 = 6;
+pub const AGENT_THREADS_KEY: &str = "agents.max_concurrent_threads_per_session";
+
+/// Whether a Codex config sets that limit itself, by either of its names:
+/// given twice, Codex drops every role ("duplicate field").
+pub fn limits_agents(config: &str) -> bool {
+    config.lines().any(|line| {
+        let line = line.trim_start();
+        !line.starts_with('#')
+            && (line.contains("max_threads") || line.contains("max_concurrent_threads_per_session"))
+    })
+}
+
+/// Whether the user's own Codex config sets the limit: then it is theirs.
+fn user_limits_agents() -> bool {
+    let home = std::env::var_os("CODEX_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|home| PathBuf::from(home).join(".codex")));
+    home.and_then(|home| std::fs::read_to_string(home.join("config.toml")).ok())
+        .is_some_and(|config| limits_agents(&config))
+}
+
 /// The command that runs `codex app-server` in the folder of `options`.
 fn command(options: &Options, roles: &[Role]) -> io::Result<Command> {
     let (program, first) = match &options.program {
@@ -1461,6 +1485,11 @@ fn command(options: &Options, roles: &[Role]) -> io::Result<Command> {
             "-c",
             &format!("agents.{name}.config_file={}", json!(role.file.path())),
         ]);
+    }
+    // Codex lets three agents work at once as it comes, and refuses the
+    // fourth ("agent thread limit reached").
+    if !roles.is_empty() && !user_limits_agents() {
+        command.args(["-c", &format!("{AGENT_THREADS_KEY}={AGENT_THREADS}")]);
     }
     if options.read_only {
         command.args([

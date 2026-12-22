@@ -1221,3 +1221,16 @@ fn parallel_agents_keep_separate_rows_and_transcripts() {
         ]
     );
 }
+
+#[test]
+fn a_config_that_limits_agents_itself_is_told() {
+    assert!(!limits_agents(""));
+    assert!(!limits_agents(
+        "model = \"gpt\"\n[agents.norma-look]\ndescription = \"x\"\n"
+    ));
+    assert!(!limits_agents("# max_threads = 2\n"));
+    assert!(limits_agents("[agents]\nmax_threads = 2\n"));
+    assert!(limits_agents(
+        "agents.max_concurrent_threads_per_session = 8\n"
+    ));
+}

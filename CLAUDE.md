@@ -1866,7 +1866,7 @@ both (`default-members`).
   chat model or use a specific Codex model. All except the reviewer can
   be omitted. New chats give Codex temporary TOML files for the selected
   roles (`Setup::codex_roles`, a `CodexRole` each: its model and, where
-  chosen, `model_reasoning_effort`). Look and Review are read-only. Review stays available with the
+  chosen, `model_reasoning_effort`). Look and Review are read-only. A Codex given roles is also given `agents.max_concurrent_threads_per_session` 6 (`codex::AGENT_THREADS`; as it comes Codex refuses a fourth agent at once), unless the user's own `config.toml` sets that limit by either of its names (`codex::limits_agents`: given twice, Codex drops every role), and the request sent with each message (`codex_hint`) names the roles as agent types of `spawn_agent` and asks it to wait for every agent before its turn ends; no "tool" in that request, which the UI test's stand-in takes for a command. Review stays available with the
   chat model when the group is off. The task concurrency setting on the
   Norma side applies to orchestrated work.
   **The menu of a place on

@@ -15,10 +15,11 @@ use gpui::{
 use super::{
     editor::Editor,
     git_view::{Git, state_color},
-    icons::{FOLDER_OPEN, NEW_FILE, NEW_FOLDER, icon, icon_path},
+    icons::{self, FOLDER_OPEN, NEW_FILE, NEW_FOLDER, icon, icon_path},
+    issues_view::Issues,
     layout::{
-        INDENT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_HEIGHT, TREE_BUTTON_SIZE, TREE_BUTTONS_RIGHT,
-        row_height,
+        self, INDENT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_BUTTON_WIDTH, SIDEBAR_SWITCH_HEIGHT,
+        TREE_BUTTON_SIZE, TREE_BUTTONS_RIGHT, row_height,
     },
     search_view::Search,
     settings::explorer_text,
@@ -31,6 +32,7 @@ use crate::model::{
     git::PathState,
     watch::DiskChange,
 };
+use crate::ui::editor::issue_view::IssueRequest;
 
 /// What the sidebar tells whoever is listening.
 pub enum SidebarEvent {
@@ -50,6 +52,8 @@ pub enum SidebarView {
     Git,
     /// Text looked for in every file of the open folders.
     Search,
+    /// The issues of what is open.
+    Issues,
 }
 
 pub struct Sidebar {
@@ -59,6 +63,8 @@ pub struct Sidebar {
     pub(crate) git: Git,
     /// What is looked for in the open folders, and what was found.
     pub(crate) search: Search,
+    /// The issues of what is open.
+    pub(crate) issues: Issues,
     pub(crate) tree: FileTree,
     /// Bumped every time the folders are replaced, so directory listings that
     /// were still being read for the previous ones are thrown away.
@@ -101,10 +107,16 @@ impl Sidebar {
             cx.notify();
         })
         .detach();
+        // What the tab of an issue changes is asked of the issues here.
+        cx.subscribe(&editor, |this, _, request: &IssueRequest, cx| {
+            this.issue_requested(request, cx)
+        })
+        .detach();
         Self {
             view: SidebarView::Explorer,
             git: Git::default(),
             search: Search::new(cx.focus_handle()),
+            issues: Issues::new(cx.focus_handle()),
             scroll: UniformListScrollHandle::new(),
             followed: None,
             reveal_selected: false,
@@ -362,36 +374,93 @@ impl Sidebar {
     pub fn show(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.view = view;
         self.context_menu = None;
+        self.issues.input = None;
         cx.notify();
     }
 
-    /// The row at the top that switches between the views.
+    /// The row at the top that switches between the views: one icon
+    /// each, `SIDEBAR_SWITCH_BUTTON_WIDTH` wide (a new view is a line in
+    /// `views`).
     fn render_switch(&self, cx: &mut Context<Self>) -> Div {
         let theme = theme();
-        let button = |id: &'static str, label: SharedString, view: SidebarView| {
+        let changed = self.git_count();
+        let views: [(&'static str, &'static str, &'static str, SidebarView, usize);
+            layout::SIDEBAR_VIEWS] = [
+            (
+                "show-explorer",
+                icons::EXPLORER,
+                "Explorer",
+                SidebarView::Explorer,
+                0,
+            ),
+            (
+                "show-git",
+                icons::SOURCE_CONTROL,
+                "Source Control",
+                SidebarView::Git,
+                changed,
+            ),
+            (
+                "show-search",
+                icons::SEARCH,
+                "Search",
+                SidebarView::Search,
+                0,
+            ),
+            (
+                "show-issues",
+                icons::ISSUES,
+                "Tasks",
+                SidebarView::Issues,
+                self.issue_count(),
+            ),
+        ];
+        let button = |(id, path, name, view, count): (
+            &'static str,
+            &'static str,
+            &'static str,
+            SidebarView,
+            usize,
+        )| {
             let shown = self.view == view;
+            let color = if shown { theme.text } else { theme.text_muted };
             div()
                 .id(id)
+                .group(id)
+                .w(px(SIDEBAR_SWITCH_BUTTON_WIDTH))
                 .h_full()
-                .px_3()
+                .flex_none()
                 .flex()
                 .items_center()
-                .text_size(explorer_text(11.))
+                .justify_center()
+                .gap_1()
                 .cursor_pointer()
                 .border_b_2()
                 .map(|button| {
                     if shown {
-                        button.border_color(theme.accent).text_color(theme.text)
+                        button.border_color(theme.accent)
                     } else {
                         // The same height as with the line under it.
                         button
                             .border_color(theme.sidebar)
-                            .text_color(theme.text_muted)
                             .hover(|style| style.text_color(theme.text))
                     }
                 })
+                .text_color(color)
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(view, cx)))
-                .child(label)
+                .tooltip(move |_, cx| cx.new(|_| SwitchHint(name)).into())
+                .child(
+                    icons::icon(path, color)
+                        .size(px(16.))
+                        .group_hover(id, |style| style.text_color(theme.text)),
+                )
+                .when(count > 0, |button| {
+                    button.child(
+                        div()
+                            .text_size(explorer_text(10.))
+                            .child(SharedString::from(count.to_string())),
+                    )
+                })
         };
         div()
             .h(px(SIDEBAR_SWITCH_HEIGHT))
@@ -401,13 +470,7 @@ impl Sidebar {
             .overflow_hidden()
             .border_b_1()
             .border_color(theme.border)
-            .child(button(
-                "show-explorer",
-                "EXPLORER".into(),
-                SidebarView::Explorer,
-            ))
-            .child(button("show-git", self.git_label(), SidebarView::Git))
-            .child(button("show-search", "SEARCH".into(), SidebarView::Search))
+            .children(views.map(button))
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> Div {
@@ -526,8 +589,9 @@ pub struct DraggedFile {
     pub name: SharedString,
 }
 
-/// What follows the mouse while a row of the tree is dragged: its name.
-struct DraggedPreview(SharedString);
+/// What follows the mouse while a row of the tree, or a task, is dragged:
+/// its name.
+pub(crate) struct DraggedPreview(pub(crate) SharedString);
 
 impl Render for DraggedPreview {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
@@ -548,6 +612,8 @@ impl Render for DraggedPreview {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // The count on the switch needs them.
+        self.list_issues(cx);
         // The menu is drawn over the whole window, at the mouse.
         let menu = self
             .context_menu
@@ -569,6 +635,7 @@ impl Render for Sidebar {
                 SidebarView::Explorer => self.render_tree(cx),
                 SidebarView::Git => self.render_git(window, cx),
                 SidebarView::Search => self.render_search(window, cx),
+                SidebarView::Issues => self.render_issues(window, cx),
             })
             .children(menu)
     }
@@ -671,4 +738,23 @@ fn render_row(
                 .font_weight(FontWeight::NORMAL)
                 .child(mark)
         }))
+}
+
+/// What is said of a button of the switch while the mouse rests on it.
+struct SwitchHint(&'static str);
+
+impl Render for SwitchHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let theme = theme();
+        div()
+            .px_2()
+            .py_1()
+            .bg(theme.sidebar)
+            .border_1()
+            .border_color(theme.border)
+            .rounded_sm()
+            .text_color(theme.text)
+            .text_size(px(12.))
+            .child(self.0)
+    }
 }

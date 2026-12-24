@@ -1234,3 +1234,41 @@ fn a_config_that_limits_agents_itself_is_told() {
         "agents.max_concurrent_threads_per_session = 8\n"
     ));
 }
+
+/// A Codex one-off: its message waits for the thread, its words come
+/// back, and it is started read only, never asking.
+#[cfg(unix)]
+#[test]
+fn a_one_off_of_codex() {
+    let script = r#"
+case "$*" in *'sandbox_mode="read-only"'*'approval_policy="never"'*) said='read only' ;; *) said='asks' ;; esac
+while IFS= read -r line; do
+  case "$line" in
+    *'"method":"initialize"'*) echo '{"id":"norma-initialize","result":{"userAgent":"stand-in"}}' ;;
+    *'"method":"model/list"'*) echo '{"id":"norma-models-1","result":{"data":[],"nextCursor":null}}' ;;
+    *'"method":"thread/start"'*) echo '{"id":"norma-thread","result":{"thread":{"id":"t-1"},"model":"gpt-6-luna"}}' ;;
+    *'"method":"turn/start"'*)
+      echo '{"method":"turn/started","params":{"threadId":"t-1","turn":{"id":"u-1","status":"inProgress"}}}'
+      echo '{"method":"item/completed","params":{"threadId":"t-1","turnId":"u-1","item":{"type":"agentMessage","id":"m-1","text":"'"$said"'"}}}'
+      echo '{"method":"turn/completed","params":{"threadId":"t-1","turn":{"id":"u-1","status":"completed"}}}' ;;
+  esac
+done
+"#;
+    let options = crate::agent::once_options(
+        Provider::Codex,
+        None,
+        None,
+        Some((
+            "/bin/sh".to_string(),
+            vec!["-c".to_string(), script.to_string()],
+        )),
+        None,
+    );
+    let said = crate::agent::ask_once(
+        options,
+        "Draft it.",
+        Duration::from_secs(20),
+        &std::sync::atomic::AtomicBool::new(false),
+    );
+    assert_eq!(said.as_deref(), Ok("read only"));
+}

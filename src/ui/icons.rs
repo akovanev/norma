@@ -49,6 +49,15 @@ pub(crate) const PANEL_RIGHT_OFF: &str = "icons/panel-right-off.svg";
 /// What opens a preview of the file beside it.
 pub(crate) const PREVIEW: &str = "icons/preview.svg";
 
+/// The sidebar's switch: one for each of its views.
+pub(crate) const EXPLORER: &str = "icons/explorer.svg";
+pub(crate) const SOURCE_CONTROL: &str = "icons/source-control.svg";
+pub(crate) const SEARCH: &str = "icons/search.svg";
+pub(crate) const ISSUES: &str = "icons/issues.svg";
+/// What makes a new issue, and a new epic.
+pub(crate) const PLUS: &str = "icons/plus.svg";
+pub(crate) const NEW_EPIC: &str = "icons/new-epic.svg";
+
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
         &[$((
@@ -101,6 +110,12 @@ const ICONS: &[(&str, &[u8])] = icons![
     "image",
     "git",
     "lock",
+    "explorer",
+    "source-control",
+    "search",
+    "issues",
+    "plus",
+    "new-epic",
 ];
 
 /// Where the UI framework finds the icons. Given to the application when
@@ -174,7 +189,8 @@ mod tests {
             .chain([EXPORT, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
             .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF, PANEL_RIGHT_OFF])
             .chain([PANEL_CENTER, PANEL_CENTER_OFF])
-            .chain([CHECK, CROSS, SUBAGENT, NORMA]);
+            .chain([CHECK, CROSS, SUBAGENT, NORMA])
+            .chain([EXPLORER, SOURCE_CONTROL, SEARCH, ISSUES, PLUS, NEW_EPIC]);
         for path in paths {
             let bytes = Assets.load(path).unwrap();
             let bytes = bytes.unwrap_or_else(|| panic!("no icon called {path}"));

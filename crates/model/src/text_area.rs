@@ -31,6 +31,16 @@ struct Step {
 }
 
 impl TextArea {
+    /// A text holding `text`, the caret at its end, with nothing to undo.
+    pub fn with_text(text: &str) -> Self {
+        Self {
+            text: text.to_string(),
+            anchor: text.len(),
+            head: text.len(),
+            ..Self::default()
+        }
+    }
+
     pub fn text(&self) -> &str {
         &self.text
     }
@@ -368,6 +378,17 @@ mod tests {
         let mut area = TextArea::default();
         area.insert(text);
         area
+    }
+
+    #[test]
+    fn a_text_given_has_nothing_to_undo() {
+        let mut area = TextArea::with_text("# Заголовок");
+        assert_eq!(area.head(), "# Заголовок".len());
+        area.undo();
+        assert_eq!(area.text(), "# Заголовок");
+        area.insert("!");
+        area.undo();
+        assert_eq!(area.text(), "# Заголовок");
     }
 
     #[test]

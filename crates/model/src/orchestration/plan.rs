@@ -250,7 +250,7 @@ fn find(answer: &str) -> Option<Value> {
 
 /// What is inside each fenced block of `text`, in order; one that is not
 /// closed runs to the end.
-fn fences(text: &str) -> Vec<&str> {
+pub(crate) fn fences(text: &str) -> Vec<&str> {
     let mut found = Vec::new();
     let mut open: Option<(usize, &str)> = None;
     let mut at = 0;
@@ -310,7 +310,7 @@ fn looks_like_plan(value: &Value) -> bool {
 
 /// The first of `keys` that `fields` has as text (or a number), trimmed,
 /// and not empty.
-fn text_of(fields: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
+pub(crate) fn text_of(fields: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<String> {
     keys.iter().find_map(|key| match fields.get(*key)? {
         Value::String(text) => Some(text.trim().to_string()).filter(|text| !text.is_empty()),
         Value::Number(number) => Some(number.to_string()),
@@ -320,7 +320,7 @@ fn text_of(fields: &serde_json::Map<String, Value>, keys: &[&str]) -> Option<Str
 
 /// The first of `keys` that `fields` has as a list of texts (or one
 /// text), each trimmed, empty ones left out.
-fn texts_of(fields: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<String> {
+pub(crate) fn texts_of(fields: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<String> {
     let one = |value: &Value| match value {
         Value::String(text) => Some(text.trim().to_string()).filter(|text| !text.is_empty()),
         Value::Number(number) => Some(number.to_string()),
@@ -336,7 +336,7 @@ fn texts_of(fields: &serde_json::Map<String, Value>, keys: &[&str]) -> Vec<Strin
 }
 
 /// `text` cut to `most` characters, with an ellipsis where it was cut.
-fn cut(text: &str, most: usize) -> String {
+pub(crate) fn cut(text: &str, most: usize) -> String {
     if text.chars().count() <= most {
         return text.to_string();
     }

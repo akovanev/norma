@@ -48,6 +48,17 @@ impl Workspace {
         });
     }
 
+    /// Create Task from Chat: the conversation shown has its model draft
+    /// a task of what is selected of it, or of all that was said.
+    pub fn create_task_from_chat(&mut self, cx: &mut Context<Self>) {
+        // With no provider set up there is no model to draft it.
+        if self.no_assistant() {
+            return;
+        }
+        self.assistant
+            .update(cx, |assistant, cx| assistant.draft_from_shown(cx));
+    }
+
     /// Find in Chat (`all` false) and Search All Chats: the sheet that
     /// searches what was said, over the assistant.
     pub fn search_chats(&mut self, all: bool, cx: &mut Context<Self>) {

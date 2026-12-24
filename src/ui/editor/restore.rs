@@ -82,11 +82,11 @@ impl Editor {
         (panes, active_pane)
     }
 
-    /// What to remember of `tab`: nothing for a comparison.
+    /// What to remember of `tab`: nothing for a comparison or an issue.
     fn tab_entry(&self, tab: &Tab) -> Option<TabEntry> {
         if let Some(preview) = self.preview_by_id(tab.file) {
             return Some(TabEntry {
-                path: self.file_by_id(preview.source())?.path.clone(),
+                path: self.file_by_id(preview.source()?)?.path.clone(),
                 preview: true,
                 ..TabEntry::default()
             });

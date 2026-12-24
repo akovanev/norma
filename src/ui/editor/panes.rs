@@ -187,6 +187,8 @@ impl Editor {
         };
         let mut copy = Tab::new(tab.file);
         copy.selection = tab.selection;
+        copy.issue_open = tab.issue_open;
+        copy.subtasks_open = tab.subtasks_open.clone();
         let scrolled = tab.scroll.0.borrow().base_handle.offset();
         copy.scroll.0.borrow().base_handle.set_offset(scrolled);
 

@@ -117,7 +117,33 @@ both (`default-members`).
     (`apply_patch`). `patch_since`, `changed_since` and `restore_tree`
     take `also`: files from the top of the work tree on that are staged
     with `git add --force` if they are there, ignored or not (`add_all`);
-    nothing else that git ignores is looked at. Blocking.
+    nothing else that git ignores is looked at. And a task's branch:
+    `branch_name_for` (`task-12-fix-save`: the title's ASCII letters and
+    digits in lower case, each run of anything else one `-`, none at
+    either end, at most 40; `task-12` for a title with none; always a
+    name git takes, `every_tasks_branch_is_a_name_git_takes`) and
+    `create_branch` (`switch -c` at the commit checked out: no file of
+    the work tree is written, so what is changed, staged or new is
+    carried along as it is; a name that is there, or that git does not
+    take, is refused as git says it; a name starting with `-` is never
+    passed). The branch checked out is `RepoStatus::branch` (none on a
+    detached head): there is no function of its own for it. Blocking.
+  - `pull_requests.rs` — what a task links to: `is_link` (only `http`
+    and `https` with a host, nothing blank or a control character in
+    it), `title_of` a pasted address (`PR #123` for GitHub's `…/pull/123`
+    and Bitbucket's `…/pull-requests/123`, `MR !7` for GitLab's
+    `…/merge_requests/7`, else `host · last piece`), and the pull
+    requests of a branch as the user's GitHub CLI lists them (`find`:
+    `gh pr list --head <branch> --state all --json
+    number,title,url,state`, run in the folder with stdin null, given
+    `TIME`, 20 s, killed and said so after; what it says on a failure is
+    the error; `read` takes its JSON loosely, never a panic,
+    `every_start_of_what_gh_says_is_read`; `Found::link_title`, `PR #12
+    title`). The program is a parameter (`server_config::Program`, run
+    by `server_config::run_program`, which gives back what it wrote), so
+    a test stands in for it; `find_program` looks for `gh` on the path
+    and where its installers put it, never starting it. Norma calls no
+    address itself and reads nothing of `gh`'s sign-in. Blocking.
   - `session.rs` — what was left open in a workspace, kept between runs:
     its terminals (number, name, folder, which is shown, whether the panel
     is, its height), the editor's panes (each with its tabs in order, the
@@ -390,6 +416,21 @@ both (`default-members`).
     what it was told, so it is never taken for the model's own), and
     how long a turn
     took as it is shown (`took`: `12s`, `1m 05s`, `1h 02m`).
+    `transcript` is what was said as `with_earlier` writes it (`**User:**`
+    / `**Assistant:**` over each turn, the newest up to `EARLIER_MOST`).
+    `agent/once.rs` is a question asked of a model once, apart from any
+    conversation (`ask_once`, blocking, for a thread of its own): a
+    `Session` of its own is told the prompt, every question it asks is
+    refused, its blocks are joined with blank lines once the turn ends
+    well, and a failed turn, an end before it, nothing said, the deadline
+    (`It took too long.`) or a cancel flag (looked at every 100 ms) is an
+    error; the session is dropped before it returns. `once_options` is
+    what one is started with: Claude Code in the temp folder with
+    `tools` empty (`--tools "" --strict-mcp-config`) and `no_session`
+    (`--no-session-persistence`, as `usage.rs` asks `/usage`), no
+    `resume`, no agents; Codex in the temp folder, `read_only`; Ollama
+    with no folder (so no tools and no system message), no history; the
+    orchestrator's conversation as Claude Code. `ONCE_TIME` is 3 minutes.
     `Event::Spent(Spent)` is what the session has spent so far, its
     totals, not what one turn cost: sent before each `Event::TurnEnded`
     (Ollama's also after each answer of a turn, so a worker cut off
@@ -531,6 +572,69 @@ both (`default-members`).
     `chats/<hash of the key>/<id>.json` beside the settings, a file each,
     naming the key it was kept for. `Store` writes them, newest turn
     wins; times are in milliseconds. Blocking.
+  - `issues.rs` (and `issues/`) — the tasks of the tracker, called
+    issues in the code (`Task` is the plan's), kept for each workspace
+    (or set of folders) as the conversations are: `issues/<hash of the
+    key>/<id>.json` beside the settings, a file each, naming the key it
+    was kept for (`Issue`: id, a number shown as `#12`, title, a
+    `summary` (a short overview, shown by default) and a `description`
+    (the full text), both Markdown, `Status`: open, in progress, done,
+    closed, labels, the ids it needs done first, times in milliseconds;
+    and, written only when set, so an older file reads as before:
+    `parent`, the task it is a subtask of, one level only
+    (`new_subtask`, `set_parent`, `can_parent`, `subtasks_of`,
+    `top_level`, `with_subtasks` for a delete that takes them along,
+    `Progress`: how its subtasks stand, `label` `2/5 done`, `words`
+    `1 in progress · 2 done · 1 closed · 1 not started`), `epic`, `branch`
+    (the branch its work is on, by name, `set_branch`; forgetting it
+    deletes nothing) and `links` (`Link`: an address and a title, a pull
+    request's `PR #12 Fix save · merged`; `add_link`, which refuses what
+    `pull_requests::is_link` refuses and an address it has, and
+    `remove_link`); `set_status`, `rename`, `summarize`,
+    `describe`, `move_to`, each changing `updated`; `touch` moves
+    `updated` alone, for a change of its discussion). `next_number` is
+    one more than the highest; `sorted` puts those not over first, then
+    the newest. `issues/epics.rs` is the epics (`Epic`: a name,
+    archived or not), kept in `epics/` beside the tasks' files, sorted
+    by name or date (`EpicSort`, `sort_epics`), and the tasks laid out
+    under them (`grouped`: a `Group` per epic, then those in none).
+    `issues/draft.rs` is a task drafted by a model from a conversation
+    (`Draft`: title, summary, description, at most `MOST_SUBTASKS`, 8,
+    subtasks of one line): what the model is asked (`prompt(source,
+    existing)`: one task of what is relevant to the work, as one JSON
+    object, after `MARKER`, "Reply with one JSON object"; with
+    `existing`, only what the text adds to that task; never the words
+    `tool` or `slow`, which the UI test's stand-ins react to), and
+    `read`, loose as `plan::read` (whose `fences`, `text_of`, `cut` it
+    shares): the last fenced block holding an object with a title, the
+    answer as it is, then each `{` from the start, where a title alone
+    is not enough (a subtask of a cut answer); the names models give the
+    fields (`name`, `details`, `body`, `steps`, `checklist`…, subtasks as
+    texts or objects with a title), the title its first line cut to 80
+    characters; refused with why. `into_issue` and `as_entry_text` (the
+    title in bold, summary, description, `Subtasks:` as a list).
+    `every_start_of_a_draft_is_read`.
+    `issues/thread.rs` is a task's discussion (`Thread` of `Entry`s:
+    a note, a finding or a review, its author, `you` or a model's label,
+    Markdown, when, the chat it came from; `is_own_note`, the user's
+    note, which alone is edited), kept in `threads/<issue id>.json`.
+    **A discussion that can't be read whole is never read as empty**
+    (`load_thread` is `io::Result`: no file is an empty one; a file that
+    is not JSON, has no `entries`, an entry with no id, or was kept for
+    another key is `InvalidData`), so nothing writes over it; an entry
+    of a kind this build does not know reads as a note keeping its word
+    (`kind_word`, `kind_label`) and is written back with it. `Store`
+    writes them, newest turn wins; a task deleted stays deleted, and its
+    discussion with it (`delete` takes the task's file first, then the
+    discussion's, both guarded for good; only the task's failure is
+    one), while `delete_thread` (an emptied discussion) and `delete_epic`
+    take the caller's `turn`, so a later save of a newer turn is written
+    and an older one that arrives late is dropped. `copy_to` keeps for a
+    new key the tasks, epics and discussions the old one had and it has
+    not (one that can't be read is passed over, not copied as empty);
+    `carries` says whether a change of key copies at all (to a
+    workspace file, or to folders that hold every folder of the old;
+    never when a folder is removed). Blocking.
   - `chat_export.rs` and `chat_export/` — a conversation written out:
     as Markdown (`markdown`: a rule and `## You` / `## Assistant` over
     each turn, the answers as they were written, a block of code an
@@ -598,7 +702,9 @@ both (`default-members`).
     of it, and how far into it (`part_at`), from the line each part
     starts at, in any order: for a preview that follows its text.
   - `text_area.rs` — the text of an input of several lines, the caret,
-    the selection, undo: the message typed to the assistant.
+    the selection, undo: the message typed to the assistant and the
+    description of an issue being edited (`with_text`: one given, with
+    nothing to undo).
   - `text_field.rs` — the text of an input of one line, its caret and
     what is selected in it (an anchor beside the caret; a word as
     `Buffer::word_at` has it): typing, Backspace and Delete replace the
@@ -614,7 +720,11 @@ both (`default-members`).
     the text would be (`render_recent`): Open Folder…, Open Workspace…
     and the entries.
   - `sidebar.rs` — the `Sidebar` view: the row that switches between
-    Explorer, Git and Search, the tree, its selection (which follows the file
+    its four views, Explorer, Source Control (Git), Search and Tasks,
+    an icon each `SIDEBAR_SWITCH_BUTTON_WIDTH` (40) wide with a tooltip,
+    Source Control's and Tasks' with a count beside it (changed files;
+    tasks not over, those of archived epics too), clicked by position (`layout::sidebar_switch_center`);
+    the tree, its selection (which follows the file
     being shown), reading folders, the New File and New Folder buttons
     above the tree and the icon beside each name; a row is dragged as a
     `DraggedFile` (by path), which the assistant takes. `tree_actions.rs` is its context menu
@@ -638,6 +748,106 @@ both (`default-members`).
     the field, the Aa and W toggles, what was found, the list of it
     grouped by file; a click on a place goes there (`Editor::go_to`), on a
     file hides or shows its places. `Workspace::find_in_files` is here.
+  - `issues_view.rs` — the sidebar's fourth view, Tasks (issues in the
+    code; the word on screen is task, the switch's tooltip "Tasks"): the
+    header TASKS with, at its right, the order of the epics (a button
+    saying it, `A→Z`, `Z→A`, `Oldest`, `Newest`, whose menu is the four
+    orders and Show archived, ticked as chosen: `open_sort_menu`,
+    `order_epics`), New epic (`new_epic`, `icons::NEW_EPIC`) and +
+    (`new_issue`, in the epic of the selected row, `epic_for_new`), a
+    field over the list for a new title or name or a renamed one
+    (`IssueFor`, key context `IssueInput`), and the list
+    (`uniform_list`, `issue_row_height`), a tree of rows (`IssueRow`:
+    an epic, "No epic", a task, a subtask; each by id) made again by `lay_out`
+    from `issues::grouped` whenever the tasks, the epics, the order,
+    Show archived or which epics are shut change: an epic's row (a
+    chevron, its name, `(archived)` and muted when it is, and its tasks
+    over of all, `2/5`, none for an empty one; a click selects it and
+    shuts or opens it, `click_epic`; a right click opens its menu, New
+    Task…, Rename…, Archive or Unarchive, Remove…, which asks first,
+    `confirm_remove_epic`, a thin wrapper around `remove_epic`, which
+    keeps its tasks in no epic), its tasks indented under it, then the
+    tasks in none under a muted "No epic"; with no epic shown, the tasks
+    alone, as before. Which epics are shut, the order and Show archived
+    are the view's, not remembered. A task's row: a status mark at the
+    left of each row (a ring for open, a ring with a dot for in progress, a
+    disc for done and for closed; a click moves it on, `advance_issue`),
+    `#number` and the title cut with an ellipsis, those over muted. A
+    click selects a row and opens the issue in the editor, in a tab of
+    its own (`select_issue` → `Editor::open_issue`); a right click opens
+    the sidebar's context menu
+    (`ContextMenu::issue`): the four statuses, Move to each epic listed
+    but its own (at most `MOST_MOVES`, 8, the first in the order) and
+    Move to no epic when it is in one (`ContextMenu::epics`,
+    `label_of`; none of them, and no line, with no epic), Rename…,
+    Delete, which asks first (`confirm_delete_issue`, a thin wrapper
+    around `delete_issue`). A task's row is dragged (`DraggedTask`)
+    onto an epic's row to move it there, onto "No epic" to take it out
+    (`move_issue`). A task with subtasks has at its right how many are
+    over of how many (`1/2`) and a chevron (`issue_fold_center_x`); a
+    click there lists them under it, one level further in, or folds
+    them away (`toggle_issue_subtasks`, `Issues::opened`, by id, shut
+    as they start, not remembered), without opening the task. A
+    subtask's row: mark, `#number`, title; a click opens its tab, its
+    mark moves it on; it is not dragged. A task's menu ends with a line
+    and New Subtask… (last, so the items above stay where they are
+    clicked; the field says "New subtask of #N", `IssueFor::NewSubtask`,
+    `make_subtask`, which opens the task and its epic); a subtask's menu
+    is its statuses, Rename… and Delete. A task moved takes its
+    subtasks along (`move_issue`, saved together, `keep_issues`); a
+    subtask is never moved alone. Deleting a task deletes its subtasks
+    (`issues::with_subtasks`) and their tabs; the question says how many
+    (`delete_question`: "Delete task #3 and its 2 subtasks?", "Delete
+    subtask #4?"). The count on the switch is of tasks not over, not of
+    subtasks. Issues and epics are named by id, never by row. The
+    issues and epics are kept here alone: the editor is told what they
+    are as they change (`sync_issues`, `close_issues`, and the epics'
+    names, `set_issue_epics`, which the head of a task's tab says after
+    its status), and what an issue's tab
+    changes is asked here (`IssueRequest`, heard by the sidebar's
+    subscription to the editor: `issue_requested`, `describe_issue`,
+    `summarize_issue`, `add_subtask`, and `reveal_issue` for Open and the
+    link to a subtask's task). `issues_view/threads.rs` is the tasks'
+    discussions, kept here too (`Issues::threads`, a `ThreadSlot` each:
+    reading, known or unreadable, by an `ask` number) and pushed to the
+    tabs as copies (`Editor::set_issue_thread`): read on a background
+    thread when a tab of the task opens (`open_issue` → `want_thread`)
+    or something is added from a chat (`add_entry_from_chat`, which waits
+    for the reading, `pending`); let go when its last tab closes
+    (`IssueRequest::Closed`, from `Editor::drop_preview`) once no write
+    of it is going on (`in_flight`); forgotten when the key goes or the
+    sidebar is given a place (in memory, carried with the tasks), and
+    read again for the tabs still open once the tasks are read
+    (`want_shown_threads`). A reading taken late is dropped unless its
+    slot still waits for it. Nothing is changed in one not read whole,
+    and one that can't be read is never written (a chat's entries for it
+    are dropped and said). Each change (`add_note`, `edit_entry`,
+    `delete_entry`: `AddEntry`, `EditEntry`, `DeleteEntry` of
+    `IssueRequest`) is saved with the rising turn (emptied, its file is
+    deleted as of that turn) and is activity on the task: its `updated`
+    moves (`Issue::touch`) and it is saved too. `task_choices` is what
+    the assistant's menu of what was said offers.
+    `issues_view/links.rs` is what a task's tab asks of its branch and
+    links: Use current (the name of the branch the repository of the
+    first folder has checked out, as git last said, `current_branch`;
+    git does nothing), Forget, Create (`create_issue_branch`:
+    `git::create_branch` on a background thread, refused while git is
+    busy, `Sidebar::set_git_busy` "Creating branch…" while it runs, the
+    name kept on the task only once it is made, git asked again after,
+    git's words under the tab's head on a failure), `add_issue_link`,
+    `remove_issue_link`, and `find_pull_requests` (the user's `gh` on a
+    background thread in that repository's folder, or the first folder;
+    the pull requests not linked yet added, titled `PR #12 title ·
+    merged`; "1 added", "No pull requests for this branch." or what `gh`
+    said, `set_issue_links_note`). `tell_issue_git` pushes what the
+    rows need (`IssueGit`) after git was asked, as git becomes busy or
+    idle (`set_git_busy`, the one place `Git::busy` is set) and as `gh`
+    is found; the editor takes it only when it changed. A task whose
+    branch is the one checked out has a small branch mark
+    (`icons::SOURCE_CONTROL`, `theme.accent`) between its title and its
+    subtasks' count (`on_branch_of`; ` (on branch)` in
+    `issue_tree_rows`), which moves neither the mark at the left nor the
+    chevron at the right.
   - `icons.rs` — the icons: SVG files in `assets/icons/`, kept inside the
     program (`Assets`, GPUI's `AssetSource`), the file each kind is drawn
     from (`icon_path`), and `icon()` which draws one.
@@ -657,13 +867,29 @@ both (`default-members`).
     it is done, not started or waiting for a tool to be answered
     (`Chat::working`).
     `assistant/markdown.rs` draws an answer, `assistant/composer.rs` is
-    the field a message is typed in (an element of its own, and the
-    panel's `EntityInputHandler`), `assistant/tab_menu.rs` is the menu
+    the field a message is typed in (an element of its own, `Input`,
+    generic over whatever holds the text, `Typing`, so the description
+    of an issue is drawn by it too; the panel's `EntityInputHandler`,
+    whose work is in functions the other holders share:
+    `replace_text`, `replace_and_mark`…), `assistant/tab_menu.rs` is the menu
     of a tab, opened by a right click on it (Close, Close Others, Close
     All, each through `close` as the × is; the panel's `Menu` of the
     kind `Tab`, so the workspace's cover closes it; its rows clicked by
     position in `tests/ui/assistant.rs`, `tab_menu_item`; Close Others
     on the tab of an agent keeps its conversation's tab),
+    `assistant/said_menu.rs` is the menu of what was said, opened by a
+    right click in the conversation (the panel's `Menu` of the kind
+    `Said`): Copy, Add to task as finding… and as review…, each going on
+    to a second step in the same menu, the tasks (`TaskChoice`, at most
+    12 rows in view, the rest scrolling), on what is selected or else
+    the part under the pointer (`part_at`, by the list's bounds),
+    `AssistantEvent::AskTasks` and `AddToTask`, and Create task from
+    this… (`draft_said`); the second step also serves the draft card's
+    Add to task… (`Step::Draft`, `SaidMenu::for_draft`); its rows noted
+    where painted (`said_menu_item`, `said_menu_rows`),
+    `assistant/draft.rs` is a task drafted from a conversation by its own
+    model (`draft_task`, `draft_from_shown`) and its card over the
+    message (`render_draft`, `Chat::draft`, `DraftCard`),
     `assistant/history.rs` keeps the
     conversations, lists them as the sessions the workspace draws at
     the left of the window (`render_sessions`: a row is one line, its
@@ -742,6 +968,16 @@ both (`default-members`).
     changed, with Discard and Apply. `run_changes.rs` is the workspace's
     side of those changes: a file compared (`compare_run_change`) and
     the changes applied (`apply_run`).
+  - `text_box.rs` — `TextBox`, a field of several lines in a view of its
+    own (the `TextArea`, what is being composed, its `Layout`, a focus
+    handle), drawn by the composer's `Input` filling what it is given and
+    scrolling, or, given rows (`with_rows`), as tall as its text between
+    the least and the most (a wheel it scrolls with stops there; one
+    with nothing left to scroll goes on to the list around it), in the
+    key context it is made with (`IssueText`): the
+    caret keys of `caret_bindings`, Undo, Redo, Cut, Copy, Paste, Select
+    All its own, Find, Replace, Go to… and Close File swallowed. Saving
+    or putting it away is for whoever holds it.
   - `palette.rs` — the `Palette` view, the box over the top of the text
     that Go to File (a `:` in front for Go to Line) is typed in and the
     places found are chosen from; it says what was chosen with a
@@ -811,8 +1047,78 @@ both (`default-members`).
     shown over the text), `changes.rs` (the staged text of each open
     file, the marks beside the lines that differ from it, and the one
     queue git is asked through), `diff_view.rs` (the tab that shows what
-    changed in a file), `views.rs` (what a tab that shows no file is: a comparison or a
-    preview, and what closes and draws them), `preview.rs` (Markdown,
+    changed in a file), `views.rs` (what a tab that shows no file is: a comparison, a
+    preview or an issue, and what closes and draws them), `issue_view.rs`
+    (a task in a tab: a head with `#number`, the title, the status, a
+    click on which moves it on, then `· <epic>` muted when it is in one
+    (the names pushed by the sidebar, `set_issue_epics`), `· 3/5 done`
+    of its subtasks, or, of a subtask, a link "Subtask of #3 title" to
+    its task's tab (spot `parent`), and "Updated 2 h ago" at its right
+    (`chats::ago`); under it, in one `list` that scrolls them together,
+    SUMMARY with Edit and the summary drawn as a preview's Markdown,
+    then (not in a subtask's tab) SUBTASKS, how they stand in words, and
+    Add, which opens a field of one line under it (key context
+    `SubtaskTitle`: Enter or Add makes the subtask through the sidebar,
+    `IssueRequest::AddSubtask`; Escape or Cancel drop it), and a row for
+    each subtask (`render_subtask_row`: mark, a click moving it on,
+    `#n`, title, status; a click on the row shows its summary and
+    description under it, or "No description.", with Open, which shows
+    its own tab, `IssueRequest::Open`; several at once, per tab,
+    `Tab::subtasks_open`, not remembered; spots `subtask-N`,
+    `subtask-mark-N`, `subtask-open-N`),
+    then (tasks and subtasks alike) BRANCH & LINKS (`issue_links.rs`):
+    Add link at its right, which opens a field of one line under it
+    (key context `SubtaskTitle`: Enter or Add asks the sidebar,
+    `IssueRequest::AddLink`, named by `pull_requests::title_of`; one that
+    is not `http` or `https` is refused before it is asked, "Only http
+    and https links." under the field while it is what is typed,
+    `IssueEdit::bad_link`; a blank or one linked already adds nothing
+    and the field goes); the branch's row ("No branch." with Create
+    branch, greyed with no repository or while git is busy, which asks
+    on the row, "Create and switch to task-12-fix-save? Cancel /
+    Create", `Tab::branch_asking`, then `IssueRequest::CreateBranch`
+    with the name asked, and Use current, greyed with no repository or a
+    detached head, `UseBranch`; or the name in the code font,
+    "(current)" while the repository has it checked out, and ×,
+    `ForgetBranch`); a row for each link (its title in `theme.link`, a
+    click opening it in the browser, `http` and `https` only, looked at
+    again then, `open_issue_link`, which notes it for the test,
+    `opened_link`; a found pull request's state, `open`, `merged`,
+    `closed`, muted after it; the address muted and cut; × under the
+    mouse, `RemoveLink`, no question); and, with a branch, Find pull
+    requests (`FindPullRequests`, "Finding…" while it runs) with what it
+    came to under it (`IssueDoc::links_note`, a failure in
+    `theme.warning`), or, with no `gh`, "Install the GitHub CLI (gh) to
+    find a branch's pull requests." What the rows need of git and `gh`
+    is what the sidebar pushed (`set_issue_git`, an `IssueGit`:
+    repository, branch, busy, gh), never asked here; git's words when
+    the branch could not be made are under the head
+    (`set_issue_branch_error`); spots `link-add`, `link-confirm`,
+    `link-cancel`, `branch-create`, `branch-use`, `branch-confirm`,
+    `branch-cancel`, `branch-forget`, `link-N`, `link-remove-N`,
+    `links-find`;
+    then DESCRIPTION, a chevron and how many lines it has, folded away
+    until its heading is clicked (`Tab::issue_open`, per tab, not
+    remembered; Edit shows it too), and the description; then
+    DISCUSSION (tasks and subtasks alike), how many entries (`3
+    entries`), Add note, and an item for each entry, oldest first
+    (`render_entry`: who, "You" for the user's own, a badge of its kind,
+    a review's in `theme.accent`, a finding's in `theme.warning`, when,
+    and at its right, shown under the mouse, Edit (the user's own notes
+    only, `edit_entry`) and Delete, which asks on the head itself,
+    "Delete? Cancel / Delete" (`Tab::entry_asking`, no system dialog);
+    its text under it as Markdown), or "No notes yet.", "Reading…" (Add
+    note greyed) or "The discussion could not be read." (Add note
+    greyed); the discussion is the sidebar's (`Discussion`, pushed by
+    `set_issue_thread`); while a part is edited its heading has Cancel
+    and Save and a `TextBox` of the tab's own under it, 4 to 16 rows
+    tall, and the others' Edit, Add and Add note are greyed; a note
+    being added has its field under DISCUSSION, one being edited in its
+    own item (`IssueEdit::entry`, with Cancel and Save on its head); a
+    blank note adds nothing; the buttons and the field noted where they
+    were painted, `issue_button`, `issue_spot_bounds`: `discussion-add`,
+    `-save`, `-cancel`, `entry-N` (an entry's head), `entry-edit-N`,
+    `entry-delete-N`, `entry-cancel-N`, `entry-confirm-N`), `preview.rs` (Markdown,
     a spec or an SVG drawn beside its text, following it as it is typed, scrolled
     and its caret moved),
     `image_view.rs` (a picture file read and drawn), `navigation.rs` (going to a line or a place,
@@ -821,7 +1127,8 @@ both (`default-members`).
     `restore`).
 - `src/app/` — actions, menus, key bindings, and the handlers behind them.
   The menus are File, Edit, View, Go and Chat (Add to Chat, Find in Chat…,
-  Search All Chats…), Chat last so the others stay where they are
+  Search All Chats…, and last Create Task from Chat, Cmd/Ctrl+Shift+T,
+  `CreateTaskFromChat`), Chat last so the others stay where they are
   clicked; the in-window menu and the menu of the text say each item's
   keys as macOS's own menus do (`menu_bar::shortcut_of`).
   `system_menu.rs` keeps macOS from adding AutoFill and Start Dictation to
@@ -1093,7 +1400,7 @@ both (`default-members`).
   global shortcuts are bound to `NoAction` in that context so that
   Ctrl+C reaches the shell.
 - **From the left: the sessions, the assistant, the editor, the sidebar
-  (Explorer, Git, Search); the panel of terminals is under the last
+  (Explorer, Source Control, Search, Tasks); the panel of terminals is under the last
   three** (`Workspace::render`). The list of sessions is the whole
   height of the window, and the panel does not run under it. The
   assistant is always shown: nothing in the app hides it. The sessions,
@@ -1176,15 +1483,167 @@ both (`default-members`).
   clicks around it (`tab_menu_is_open`, heard through its observer of
   the editor) and closes it. A tab shows the pointing hand.
 
-- **A tab may show a view, not a file: a comparison (`diff_view`) or a
-  preview (`preview`).** Its `Tab::file` is then the id of a `DiffView`
-  in `Editor::diffs` or a `Preview` in `Editor::previews`, which no
-  `OpenFile` has, so everything that walks `files` skips it. Anything
-  that walks `pane.tabs` or takes a tab's id must handle both: ask
-  `views.rs` (`is_view`, `view_title`, `close_view_tab`, `close_views`,
-  `render_view`), not each kind. `shown()` and `file()` are `None` on
-  such a tab. A view is never saved or dirty, and nothing typed reaches
-  it: its body has the key context `Diff` or `Preview`, not `Editor`.
+- **A tab may show a view, not a file: a comparison (`diff_view`), a
+  preview (`preview`) or an issue (`issue_view`).** Its `Tab::file` is
+  then the id of a `DiffView` in `Editor::diffs` or a `Preview` in
+  `Editor::previews`, which no `OpenFile` has, so everything that walks
+  `files` skips it. An issue (a task) is a `Preview` whose source is
+  the issue (`preview::Source::Issue`, not `File`: `Preview::source()`
+  is `None`, so it follows nothing and is not remembered), its items the
+  heading of the summary, the summary, the heading of the subtasks and a
+  row for each (`Item::Subtask`; neither for a subtask), the heading of
+  the branch and links, the branch's row (`Item::Branch`), a row for each
+  link (`Item::Link`, by its address) and what is under them
+  (`Item::LinksFoot`), the heading of
+  the description, the description, the heading of the discussion and
+  an item for each entry (`Item::Entry`) or a note, in that order
+  (`make_issue`), so the list, the selection, Copy, the zoom and the
+  diagrams are the preview's. An entry is one item, as a subtask's row
+  is: it stands for its id and text, and reads its head (who, kind,
+  when) from the copy as it is drawn. A subtask's row is one item, the same in every tab: it
+  stands for the subtask's id, summary and description (prepared off
+  the UI thread with the rest), reads its status and title from the
+  copy as it is drawn, and draws its summary and description under
+  itself in the tabs it is opened in; opening or shutting it measures
+  that item again (`toggle_subtask`), and its text is selected there
+  only (`Preview::pieces_in`, none of one shut, so Copy never takes
+  what it hides). **Every tab's list has all the items**: the blocks of
+  a description folded away in a tab draw nothing there
+  (`Preview::folded_items`, through `issue_hides`) and give nothing to
+  copy (`pieces_in`), a fold or unfold measures those items again
+  (`set_issue_open`, which also drops a selection that touches them),
+  and when the items are made again each tab is told what changed
+  (`changed_between`, over all of them). **How many items the branch and
+  links are depends on the links alone**: what the rows say (the
+  question, "(current)", Find or the hint, what Find came to) is read
+  from the copy and from `Editor::issue_git` as they are drawn, and a
+  change of a row's height measures those items again in every tab of
+  the task (`remeasure_links`: a branch given or forgotten, `gh` found
+  or not, Find under way or done); a change of the links makes the items
+  again (`sync_issues` moves `revision`). Anything that walks `pane.tabs` or takes
+  a tab's id must handle all three: ask `views.rs` (`is_view`,
+  `view_title`, `close_view_tab`, `close_views`, `render_view`), not
+  each kind. `shown()` and `file()` are `None` on such a tab. A view is
+  never saved or dirty, and nothing typed reaches it but a task's field:
+  its body has the key context `Diff`, `Preview` or `Issue`, not
+  `Editor`, and the field of a task, inside it, `IssueText`.
+- **A task's tab holds a copy, never changes it itself.** The
+  sidebar keeps the issues; it pushes them to the editor wherever its
+  list changes (`keep_issue`, `delete_issue`, a reading done:
+  `Editor::sync_issues`, whose `all` closes the tabs of issues not
+  there, given only while the list is known; `close_issues` when the
+  key goes), and a click on the tab's status or a summary or
+  description saved is an `IssueRequest` the sidebar hears (`Advance`,
+  `Summarize`, `Describe`, `AddSubtask`, `Open`, and of the discussion
+  `AddEntry`, `EditEntry`, `DeleteEntry`; of the branch and links
+  `UseBranch`, `CreateBranch`, `ForgetBranch`, `AddLink`, `RemoveLink`,
+  `FindPullRequests`; `Closed` when its last tab goes). What the
+  branch's row needs of git and `gh` is pushed too (`set_issue_git`),
+  and so is what a Create or a Find came to (`set_issue_branch_error`,
+  `set_issue_links_note`). Its discussion comes the same way (`set_issue_thread`, a
+  `Discussion`: reading, known or unreadable): nothing is added to one
+  not known, a field of an entry that is gone goes, and a refused Save
+  of a note stops saying so once it is known. The copy holds its
+  subtasks and, of a subtask, its task (`IssueDoc::take_relatives`:
+  rebuilt from the list with `all`, else each issue given put in,
+  changed or taken out by its `parent`), so a subtask changed anywhere
+  shows in its task's tab at once; a change of which subtasks there
+  are, or of their texts, makes the items again, a status or title
+  only draws them again. The names of the epics come the same way
+  (`set_issue_epics`, whenever an epic is made, renamed, removed or
+  read), so the head follows a move and a rename. A change of either text makes the preview
+  again (`IssueDoc::revision`). Save keeps the field until the sidebar
+  answers (`Editor::issue_saved`, matched by the part and the text):
+  refused while the issues are not known, it stays, saying "Not saved"
+  under the head until what is typed changes or the issues have been
+  read (`sync_issues` with `all`). Opening one counts in
+  `Editor::asked`, so the editor is shown; one already in a tab is shown
+  there. Leaving what is open closes them (`close_all` and
+  `leave_issues`); a folder added keeps them, refreshed when the copy is
+  read. The field is a `TextBox` of the tab's own (`Tab::issue_edit`,
+  with the part it is of, and for a note being edited its entry), so a
+  split edits apart; it is drawn under its part's heading, an item of
+  the list, while the items of what the part says draw nothing
+  (`issue_hides`), or, for an entry, in the entry's own item in place
+  of its text; that item is spliced in with the field's focus handle
+  (`splice_focusable`), so the list draws it scrolled out of view; it is
+  measured again at each frame while open, as it grows
+  (`issue_editing_heading`). Only one field is open at a time. A press
+  in it makes its pane active in the capture phase and goes no further
+  (the pane would take the keyboard). Save, Cmd/Ctrl+S and
+  Cmd/Ctrl+Enter keep it (`ConfirmEdit`), Escape (`CancelEdit`) and
+  Cancel drop it; Escape and Cmd/Ctrl+Enter are bound in `Issue` too.
+  **While a field is open, Save saves it and Close File keeps the tab,
+  wherever the keyboard is** (`Editor::save` → `save_issue_in_active`,
+  `Editor::close_shown` → `keeps_issue_draft`, which gives the field
+  the keyboard back), so Cmd/Ctrl+S and Cmd/Ctrl+W from the head, the
+  body or the menu never drop the draft.
+- **The conversation's right click is a menu of the panel's, and the
+  panel never keeps tasks.** A right click in what was said opens the
+  `Menu` of the kind `Said` (`assistant/said_menu.rs`; in
+  `menu_is_open`, so the workspace's cover closes it): Copy, and Add to
+  task as finding… / as review…, on what is selected (blanks alone are
+  none) or else the part under the pointer, told by the list's bounds,
+  never by the nearest text: an answer's own Markdown, a message as it
+  was typed; a tool or a note can only be copied, and so can anything
+  in an agent's tab. The tasks are asked for as it opens
+  (`AssistantEvent::AskTasks`; the workspace answers
+  `set_task_choices` from `Sidebar::task_choices`, the task of the tab
+  shown in the editor first); with none, or nothing open, the two items
+  are greyed and do nothing. A task chosen is `AssistantEvent::AddToTask`
+  (the author is the model as its button names it, `label_of`, or `you`
+  for a message of the user's own; the chat is its kept id), which the
+  workspace hands to the sidebar (`add_entry_from_chat`) and answers
+  with `added_to_task`: a failure is said under the message. No model is
+  asked for anything but by its fourth item, Create task from this…
+  (below), greyed in an agent's tab, on a tool or a note, and with no
+  provider.
+- **A task drafted from a chat is asked of the conversation's model
+  once, apart from the conversation, and reaches the tasks only by Create
+  task or Add to task** (`assistant/draft.rs`). Chat → Create Task from
+  Chat (Cmd/Ctrl+Shift+T, global, `NoAction` in `Terminal` where the
+  main modifier is Ctrl; greyed and doing nothing with no provider, as
+  Add to Chat) drafts from what is selected of the conversation shown,
+  else from all that was said (`agent::transcript` of `Chat::said`);
+  the menu's Create task from this… from what it acts on. Refused under
+  the message, with nothing asked: an agent's tab, nothing said, nothing
+  open (the panel's `key`), a draft already asking in that chat, Ollama
+  with no model, and what the panel may not start (as `start`: only
+  `main.rs`'s `use_agents` or a stand-in). The model is the
+  conversation's (its effort too; the orchestrator's planner, a Claude
+  Code model, or Claude Code's own choice), asked through
+  `agent::ask_once` with `once_options` on a thread of its own (not the
+  background executor's, which it would hold for minutes), the answer handed back
+  through a channel and taken only by the card still asking for it (by
+  the number of the asking, `DraftCard::asked`). Given `ONCE_TIME` (3
+  minutes), a model of Ollama's the setup's TIME LIMIT
+  (`ollama_limit`). **Never a turn of the conversation**: its session,
+  parts and spending are untouched and nothing is kept. The card (one a
+  chat, `Chat::draft`, never kept; drawn over the plan's) says
+  "Drafting a task with <model>…" with Cancel; why it failed (the
+  provider's words, or `draft::read`'s) with Dismiss and Try again; or
+  the draft: title, summary, subtasks, "Description: N lines" (a click
+  shows it as an answer's Markdown, prepared once), Discard at the left,
+  Add to task… and Create task at the right, and under it "Asks <model>
+  once; nothing is added to the chat." Dropping the card (Cancel,
+  Discard, Dismiss, its chat closed or left) sets the flag the asking
+  looks at, which ends its program. **Create task**
+  (`AssistantEvent::CreateTask` → `Sidebar::create_from_draft`) makes
+  the task with the next number, in no epic, its subtasks numbered on
+  and kept in the same write, a note in its discussion by the model's
+  label, "Drafted from the chat “<title>”.", with the chat's kept id,
+  and shows its tab. **Add to task…** opens the menu's second step at
+  the button (the task shown in the editor first); a task chosen
+  (`AddDraftToTask` → `add_draft_to`) gets a finding by the model's
+  label, `as_entry_text`, and, unless it is a subtask, the draft's
+  subtasks as its own (a subtask has them in the finding only). The
+  model is not asked again with `prompt(…, Some(task))` for a tighter
+  addition. The card goes when the workspace answers Ok
+  (`draft_saved`, by the chat's kept id); a refusal (tasks not known
+  yet) keeps the draft and says why on it. Its buttons note where they
+  were painted (`draft_button`: `cancel`, `retry`, `dismiss`,
+  `discard`, `add`, `create`, `description`), which
+  `tests/ui/issues.rs` (`drafted_from_the_chat`) clicks.
 - **A picture is a file, not a view.** `Editor::load` sends a name that
   ends in png, jpg, jpeg, gif, webp, bmp, ico, tif or tiff to
   `load_picture`, which makes `Content::Image` on a background thread;
@@ -2344,11 +2803,72 @@ both (`default-members`).
   **A change of selection alone asks nothing again**: only a change of
   the text starts a search or counts the matches. A drag is heard all
   over the window (`field::follow_drag`), drawn only while dragging.
-- The SEARCH button is the third of the sidebar's switch, after GIT,
-  whose label grows with the count of changes; the toggles and the
+- The Search button is the third of the sidebar's switch, after Source
+  Control, whose icon has the count of changes beside it; the toggles and the
   rows of the results are clicked by position in `tests/ui/searching.rs`
   (`SEARCH_HEADER_PADDING`, `SEARCH_FIELD_HEIGHT`,
   `SEARCH_STATUS_HEIGHT`, `SEARCH_ROW_HEIGHT`).
+- **The issues are kept for what is open (`session::Key`), in the app's
+  own folder, never in the open folders or the `.norma-workspace`
+  file.** Only `main.rs` says where (`use_issues`), so the UI test never
+  reads or writes the issues of whoever runs it (`tests/ui/issues.rs`
+  gives a folder of its own); without it they are kept in memory for
+  what is open, while the app runs. The workspace tells the sidebar the
+  key where it tells the assistant (`watch_folders` →
+  `set_issues_key`) and forgets it as it leaves (`leave_session` →
+  `leave_issues`, right after `assistant.leave` and before the early
+  return taken without a place for sessions, since the UI test has no
+  sessions). Entered afresh, the issues and the epics are read
+  together on a background thread when the sidebar is next drawn
+  (`list_issues`: the count on the switch needs them), the newest
+  reading winning (`asked`); when the key changes without leaving,
+  those of the key before (epics too) are copied to it first
+  (`Store::copy_to`; a copy that fails is said under the header) only
+  when the new key carries the old (`issues::carries`: a folder added
+  or a workspace saved; never when a folder is removed), then read.
+  Kept nowhere, the same rule decides whether what is in memory goes
+  on or is dropped. Nothing is made, changed or deleted until the
+  key's are known (+ and New epic greyed), or a number could be given
+  twice. Every write and deletion, of a task, an epic or a discussion,
+  is on a background thread with one rising turn; the list in memory
+  changes at once, and a failure is said under the header. A
+  discussion is read only when a tab or a chat needs it, and kept as
+  `issues_view/threads.rs` says. Removing an epic
+  saves its tasks out of it, then deletes it, in one background task.
+  The +, New epic, the order (`issues_add_center`,
+  `issues_new_epic_center`, `issues_sort_center`), the rows, their
+  marks (`issue_mark_center_x`, `nested_issue_mark_center_x` under a
+  heading, `issue_row_center_y`) and the items of the menus
+  (`ContextMenu::labels`) are clicked by position in
+  `tests/ui/issues.rs`; the buttons of a task's tab where they were
+  painted (`Editor::issue_button`: `status`, `summary-edit`,
+  `summary-save`, `summary-cancel`, `description-toggle`,
+  `description-edit`…, `subtasks-add`, `subtask-3`, `subtask-mark-3`,
+  `subtask-open-3`, `parent`, `discussion-add`, `entry-0`,
+  `entry-edit-0`, `entry-delete-0`, `entry-confirm-0`; the field by
+  `issue_spot_bounds("field")`; an entry's Edit and Delete show only
+  under the mouse, so the test moves it over `entry-N` first).
+  A subtask's mark in the tree is at `subtask_mark_center_x`, a task's
+  chevron at `issue_fold_center_x`.
+  **Only `main.rs` lets Norma look for and run the user's `gh`**
+  (`Workspace::use_gh` → `Sidebar::use_gh`, looked for once on a
+  background thread, never started by looking), so the UI test never
+  runs it: it gives a stand-in script (`set_gh_program`) or none.
+  **Create branch asks first, on the row, and goes through the
+  sidebar's git, one thing at a time**: refused while git is busy (a
+  commit, a push, a pull), busy itself while it runs, and git is asked
+  again after, so Source Control, the tree's mark and the editor's
+  marks follow. `switch -c` writes no file of the work tree, so the
+  editor's writes are not held for it. Forget never deletes a branch.
+  The buttons of the branch and links are clicked where they were
+  painted (`link-add`, `branch-create`, `branch-confirm`, `link-0`,
+  `link-remove-1`, `links-find`…; a link's × shows only under the
+  mouse, so the test moves it over `link-N` first).
+  On screen they are tasks: TASKS, "No tasks yet.", "New task",
+  "Delete task #N?"; the code, the key contexts and the `issues/`
+  folder keep the word issue.
+  The sidebar is never narrower than its four
+  buttons (`SIDEBAR_MIN_WIDTH`, 161 with its line).
 - **What was opened lately is kept in the app's own folder** (`recent.json`
   beside the settings). Only `main.rs` says where (`use_recent`), so the
   UI test never reads or writes the list of whoever runs it; without it
@@ -2715,7 +3235,8 @@ platform behaviour.
   only with a double click in the headless window
   (`assistant::wide_blocks`). The text of a conversation is selected with the mouse only
   (drag, double and triple click, Shift+click) and copied as plain
-  text, the marks of lists put back but not bold, links or headings;
+  text (Copy of its right-click menu with nothing selected copies the
+  whole part, an answer as its Markdown was written), the marks of lists put back but not bold, links or headings;
   no Select All there, no keys that move the selection, and a drag
   past the top or bottom scrolls only while the mouse moves. The head
   of a tool's card, the marks of a list and the name of a block's
@@ -3045,9 +3566,137 @@ The first click of a double click follows the link. The model chosen, the panel'
   newer question, only the reading of them. What was found is not
   looked for again when files change on disk or are edited, only when
   something is typed, a toggle or Enter is pressed, or the folders
-  change. No keys move through the results (no F4, no arrows). In a
-  narrow sidebar the switch cuts SEARCH off. Only seen in the headless window: the native Edit menu
+  change. No keys move through the results (no F4, no arrows).
+  Only seen in the headless window: the native Edit menu
   item, the real key chord and the light theme were never seen.
+- Drafting a task from a chat: tried only against stand-ins (a shell
+  script as Claude Code, in the model's tests and the headless window),
+  never against a real Claude Code, Codex or Ollama: whether a real
+  model keeps to the one JSON object, and how good what it keeps is,
+  is not known. Claude Code is run with `--no-session-persistence`
+  beside `--permission-prompt-tool stdio` and `--tools ""`, a mix
+  never tried together with the real one (`/usage` proves the first
+  with the last two but `--permission-prompt-tool`). Codex can't be
+  told to use no tools: it is run read only and never asking, in the
+  temp folder, never tried with the real one. Each draft starts the
+  program anew and costs a turn's tokens, never counted or shown; what
+  was said is sent whole up to 60,000 bytes (the oldest turns left
+  out). The draft can't be edited on the card (edit the task after),
+  nor is a task's epic, status or labels chosen there. Add to task…
+  adds the draft as drafted for a new task (no second asking for what
+  it adds). Codex's one-off thread is not ephemeral (only the servers
+  sheet's is), so each draft leaves a thread in the user's Codex
+  history. Drafting again replaces a draft that waits on the card
+  without asking. In an agent's tab the refusal is not drawn (it has no
+  message). A link in the card's description was drawn but never
+  clicked. The card has no keys and was only seen in the headless
+  window, in the dark colours; Cmd+Shift+T was sent by the test, the
+  native Chat menu never seen.
+- Tasks (issues in the code): a title, a status, a summary, a
+  description, an epic, subtasks, a discussion, a branch and links; the
+  labels and what a task needs can't be seen or changed. Branches and
+  links: a pull request is only a link, its state (`open`, `merged`,
+  `closed`) as it was when found, never looked at again (Find again
+  adds only those not linked; one linked already keeps its old state);
+  finding is `gh` only, so GitHub only (a GitLab or Bitbucket link is
+  pasted by hand), in the repository of the first folder; no pull
+  request is made, and nothing is pushed, from Norma; the task keeps
+  the branch's name only, so a branch renamed or deleted in git is not
+  followed (the row says the old name, never "(current)"), and two
+  tasks may name one branch; Create branch makes it at the commit
+  checked out and carries what is changed along, as `git switch -c`
+  does, and there is no way to switch back to a task's branch later
+  (that is git's, or Source Control's, to do); Use current and Create
+  are of the first folder's repository only, whatever the task is
+  about; a link's title can't be changed (remove it and add it again);
+  the links have no keys and are not selected or copied as text; git's
+  words under the head when a branch could not be made stay until the
+  next Use current, Create or × of that task. The real `gh` was never
+  run from Norma: only stand-in scripts; its arguments and the four
+  JSON fields were checked against the help of an installed gh 2.102.0,
+  not by a real listing, so what a real answer looks like (and what it
+  says signed out, or in a folder with no GitHub remote) was not seen.
+  No link was opened in a real browser (the test reads `opened_link`).
+  Not in the scenario: the buttons greyed while git is busy, a detached
+  head, and the link field's Add and Cancel buttons (only Enter and
+  Escape). The section was only seen in the headless window, in the
+  dark colours, with the test's mouse. Discussions: a flat list, oldest first, with
+  no replies or threads inside it; entries can't be reordered or moved
+  to another task; only the user's own notes are edited (a finding or a
+  review is kept as it came, Delete only); an entry of a kind this build
+  does not know shows its word and can't be edited; a finding or review
+  is a copy of the text, not a link to the conversation, which may be
+  deleted since (its id is kept, and nothing shows or uses it yet); a
+  whole answer is the one part right-clicked, so an answer the model
+  gave in several blocks (around tools) is added a block at a time; no
+  model writes or drafts anything (a task made from a chat is the next
+  step). A discussion that can't be read says so and can't be changed
+  or added to, in the tab or from a chat, until its file is mended by
+  hand; one with an entry from a chat waiting while it is read, that
+  turns out unreadable, drops that entry and says so under the sidebar's
+  header (the chat says nothing then). Edit and Delete show only under
+  the mouse, so they are not reached by keys; Delete asks on the row,
+  not in a dialog, and can't be undone. The chat's menu lists every
+  task not over (12 in view, the rest scrolling, no search), and a
+  task chosen gets the entry with nothing shown but the tab, if open.
+  The right click, the menu and the entries' buttons were only seen and
+  clicked in the headless window, in the dark colours, with the test's
+  mouse; the hover that shows Edit and Delete was never seen with a
+  real mouse. Subtasks: a task's status is never worked out
+  from its subtasks' (each is its own); which are opened in the tree or
+  in a tab is not remembered; they are in the order they were made and
+  can't be reordered; a subtask can't be made a task, or moved to
+  another task, in the UI (`set_parent` is the model's only); the field
+  of a new one's title closes after each one (one at a time); a
+  subtask's text opened in its task's tab is selected and copied, but
+  only with the test's mouse in the headless window, in the dark
+  colours. There is no link to conversations, commits
+  or files, no search or filter, no keys in the list or the tree (no
+  arrows, Enter, Delete), and nothing undone. Epics: the order, Show
+  archived and which epics are shut are not remembered (each run starts
+  by name, A→Z, archived hidden, all open); a click on an epic's row
+  both selects it and shuts or opens it; Move to lists at most 8 epics
+  (the first in the order), so a ninth is reached only by dragging; the
+  tasks inside an epic keep the list's order (not the epics'); an
+  epic's name can't be changed in a task's tab; a task dragged was only
+  dragged by the test's mouse in the headless window; the Remove
+  dialog was never seen (only `remove_epic` was tested); an archived
+  epic's tasks still count on the switch. The field of a title has the name
+  field's limits (raw keys, no selection, no input methods); the title
+  can't be changed in the tab, only from the list's menu. A task's tab
+  is not remembered with the workspace (as a comparison isn't), nor is
+  whether its description is shown (a tab opened again starts with it
+  folded away; a split copies it). What is typed in a field and not
+  saved is dropped, without asking, when the tab closes by × or by
+  Close Others or Close All (Cmd/Ctrl+W keeps it), when the task is
+  deleted and when something else is opened. The field has the
+  assistant message's limits: Home and End go by the line, Up and Down
+  by rows as drawn, no Page Up or Down, Tab types nothing, no find, no
+  colours for the Markdown, and its text scrolls only by the wheel and
+  the caret (no scrollbar; a wheel that has nothing left to scroll in
+  it scrolls the tab); it was typed in, clicked and scrolled only with
+  the test's keys, mouse and wheel and `replace_text_in_range`, never a
+  real keyboard, trackpad or input method. A press elsewhere in the
+  tab while a field is open takes the keyboard from it, and it is not
+  given back on return: a click in the field, Edit of its part, or
+  Cmd/Ctrl+W is needed. Typing while the field is scrolled out of view
+  was not tried. A tab being edited dragged onto a pane that already
+  shows the task loses what was typed. "Updated …" is worked out as the
+  head is drawn, by the wall clock, so it says "just now" until
+  something else draws the tab again. A link in the summary or the
+  description goes only to a web page or a file named by its whole path
+  (there is no file to go from). The "Not saved" note was only tried by
+  calling the sidebar directly in the test (a real Save refused needs
+  the tasks being read at that moment). Copied on a key change, the
+  tasks then go their own way under each key (a change under the new
+  key is not under the old, and a deleted one comes back when the old
+  key is opened); one the new key already had keeps its own, so two may
+  share a number then. A save still under way as the key changes is not
+  copied. Tasks kept under a key no longer opened are never cleared.
+  Every row is a file read whole at each listing (no cap). Only seen in
+  the headless window, in the dark colours (the tab too); the delete
+  dialog was never seen (only `delete_issue` was tested), nor a write
+  that fails.
 - Recent: at most 10, never pruned of what is gone until it is opened.
   The native Open Recent submenu on macOS was only compile-checked, never
   seen; the in-window one draws the submenu inline and cuts long items
@@ -3293,3 +3942,7 @@ The first click of a double click follows the link. The model chosen, the panel'
    installed. Then Claude Code's kept
    conversations, keeping the pictures of a chat (as files beside it),
    pictures from files and by dragging, and remembering the model chosen.
+7. Tasks, the tracker's next round: link a conversation to a task, so
+   its summary is sent as context; search and filter the tasks;
+   remember the tasks' tabs with the workspace; see and change labels
+   and what a task needs; refresh a pull request's state.

@@ -94,6 +94,16 @@ impl Key {
         })
     }
 
+    /// The workspace file this key is for, if it is for one.
+    pub(crate) fn workspace(&self) -> Option<&Path> {
+        self.workspace.as_deref()
+    }
+
+    /// The folders this key is for (none for a workspace file's), sorted.
+    pub(crate) fn folders(&self) -> &[PathBuf] {
+        &self.folders
+    }
+
     /// The name of the file this key's session is kept in. The same on
     /// every run and every system, which the standard hasher does not
     /// promise to be.

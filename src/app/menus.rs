@@ -13,7 +13,8 @@ pub struct MenuState {
     /// File → Open Recent, newest first.
     pub recent: Vec<Entry>,
     /// No provider of the assistant is set up: what gives it something
-    /// (Add to Chat) is greyed out. Finding in chats stays.
+    /// (Add to Chat) or asks its model (Create Task from Chat) is greyed
+    /// out. Finding in chats stays.
     pub no_assistant: bool,
 }
 
@@ -47,6 +48,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new(select_all, SelectAll, None),
         KeyBinding::new(main("cmd-f", "ctrl-f"), Find, None),
         KeyBinding::new(main("cmd-shift-j", "ctrl-shift-j"), SearchChats, None),
+        KeyBinding::new(
+            main("cmd-shift-t", "ctrl-shift-t"),
+            CreateTaskFromChat,
+            None,
+        ),
         KeyBinding::new(main("cmd-alt-f", "ctrl-h"), Replace, None),
         KeyBinding::new(main("cmd-g", "f3"), FindNext, None),
         KeyBinding::new(main("cmd-shift-g", "shift-f3"), FindPrevious, None),
@@ -119,6 +125,11 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     for keys in [undo, redo, cut, copy, select_all] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("CommitMessage")));
     }
+    // And while typing the title of an issue, where pasting goes into
+    // the title.
+    for keys in [undo, redo, cut, copy, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, Some("IssueInput")));
+    }
     // And in the field of Find in Files, which cuts, copies, pastes and
     // selects all in its own text.
     for keys in [undo, redo] {
@@ -147,6 +158,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
             "ctrl-p",
             "ctrl-shift-f",
             "ctrl-shift-j",
+            "ctrl-shift-t",
             "alt-left",
             "alt-right",
             "ctrl-=",
@@ -214,6 +226,34 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", SendMessage, message),
         KeyBinding::new("shift-enter", Newline, message),
         KeyBinding::new("escape", StopAgent, message),
+    ]);
+    // The summary or description of a task is typed with the same keys, except
+    // that Escape puts it away unkept and Cmd/Ctrl+Enter keeps it, as
+    // Save does.
+    let issue_text = Some("IssueText");
+    bindings.extend(caret_bindings(issue_text, mac));
+    bindings.extend([
+        KeyBinding::new("enter", Newline, issue_text),
+        KeyBinding::new("shift-enter", Newline, issue_text),
+        KeyBinding::new("escape", CancelEdit, issue_text),
+        KeyBinding::new(main("cmd-enter", "ctrl-enter"), ConfirmEdit, issue_text),
+    ]);
+    // The title of a new subtask, typed in its task's tab, is one line:
+    // Enter adds it, as Save does, and Escape puts it away.
+    let subtask_title = Some("SubtaskTitle");
+    bindings.extend(caret_bindings(subtask_title, mac));
+    bindings.extend([
+        KeyBinding::new("enter", ConfirmEdit, subtask_title),
+        KeyBinding::new("shift-enter", ConfirmEdit, subtask_title),
+        KeyBinding::new("escape", CancelEdit, subtask_title),
+        KeyBinding::new(main("cmd-enter", "ctrl-enter"), ConfirmEdit, subtask_title),
+    ]);
+    // And in the rest of a task's tab, while its field is without the
+    // keyboard: the field still open is put away or kept.
+    let issue = Some("Issue");
+    bindings.extend([
+        KeyBinding::new("escape", CancelEdit, issue),
+        KeyBinding::new(main("cmd-enter", "ctrl-enter"), ConfirmEdit, issue),
     ]);
     // While the menu of commands over the message shows some, the arrows
     // move through it, Tab and Enter take from it and Escape puts it
@@ -305,6 +345,9 @@ pub fn menus(state: MenuState) -> Vec<Menu> {
         MenuItem::separator(),
         MenuItem::action("Find in Chat…", FindInChat),
         MenuItem::action("Search All Chats…", SearchChats),
+        // Last, so that the items above stay where they are.
+        MenuItem::separator(),
+        MenuItem::action("Create Task from Chat", CreateTaskFromChat).disabled(state.no_assistant),
     ]);
     let settings = MenuItem::action("Settings…", OpenSettings);
     if cfg!(target_os = "macos") {

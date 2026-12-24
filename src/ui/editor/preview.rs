@@ -3,6 +3,25 @@
 //! Swagger spec (JSON or YAML) as what its API offers, and an SVG as the
 //! picture it draws.
 //!
+//! A task of the tracker (an issue, in the code) is drawn by the same means
+//! (`issue_view`): a preview whose source is the issue, not a file, with a
+//! head above it and nothing to follow. Its document is the heading of the
+//! summary, the summary, the heading of its subtasks and a row for each
+//! (none of these for a subtask), the heading of its branch and links, the
+//! row of the branch, a row for each link and what is under them (Find
+//! pull requests; tasks and subtasks alike), the heading of the description, the
+//! description, the heading of its discussion and an item for each entry
+//! of it (or a note), in that order. Every tab's list has all of them: the
+//! blocks of a description folded away draw nothing in that tab
+//! (`Preview::folded_items`), and a fold is those items measured again.
+//! An entry is one item: a head (who, its kind, when; read from the
+//! task's copy as it is drawn) over its text. A subtask's row is one item whatever the
+//! tab: it draws, under itself, the subtask's summary and description in
+//! the tabs it is opened in (`Tab::subtasks_open`), and only that item is
+//! measured again when it is opened or shut. What a row stands for is the
+//! subtask's id, summary and description; its status and title are read
+//! from the task's copy as it is drawn.
+//!
 //! Such a tab shows no open file: it is a view (`views`), named by a
 //! [`FileId`] no [`OpenFile`](super::OpenFile) has, of the open file it
 //! previews. It follows that file's text as it is typed, not the disk:
@@ -47,8 +66,13 @@ use gpui::{
     SharedString, StyledImage, SvgRenderer, Window, div, img, list, prelude::*, px, relative,
 };
 
-use super::{Editor, FileId, Marked, PaneId, display::CODE_FONT};
+use super::{
+    Editor, FileId, Marked, PaneId,
+    display::CODE_FONT,
+    issue_view::{IssueDoc, IssuePart, IssueRequest},
+};
 use crate::{
+    app::actions::{CancelEdit, ConfirmEdit},
     model::{
         follow,
         openapi::{self, Format, Lines, Method, Operation, Schema, Spec},
@@ -70,6 +94,9 @@ pub(super) enum Kind {
     Spec(Format),
     /// The text of an SVG, drawn as the picture it is.
     Svg,
+    /// The summary and the description of a task, in Markdown
+    /// (`issue_view`).
+    Issue,
 }
 
 impl Kind {
@@ -87,8 +114,8 @@ impl Kind {
 /// A preview that is open in a tab, or in several.
 pub(super) struct Preview {
     id: FileId,
-    /// The open file it is a preview of.
-    file: FileId,
+    /// What it is a preview of.
+    pub(super) source: Source,
     kind: Kind,
     items: Vec<Item>,
     /// What stands for each item, to tell one that changed.
@@ -111,6 +138,15 @@ pub(super) struct Preview {
     problem: Option<String>,
 }
 
+/// What a preview is of.
+pub(super) enum Source {
+    /// An open file, followed as it is typed.
+    File(FileId),
+    /// A task: its summary and description, as the sidebar last said
+    /// them.
+    Issue(Box<IssueDoc>),
+}
+
 /// A part of what is previewed, drawn as one item of the list.
 enum Item {
     Block(Shown),
@@ -126,6 +162,51 @@ enum Item {
     Schema(Box<SchemaItem>),
     /// What an SVG draws.
     Picture(Picture),
+    /// The heading of a part of a task, drawn by `issue_view`, with the
+    /// field it is edited in under it while it is.
+    Section(IssuePart),
+    /// A subtask of a task, a row drawn by `issue_view` (its status and
+    /// title read from the task's copy as it is drawn), with its summary
+    /// and description under it in the tabs it is opened in.
+    Subtask(Box<SubtaskItem>),
+    /// An entry of a task's discussion, drawn by `issue_view`: its head
+    /// read from the task's copy as it is drawn, its text under it.
+    Entry(Box<EntryItem>),
+    /// The row of a task's branch, drawn by `issue_links` from the task's
+    /// copy as it is drawn.
+    Branch,
+    /// A link of a task, by its address, drawn by `issue_links`.
+    Link(Box<LinkItem>),
+    /// What is under a task's links: Find pull requests, what it came to,
+    /// or the hint to install `gh`; drawn by `issue_links`.
+    LinksFoot,
+}
+
+/// A link of a task as its item is made: its address.
+pub(super) struct LinkItem {
+    pub(super) url: String,
+}
+
+/// An entry of a discussion as its item is made: its id, and its text
+/// ready to be drawn.
+pub(super) struct EntryItem {
+    pub(super) id: String,
+    pub(super) blocks: Vec<Shown>,
+}
+
+/// What a task's discussion is made into items of.
+pub(super) enum DiscussionTexts {
+    Reading,
+    Unreadable,
+    /// Each entry's id and text, in order.
+    Entries(Vec<(String, String)>),
+}
+
+/// A subtask as its row is made: its id, and its summary and description
+/// ready to be drawn, one under the other.
+pub(super) struct SubtaskItem {
+    pub(super) id: String,
+    pub(super) blocks: Vec<Shown>,
 }
 
 /// The head of a spec: what the API is called and where it is served.
@@ -178,19 +259,172 @@ struct Made {
     diagrams: Option<Diagrams>,
 }
 
+/// What a preview is made of: the text of its file, or the two texts of a
+/// task.
+enum Texts {
+    One(String),
+    Issue {
+        summary: String,
+        description: String,
+        /// Its subtasks, id, summary and description each; `None` for a
+        /// subtask, which has no section of them.
+        subtasks: Option<Vec<(String, String, String)>>,
+        /// Its links, address and title each.
+        links: Vec<(String, String)>,
+        discussion: DiscussionTexts,
+    },
+}
+
+/// What stands for the items of a task that are not blocks: no block's
+/// hash is likely to be one of these.
+const SUMMARY_HEADING: u64 = u64::MAX - 1;
+const DESCRIPTION_HEADING: u64 = u64::MAX - 2;
+const NO_SUMMARY: u64 = u64::MAX - 3;
+const NO_DESCRIPTION: u64 = u64::MAX - 4;
+const SUBTASKS_HEADING: u64 = u64::MAX - 5;
+const DISCUSSION_HEADING: u64 = u64::MAX - 6;
+const NO_NOTES: u64 = u64::MAX - 7;
+const DISCUSSION_READING: u64 = u64::MAX - 8;
+const DISCUSSION_UNREADABLE: u64 = u64::MAX - 9;
+const LINKS_HEADING: u64 = u64::MAX - 10;
+const BRANCH_ROW: u64 = u64::MAX - 11;
+const LINKS_FOOT: u64 = u64::MAX - 12;
+
+/// What is said under the heading of a discussion with no entries, one
+/// being read, and one that can't be read.
+pub(super) const NO_NOTES_NOTE: &str = "No notes yet.";
+pub(super) const READING_NOTE: &str = "Reading…";
+pub(super) const UNREADABLE_NOTE: &str = "The discussion could not be read.";
+
+/// The blocks of the Markdown `text`, each with the diagrams in it drawn.
+fn blocks_of(text: &str, diagrams: &mut Diagrams) -> Vec<MadeItem> {
+    markdown_view::prepare(text)
+        .into_iter()
+        .map(|(mut block, hash, line)| {
+            diagrams.draw(std::slice::from_mut(&mut block));
+            (Item::Block(block), hash, Some(line))
+        })
+        .collect()
+}
+
+/// Makes the items of a task: the heading of its summary and the summary,
+/// the heading of its subtasks and a row for each (not for a subtask,
+/// `subtasks` none), the heading of its branch and links, the row of its
+/// branch, a row for each link and what is under them, the heading of its
+/// description and the description (a note for one that is empty), then
+/// the heading of its discussion and an item for each entry, or a note for
+/// none, one being read or one that can't be. None has a line: there is no
+/// text to follow. Blocking.
+fn make_issue(
+    summary: &str,
+    description: &str,
+    subtasks: Option<&[(String, String, String)]>,
+    links: &[(String, String)],
+    discussion: &DiscussionTexts,
+    mut diagrams: Diagrams,
+) -> Made {
+    let mut items: Vec<MadeItem> = vec![(Item::Section(IssuePart::Summary), SUMMARY_HEADING, None)];
+    let part = |text: &str, empty: &str, hash: u64, diagrams: &mut Diagrams| {
+        let mut blocks: Vec<MadeItem> = blocks_of(text, diagrams)
+            .into_iter()
+            .map(|(item, hash, _)| (item, hash, None))
+            .collect();
+        if blocks.is_empty() {
+            blocks.push((Item::Note(empty.to_string()), hash, None));
+        }
+        blocks
+    };
+    items.extend(part(
+        summary,
+        "No summary. Click Edit to write one.",
+        NO_SUMMARY,
+        &mut diagrams,
+    ));
+    if let Some(subtasks) = subtasks {
+        items.push((Item::Section(IssuePart::Subtasks), SUBTASKS_HEADING, None));
+        // What a row stands for is what changes its height: its status
+        // and title are read as it is drawn.
+        for (id, summary, description) in subtasks {
+            let mut blocks = markdown_view::prepare_blocks(summary);
+            blocks.extend(markdown_view::prepare_blocks(description));
+            diagrams.draw(&mut blocks);
+            items.push((
+                Item::Subtask(Box::new(SubtaskItem {
+                    id: id.clone(),
+                    blocks,
+                })),
+                hash_of(&("subtask", id, summary, description)),
+                None,
+            ));
+        }
+    }
+    // How many items they are depends on the links alone: what the rows
+    // say is read from the task's copy as they are drawn.
+    items.push((Item::Section(IssuePart::Links), LINKS_HEADING, None));
+    items.push((Item::Branch, BRANCH_ROW, None));
+    for (url, title) in links {
+        items.push((
+            Item::Link(Box::new(LinkItem { url: url.clone() })),
+            hash_of(&("link", url, title)),
+            None,
+        ));
+    }
+    items.push((Item::LinksFoot, LINKS_FOOT, None));
+    items.push((
+        Item::Section(IssuePart::Description),
+        DESCRIPTION_HEADING,
+        None,
+    ));
+    items.extend(part(
+        description,
+        "No description. Click Edit to write one.",
+        NO_DESCRIPTION,
+        &mut diagrams,
+    ));
+    items.push((
+        Item::Section(IssuePart::Discussion),
+        DISCUSSION_HEADING,
+        None,
+    ));
+    let note = |text: &str, hash: u64| (Item::Note(text.to_string()), hash, None);
+    match discussion {
+        DiscussionTexts::Reading => items.push(note(READING_NOTE, DISCUSSION_READING)),
+        DiscussionTexts::Unreadable => {
+            items.push(note(UNREADABLE_NOTE, DISCUSSION_UNREADABLE));
+        }
+        DiscussionTexts::Entries(entries) if entries.is_empty() => {
+            items.push(note(NO_NOTES_NOTE, NO_NOTES));
+        }
+        DiscussionTexts::Entries(entries) => {
+            for (id, text) in entries {
+                let mut blocks = markdown_view::prepare_blocks(text);
+                diagrams.draw(&mut blocks);
+                items.push((
+                    Item::Entry(Box::new(EntryItem {
+                        id: id.clone(),
+                        blocks,
+                    })),
+                    hash_of(&("entry", id, text)),
+                    None,
+                ));
+            }
+        }
+    }
+    Made {
+        items: Some(items),
+        problem: None,
+        diagrams: Some(diagrams),
+    }
+}
+
 /// Makes the items of a preview of `text`. Blocking.
 fn make(kind: Kind, text: &str, mut diagrams: Diagrams) -> Made {
     match kind {
-        Kind::Markdown => {
-            let mut items: Vec<MadeItem> = markdown_view::prepare(text)
-                .into_iter()
-                .map(|(mut block, hash, line)| {
-                    diagrams.draw(std::slice::from_mut(&mut block));
-                    (Item::Block(block), hash, Some(line))
-                })
-                .collect();
+        Kind::Markdown | Kind::Issue => {
+            let mut items = blocks_of(text, &mut diagrams);
             if items.is_empty() {
-                items.push((Item::Note("Nothing to preview yet.".to_string()), 0, None));
+                let note = "Nothing to preview yet.";
+                items.push((Item::Note(note.to_string()), 0, None));
             }
             Made {
                 items: Some(items),
@@ -387,13 +621,186 @@ fn spec_items(spec: Spec, lines: &Lines) -> Vec<MadeItem> {
 }
 
 impl Preview {
+    /// A preview of `source`, as `kind`, made when it is first drawn.
+    pub(super) fn new(id: FileId, source: Source, kind: Kind) -> Self {
+        Self {
+            id,
+            source,
+            kind,
+            items: Vec::new(),
+            hashes: Vec::new(),
+            starts: Vec::new(),
+            made_of: None,
+            made_dark: false,
+            diagrams: HashMap::new(),
+            making: false,
+            problem: None,
+        }
+    }
+
     pub(super) fn id(&self) -> FileId {
         self.id
     }
 
-    /// The open file it is a preview of.
-    pub(super) fn source(&self) -> FileId {
-        self.file
+    /// The open file it is a preview of; none for an issue.
+    pub(super) fn source(&self) -> Option<FileId> {
+        match &self.source {
+            Source::File(file) => Some(*file),
+            Source::Issue(_) => None,
+        }
+    }
+
+    /// The issue it shows, if it is one.
+    pub(super) fn issue(&self) -> Option<&IssueDoc> {
+        match &self.source {
+            Source::Issue(doc) => Some(doc),
+            Source::File(_) => None,
+        }
+    }
+
+    /// Where the heading of a task's description is among its items, if
+    /// it has been made.
+    pub(super) fn description_heading(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| matches!(item, Item::Section(IssuePart::Description)))
+    }
+
+    /// Where the heading of a task's discussion is among its items, if it
+    /// has been made.
+    pub(super) fn discussion_heading(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| matches!(item, Item::Section(IssuePart::Discussion)))
+    }
+
+    /// Where the heading of a task's subtasks is among its items, if it
+    /// has one (a subtask has none) and it has been made.
+    pub(super) fn subtasks_heading(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| matches!(item, Item::Section(IssuePart::Subtasks)))
+    }
+
+    /// Where the heading of a task's branch and links is among its items,
+    /// if it has been made.
+    pub(super) fn links_heading(&self) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| matches!(item, Item::Section(IssuePart::Links)))
+    }
+
+    /// The items of a task's branch and links: its heading, the branch's
+    /// row, a row for each link and what is under them.
+    pub(super) fn links_items(&self) -> Option<Range<usize>> {
+        Some(self.links_heading()?..self.description_heading()?)
+    }
+
+    /// The addresses of the links with a row, in their order.
+    pub(super) fn link_urls(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Link(row) => Some(row.url.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The heading of the part `part` of a task, and the items of what it
+    /// says, under it: none for the subtasks, the links and the
+    /// discussion, whose rows stay drawn while one is added.
+    pub(super) fn part_items(&self, part: IssuePart) -> Option<(usize, Range<usize>)> {
+        let description = self.description_heading()?;
+        let discussion = self.discussion_heading()?;
+        let subtasks = self.subtasks_heading();
+        let links = self.links_heading();
+        Some(match part {
+            IssuePart::Summary => (0, 1..subtasks.or(links).unwrap_or(description)),
+            IssuePart::Subtasks => {
+                let heading = subtasks?;
+                (heading, heading + 1..heading + 1)
+            }
+            IssuePart::Links => {
+                let heading = links?;
+                (heading, heading + 1..heading + 1)
+            }
+            IssuePart::Description => (description, description + 1..discussion),
+            IssuePart::Discussion => (discussion, discussion + 1..discussion + 1),
+        })
+    }
+
+    /// The items a tab whose description is folded away (`open` false)
+    /// draws nothing of: the description's blocks. None while it is shown.
+    pub(super) fn folded_items(&self, open: bool) -> Range<usize> {
+        match self.part_items(IssuePart::Description) {
+            Some((_, items)) if !open => items,
+            _ => 0..0,
+        }
+    }
+
+    /// The item of the entry `id` of a discussion, if it has one.
+    pub(super) fn entry_item(&self, id: &str) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| matches!(item, Item::Entry(row) if row.id == id))
+    }
+
+    /// The ids of the entries with an item, in their order.
+    pub(super) fn entry_ids(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Entry(row) => Some(row.id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// What is said under the heading of the discussion in place of its
+    /// entries, if anything is: a note.
+    pub(super) fn discussion_note(&self) -> Option<&str> {
+        match self.items.get(self.discussion_heading()? + 1) {
+            Some(Item::Note(note)) => Some(note),
+            _ => None,
+        }
+    }
+
+    /// The item of the row of the subtask `id`, if it has one.
+    pub(super) fn subtask_item(&self, id: &str) -> Option<usize> {
+        self.items
+            .iter()
+            .position(|item| matches!(item, Item::Subtask(row) if row.id == id))
+    }
+
+    /// The subtask whose row is the item `item`, if it is one.
+    pub(super) fn subtask_at(&self, item: usize) -> Option<&SubtaskItem> {
+        match self.items.get(item) {
+            Some(Item::Subtask(row)) => Some(row),
+            _ => None,
+        }
+    }
+
+    /// The ids of the subtasks with a row, in their order.
+    pub(super) fn subtask_ids(&self) -> Vec<&str> {
+        self.items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Subtask(row) => Some(row.id.as_str()),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// How many items it has, all of which every tab's list has.
+    pub(super) fn item_count(&self) -> usize {
+        self.items.len()
+    }
+
+    /// The items as they are drawn, an item to a line (or a few). For
+    /// tests.
+    pub(super) fn item_lines(&self, items: Range<usize>) -> Vec<String> {
+        self.items[items].iter().map(Item::plain).collect()
     }
 
     /// The texts of the item at `item`, in the order they are drawn, as
@@ -406,9 +813,51 @@ impl Preview {
             Some(Item::Group { description, .. }) => markdown_view::pieces(description),
             Some(Item::Operation(operation)) => markdown_view::pieces(&operation.description),
             Some(Item::Schema(schema)) => markdown_view::pieces(&schema.description),
+            Some(Item::Subtask(row)) => markdown_view::pieces(&row.blocks),
+            Some(Item::Entry(row)) => markdown_view::pieces(&row.blocks),
             _ => Vec::new(),
         }
     }
+
+    /// The texts of the item at `item` as the tab `tab` draws them: those
+    /// of [`Self::pieces_of`], but none of a subtask not opened there, of
+    /// a description folded away there, or of an entry edited there, so
+    /// that what it hides is never copied.
+    pub(super) fn pieces_in(&self, tab: &super::Tab, item: usize) -> Vec<Piece> {
+        if self.folded_items(tab.issue_open).contains(&item) {
+            return Vec::new();
+        }
+        if let Some(Item::Entry(row)) = self.items.get(item)
+            && tab
+                .issue_edit
+                .as_ref()
+                .is_some_and(|edit| edit.entry() == Some(row.id.as_str()))
+        {
+            return Vec::new();
+        }
+        match self.subtask_at(item) {
+            Some(row) if !tab.subtasks_open.contains(&row.id) => Vec::new(),
+            _ => self.pieces_of(item),
+        }
+    }
+}
+
+/// Which items of `new` differ from those of `old`, by what stands for
+/// each: the range of `old` they replace, and how many there are now.
+fn changed_between(old: &[u64], new: &[u64]) -> (Range<usize>, usize) {
+    let same_start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
+    let most_end = old.len().min(new.len()) - same_start;
+    let same_end = old
+        .iter()
+        .rev()
+        .zip(new.iter().rev())
+        .take(most_end)
+        .take_while(|(a, b)| a == b)
+        .count();
+    (
+        same_start..old.len() - same_end,
+        new.len() - same_start - same_end,
+    )
 }
 
 /// What is left of the selection `marked` once the items `changed` of a
@@ -440,7 +889,10 @@ impl Editor {
     /// What the tab of the preview `id` is called: "Preview README.md".
     pub(super) fn preview_title(&self, id: FileId) -> Option<String> {
         let preview = self.preview_by_id(id)?;
-        let file = self.file_by_id(preview.file)?;
+        if let Some(doc) = preview.issue() {
+            return Some(format!("#{} {}", doc.issue.number, doc.issue.title));
+        }
+        let file = self.file_by_id(preview.source()?)?;
         Some(format!(
             "Preview {}",
             crate::model::paths::display_name(&file.path)
@@ -460,7 +912,7 @@ impl Editor {
                         let start: Vec<&str> = (0..lines).map(|line| buffer.line(line)).collect();
                         openapi::looks_like_spec(&start.join("\n"))
                     }),
-                    None => false,
+                    Some(Kind::Issue) | None => false,
                 }
         })
     }
@@ -515,24 +967,17 @@ impl Editor {
     /// The preview of the open file `source`, made with no tab if it has
     /// none yet. It is drawn once its file has been read.
     pub(super) fn preview_of(&mut self, source: FileId, kind: Kind) -> FileId {
-        if let Some(preview) = self.previews.iter().find(|preview| preview.file == source) {
+        if let Some(preview) = self
+            .previews
+            .iter()
+            .find(|preview| preview.source() == Some(source))
+        {
             return preview.id;
         }
         let id = FileId(self.next_id);
         self.next_id += 1;
-        self.previews.push(Preview {
-            id,
-            file: source,
-            kind,
-            items: Vec::new(),
-            hashes: Vec::new(),
-            starts: Vec::new(),
-            made_of: None,
-            made_dark: false,
-            diagrams: HashMap::new(),
-            making: false,
-            problem: None,
-        });
+        self.previews
+            .push(Preview::new(id, Source::File(source), kind));
         id
     }
 
@@ -546,26 +991,72 @@ impl Editor {
         if preview.making {
             return;
         }
-        let Some(file) = self.file_by_id(preview.file) else {
-            return;
+        // Which text it is to be made of now, and that text.
+        let text_of = match &preview.source {
+            Source::File(file) => {
+                let Some(file) = self.file_by_id(*file) else {
+                    return;
+                };
+                let Some(buffer) = file.buffer() else {
+                    return;
+                };
+                (file.changes.generation(), buffer.revision())
+            }
+            Source::Issue(doc) => (0, doc.revision),
         };
-        let Some(buffer) = file.buffer() else {
-            return;
-        };
-        let text_of = (file.changes.generation(), buffer.revision());
         let dark = is_dark();
         if preview.made_of == Some(text_of) && preview.made_dark == dark {
             return;
         }
+        let texts = match &preview.source {
+            Source::File(file) => match self.file_by_id(*file).and_then(|file| file.buffer()) {
+                Some(buffer) => Texts::One(buffer.to_file_contents()),
+                None => return,
+            },
+            Source::Issue(doc) => Texts::Issue {
+                summary: doc.issue.summary.clone(),
+                description: doc.issue.description.clone(),
+                subtasks: doc.issue.parent.is_none().then(|| {
+                    doc.subtasks
+                        .iter()
+                        .map(|sub| (sub.id.clone(), sub.summary.clone(), sub.description.clone()))
+                        .collect()
+                }),
+                links: doc
+                    .issue
+                    .links
+                    .iter()
+                    .map(|link| (link.url.clone(), link.title.clone()))
+                    .collect(),
+                discussion: doc.thread.texts(),
+            },
+        };
         let kind = preview.kind;
         let diagrams = Diagrams::new(cx.svg_renderer(), dark, preview.diagrams.clone());
-        let text = buffer.to_file_contents();
         if let Some(preview) = self.previews.iter_mut().find(|preview| preview.id == id) {
             preview.making = true;
         }
         cx.spawn(async move |this, cx| {
             let made = cx
-                .background_spawn(async move { make(kind, &text, diagrams) })
+                .background_spawn(async move {
+                    match texts {
+                        Texts::One(text) => make(kind, &text, diagrams),
+                        Texts::Issue {
+                            summary,
+                            description,
+                            subtasks,
+                            links,
+                            discussion,
+                        } => make_issue(
+                            &summary,
+                            &description,
+                            subtasks.as_deref(),
+                            &links,
+                            &discussion,
+                            diagrams,
+                        ),
+                    }
+                })
                 .await;
             this.update(cx, |this, cx| {
                 this.preview_made(id, (text_of, dark), made, cx)
@@ -632,22 +1123,18 @@ impl Editor {
         preview.starts = starts;
         let old = std::mem::replace(&mut preview.hashes, hashes);
         preview.items = items;
+        // The previews and the panes apart, so that both are at hand.
+        let Some(preview) = self.previews.iter().find(|preview| preview.id == id) else {
+            return;
+        };
         let new = &preview.hashes;
-        let same_start = old.iter().zip(new).take_while(|(a, b)| a == b).count();
-        let most_end = old.len().min(new.len()) - same_start;
-        let same_end = old
-            .iter()
-            .rev()
-            .zip(new.iter().rev())
-            .take(most_end)
-            .take_while(|(a, b)| a == b)
-            .count();
-        let changed = same_start..old.len() - same_end;
-        let count = new.len() - same_start - same_end;
         for tab in self.panes.iter_mut().flat_map(|pane| &mut pane.tabs) {
             if tab.file != id {
                 continue;
             }
+            // Every tab's list has all the items, whatever it folds away.
+            let (had, has) = (old.len(), new.len());
+            let (changed, count) = changed_between(&old[..had], &new[..has]);
             // What was selected of the items made again goes; the rest is
             // where it was, in texts that are the same.
             tab.marked = tab
@@ -656,8 +1143,8 @@ impl Editor {
             if let Some(list) = &tab.list {
                 // The first document starts at the top: items put in
                 // before where the list is scrolled to would push it on.
-                if old.is_empty() || list.item_count() != old.len() {
-                    list.reset(new.len());
+                if old.is_empty() || list.item_count() != had {
+                    list.reset(has);
                     tab.marked = None;
                 } else if changed.len() == count {
                     // As many as there were: the place scrolled to stays,
@@ -682,7 +1169,11 @@ impl Editor {
     /// (`render_preview`). Called as the editor is drawn.
     pub(super) fn follow_previews(&mut self) {
         for at in 0..self.previews.len() {
-            let (id, source) = (self.previews[at].id, self.previews[at].file);
+            // An issue has no text of a file to follow.
+            let Some(source) = self.previews[at].source() else {
+                continue;
+            };
+            let id = self.previews[at].id;
             let shows = |pane: &super::Pane| pane.tab().is_some_and(|tab| tab.file == source);
             let Some(pane) = Some(self.active_pane)
                 .filter(|active| self.panes.get(*active).is_some_and(shows))
@@ -774,7 +1265,7 @@ impl Editor {
         let ids: Vec<FileId> = self
             .previews
             .iter()
-            .filter(|preview| preview.file == file)
+            .filter(|preview| preview.source() == Some(file))
             .map(|preview| preview.id)
             .collect();
         for id in ids {
@@ -786,6 +1277,11 @@ impl Editor {
     fn drop_preview(&mut self, id: FileId, cx: &mut Context<Self>) {
         if let Some(index) = self.previews.iter().position(|preview| preview.id == id) {
             let preview = self.previews.remove(index);
+            // Whoever keeps a task's discussion at hand for its tabs need
+            // not any more.
+            if let Some(doc) = preview.issue() {
+                cx.emit(IssueRequest::Closed(doc.issue.id.clone()));
+            }
             forget_diagrams(preview.diagrams, cx);
         }
     }
@@ -818,8 +1314,12 @@ impl Editor {
         self.preview_by_id(id)?;
         self.refresh_preview(id, cx);
         let preview = self.preview_by_id(id)?;
-        let count = preview.items.len();
         let problem = preview.problem.clone();
+        // A task has a head; what it folds away is in its list all the
+        // same, drawing nothing.
+        let is_issue = preview.issue().is_some();
+        let count = preview.items.len();
+        let editing = self.issue_editing_heading(index);
         // Where the lines are in what is shown, if a line is to be
         // followed to and what is shown was made of the text as it is: a
         // line of a text not made yet waits for it (`preview_made`
@@ -827,8 +1327,9 @@ impl Editor {
         let following = self.panes[index]
             .tab()
             .is_some_and(|tab| tab.follow.is_some());
-        let (line_count, text_of) = self
-            .file_by_id(preview.file)
+        let (line_count, text_of) = preview
+            .source()
+            .and_then(|file| self.file_by_id(file))
             .and_then(|file| Some((file, file.buffer()?)))
             .map_or((0, None), |(file, buffer)| {
                 (
@@ -841,6 +1342,7 @@ impl Editor {
         let selecting = self
             .selecting_preview
             .is_some_and(|pane| pane == self.panes[index].id);
+        let head = self.render_issue_head(index, cx);
         let pane = &mut self.panes[index];
         let pane_id = pane.id;
         let active = pane.active;
@@ -856,6 +1358,11 @@ impl Editor {
         if state.item_count() != count {
             state.reset(count);
             tab.marked = None;
+        }
+        // The field a part of a task is edited in grows with its text,
+        // under the heading of that part.
+        if let Some(heading) = editing.filter(|heading| *heading < count) {
+            state.remeasure_items(heading..heading + 1);
         }
         if let Some(starts) = starts {
             Self::scroll_to_followed(tab, &state, &starts, line_count, cx);
@@ -885,7 +1392,20 @@ impl Editor {
             // takes what is selected (`Editor::copy`), and no other key
             // does anything to what is shown.
             .track_focus(&pane.focus)
-            .key_context("Preview")
+            .key_context(if is_issue { "Issue" } else { "Preview" })
+            // A field of a task that is open keeps or drops what is typed
+            // in it from here too, while the keyboard is elsewhere in the
+            // tab.
+            .when(is_issue && editing.is_some(), |body| {
+                body.on_action(cx.listener(move |this, _: &ConfirmEdit, _, cx| {
+                    this.save_issue_edit(pane_id, cx)
+                }))
+                .on_action(cx.listener(
+                    move |this, _: &CancelEdit, window, cx| {
+                        this.cancel_issue_edit(pane_id, window, cx)
+                    },
+                ))
+            })
             // What is shown is selected with the mouse.
             .on_mouse_down(
                 MouseButton::Left,
@@ -930,6 +1450,7 @@ impl Editor {
                 .min_h_0()
                 .flex()
                 .flex_col()
+                .children(head)
                 .child(body)
                 .children(note),
         )
@@ -952,7 +1473,25 @@ impl Editor {
         let Some(shown) = preview.items.get(item) else {
             return div().into_any_element();
         };
-        let source = preview.file;
+        // What is said in a part of a task that is being edited is not
+        // drawn: its field, under its heading, is in its place.
+        if preview.issue().is_some() && self.issue_hides(pane, preview, item) {
+            return div().id(("preview-item", item)).into_any_element();
+        }
+        if let Item::Section(part) = shown {
+            let part = *part;
+            let section = self.render_issue_section(pane, part, cx);
+            return div()
+                .id(("preview-item", item))
+                .w_full()
+                .px_6()
+                .when(item == 0, |item| item.pt_3())
+                .when(item > 0, |item| item.pt_4())
+                .pb_2()
+                .child(section)
+                .into_any_element();
+        }
+        let source = preview.source();
         let editor = cx.weak_entity();
         let on_link: OnLink = Rc::new(move |address, window, cx| {
             editor
@@ -970,6 +1509,43 @@ impl Editor {
         // Ids inside count from nothing: each item has an id of its own.
         // So do its texts, each a piece of the item.
         let drawing = &mut Drawing::new(&on_link, marker);
+        if let Item::Subtask(row) = shown {
+            let row = self.render_subtask_row(pane, item, row, drawing, cx);
+            return div()
+                .id(("preview-item", item))
+                .w_full()
+                .px_6()
+                .child(row)
+                .into_any_element();
+        }
+        // The rows of a task's branch and links say what its copy says
+        // as they are drawn.
+        let links_row = match shown {
+            Item::Branch => Some(self.render_branch_row(pane, cx)),
+            Item::Link(row) => Some(self.render_link_row(pane, item, &row.url, cx)),
+            Item::LinksFoot => Some(self.render_links_foot(pane, cx)),
+            _ => None,
+        };
+        if let Some(row) = links_row {
+            return div()
+                .id(("preview-item", item))
+                .w_full()
+                .px_6()
+                .child(row)
+                .into_any_element();
+        }
+        if let Item::Entry(row) = shown {
+            let last = item + 1 == preview.items.len();
+            let row = self.render_entry(pane, item, row, drawing, cx);
+            return div()
+                .id(("preview-item", item))
+                .w_full()
+                .px_6()
+                .pb_2()
+                .when(last, |item| item.pb_8())
+                .child(row)
+                .into_any_element();
+        }
         let inner = match shown {
             Item::Block(block) => markdown_view::render(block, drawing),
             Item::Note(note) => div()
@@ -991,6 +1567,12 @@ impl Editor {
                 .into_any_element(),
             Item::Schema(schema) => render_schema(schema, drawing),
             Item::Picture(picture) => render_picture(picture),
+            Item::Section(_)
+            | Item::Subtask(_)
+            | Item::Entry(_)
+            | Item::Branch
+            | Item::Link(_)
+            | Item::LinksFoot => div().into_any_element(),
         };
         let last = item + 1 == preview.items.len();
         div()
@@ -1007,16 +1589,17 @@ impl Editor {
     /// Goes where a link in the preview of the file `source` leads: a web
     /// page in the browser, a file (named from the folder of the file
     /// previewed) in the editor, in the pane that shows that file, not
-    /// the preview's.
+    /// the preview's. In an issue (no file) only a web page, or a file
+    /// named by its whole path, is gone to.
     fn follow_preview_link(
         &mut self,
-        source: FileId,
+        source: Option<FileId>,
         address: &str,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let folder = self
-            .file_by_id(source)
+        let folder = source
+            .and_then(|source| self.file_by_id(source))
             .and_then(|file| file.path.parent())
             .map(Path::to_path_buf);
         if ["http://", "https://", "mailto:"]
@@ -1039,15 +1622,16 @@ impl Editor {
             (Some(folder), false) => folder.join(path),
             (None, false) => return,
         };
-        let shown_in = self
-            .panes
-            .iter()
-            .position(|pane| pane.tab().is_some_and(|tab| tab.file == source))
-            .or_else(|| {
-                self.panes
-                    .iter()
-                    .position(|pane| pane.tab_of(source).is_some())
-            });
+        let shown_in = source.and_then(|source| {
+            self.panes
+                .iter()
+                .position(|pane| pane.tab().is_some_and(|tab| tab.file == source))
+                .or_else(|| {
+                    self.panes
+                        .iter()
+                        .position(|pane| pane.tab_of(source).is_some())
+                })
+        });
         if let Some(pane) = shown_in {
             self.focus_pane_at(pane, window, cx);
         }
@@ -1106,7 +1690,11 @@ impl Editor {
         };
         let text = self
             .preview_by_id(id)
-            .and_then(|preview| preview.pieces_of(place.part).get(place.piece).cloned())
+            .and_then(|preview| {
+                let tab = self.panes[index].tab()?;
+                let pieces = preview.pieces_in(tab, place.part);
+                pieces.get(place.piece).cloned()
+            })
             .map(|piece| piece.text)
             .unwrap_or_default();
         let Some((_, tab)) = self.preview_tab_in(pane) else {
@@ -1192,7 +1780,7 @@ impl Editor {
         let (Some(marked), Some(preview)) = (tab.marked, self.preview_by_id(tab.file)) else {
             return String::new();
         };
-        marked.text_with_marks(|part| preview.pieces_of(part))
+        marked.text_with_marks(|part| preview.pieces_in(tab, part))
     }
 
     /// What is selected in the first preview shown that has a selection,
@@ -1210,7 +1798,10 @@ impl Editor {
     fn preview_looked_at(&self) -> Option<&Preview> {
         let tab = self.panes.get(self.active_pane)?.tab()?;
         match self.file_by_id(tab.file) {
-            Some(file) => self.previews.iter().find(|preview| preview.file == file.id),
+            Some(file) => self
+                .previews
+                .iter()
+                .find(|preview| preview.source() == Some(file.id)),
             None => self.preview_by_id(tab.file),
         }
     }
@@ -1225,7 +1816,7 @@ impl Editor {
     ) {
         if let Some((_, file)) = self.shown() {
             let source = file.id;
-            self.follow_preview_link(source, address, window, cx);
+            self.follow_preview_link(Some(source), address, window, cx);
         }
     }
 
@@ -1262,7 +1853,7 @@ impl Editor {
         let preview = self
             .previews
             .iter()
-            .find(|preview| preview.file == file.id)?;
+            .find(|preview| preview.source() == Some(file.id))?;
         preview.made_of.map(|_| preview.made_dark)
     }
 }
@@ -1300,6 +1891,16 @@ impl Item {
                     picture.width, picture.height, size.width.0, size.height.0
                 )
             }
+            Item::Section(IssuePart::Summary) => "== Summary".to_string(),
+            Item::Section(IssuePart::Subtasks) => "== Subtasks".to_string(),
+            Item::Section(IssuePart::Description) => "== Description".to_string(),
+            Item::Section(IssuePart::Discussion) => "== Discussion".to_string(),
+            Item::Section(IssuePart::Links) => "== Links".to_string(),
+            Item::Branch => "== branch".to_string(),
+            Item::Link(row) => format!("== link {}", row.url),
+            Item::LinksFoot => "== links foot".to_string(),
+            Item::Subtask(row) => format!("== subtask {}", row.id),
+            Item::Entry(row) => format!("== entry {}", row.id),
         }
     }
 }

@@ -714,6 +714,41 @@ mod tests {
     }
 
     #[test]
+    fn a_one_off_has_no_folder_and_no_tools() {
+        let address = serve(|asked, stream| {
+            let said: Value = serde_json::from_str(&asked.body).unwrap();
+            // Nothing to look with, and nothing said of a folder.
+            assert!(said.get("tools").is_none(), "{said}");
+            assert!(!asked.body.contains("working in the folder"), "{said}");
+            assert_eq!(said["messages"].as_array().unwrap().len(), 1, "{said}");
+            chunked_head(stream);
+            chunk(
+                stream,
+                "{\"message\":{\"content\":\"{\\\"title\\\": \"},\"done\":false}\n",
+            );
+            chunk(
+                stream,
+                "{\"message\":{\"content\":\"\\\"T\\\"}\"},\"done\":true}\n",
+            );
+            chunk(stream, "");
+        });
+        let options = super::super::once_options(
+            Provider::Ollama,
+            Some("qwen".to_string()),
+            None,
+            None,
+            Some(address),
+        );
+        let said = super::super::ask_once(
+            options,
+            "Draft it.",
+            Duration::from_secs(20),
+            &std::sync::atomic::AtomicBool::new(false),
+        );
+        assert_eq!(said.as_deref(), Ok("{\"title\": \"T\"}"));
+    }
+
+    #[test]
     fn the_models_on_this_machine() {
         let address = serve(|asked, stream| {
             assert_eq!(asked.line, "GET /api/tags HTTP/1.1");

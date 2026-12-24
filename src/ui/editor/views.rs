@@ -1,6 +1,8 @@
-//! Tabs that show no open file: a view of one, or of what changed in one.
-//! There are two kinds: a comparison (`diff_view`) and a preview
-//! (`preview`).
+//! Tabs that show no open file: a view of one, of what changed in one, or
+//! of an issue. There are three kinds: a comparison (`diff_view`), a
+//! preview (`preview`) and an issue (`issue_view`), which is drawn by the
+//! preview's means (a preview whose source is the issue), so the preview's
+//! functions below answer for it too.
 //!
 //! Such a tab has a name of the same kind as a file's ([`FileId`]) that
 //! no [`OpenFile`](super::OpenFile) has: so everything that saves, closes,

@@ -6,7 +6,7 @@ use std::{fs, path::PathBuf};
 
 use norma::app::actions::{FindInFiles, GoBack, ToggleSidebar};
 use norma::ui::{
-    layout::{MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT},
+    layout::{MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT, sidebar_switch_center},
     search_view::{
         SEARCH_DELAY, SEARCH_FIELD_HEIGHT, SEARCH_HEADER_PADDING, SEARCH_ROW_HEIGHT,
         SEARCH_STATUS_HEIGHT,
@@ -16,10 +16,10 @@ use norma::ui::{
 
 use crate::harness::Ui;
 
-/// Where to click the SEARCH button of the switch, after EXPLORER and GIT
+/// Where to click the SEARCH button of the switch, after Explorer and Source Control
 /// (no number: the folder is not in a repository).
 const SHOW_SEARCH: (f32, f32) = (
-    SIDEBAR_LEFT + 150.,
+    SIDEBAR_LEFT + sidebar_switch_center(2),
     MENU_BAR_CENTER_Y * 2. + SIDEBAR_SWITCH_HEIGHT / 2.,
 );
 
@@ -88,7 +88,7 @@ pub fn in_all_folders() {
     let root = project(&ui);
     ui.open_folders(&[&root]);
 
-    // The button beside GIT shows the view, with nothing found yet.
+    // The button beside Source Control shows the view, with nothing found yet.
     ui.click(SHOW_SEARCH.0, SHOW_SEARCH.1);
     assert_eq!(
         ui.sidebar(|sidebar, _, _| sidebar.view()),

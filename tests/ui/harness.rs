@@ -1032,8 +1032,8 @@ pub fn has_git() -> bool {
 
 /// Where to click in the row at the top of the sidebar to show the
 /// folders, and to show what git says.
-pub const SHOW_EXPLORER: (f32, f32) = (SIDEBAR_LEFT + 40., 28. + 15.);
-pub const SHOW_GIT: (f32, f32) = (SIDEBAR_LEFT + 110., 28. + 15.);
+pub const SHOW_EXPLORER: (f32, f32) = (SIDEBAR_LEFT + layout::sidebar_switch_center(0), 28. + 15.);
+pub const SHOW_GIT: (f32, f32) = (SIDEBAR_LEFT + layout::sidebar_switch_center(1), 28. + 15.);
 
 pub fn line_y(index: usize) -> f32 {
     28. + 30. + 20. * index as f32 + 10.

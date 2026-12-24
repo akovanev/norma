@@ -481,6 +481,46 @@ pub fn pull(root: &Path) -> io::Result<()> {
     done(online(root).args(["pull", "--ff-only", "--no-rebase"]))
 }
 
+/// How many characters of a task's title its branch's name takes, at most.
+const BRANCH_SLUG: usize = 40;
+
+/// The name of the branch for the work on the task numbered `number`
+/// titled `title`: `task-12-fix-save`. The title's ASCII letters and
+/// digits in lower case, each run of anything else one `-`, none at
+/// either end, at most [`BRANCH_SLUG`] of them; `task-12` for a title with
+/// none. Always a name git takes for a branch.
+pub fn branch_name_for(number: u32, title: &str) -> String {
+    let mut slug = String::new();
+    for c in title.chars() {
+        if c.is_ascii_alphanumeric() {
+            slug.push(c.to_ascii_lowercase());
+        } else if !slug.is_empty() && !slug.ends_with('-') {
+            slug.push('-');
+        }
+    }
+    // All ASCII: cut anywhere.
+    slug.truncate(BRANCH_SLUG);
+    let slug = slug.trim_matches('-');
+    if slug.is_empty() {
+        format!("task-{number}")
+    } else {
+        format!("task-{number}-{slug}")
+    }
+}
+
+/// Makes the branch `name` at the commit checked out in the work tree at
+/// `root`, and switches to it (`git switch -c`). No file of the work tree
+/// is written: what is changed and not committed stays as it is, carried
+/// along. A name git refuses (one that is there, or not a branch's name)
+/// is an error, as git says it; so is a folder in no repository. Blocking.
+pub fn create_branch(root: &Path, name: &str) -> io::Result<()> {
+    // Never taken for an option.
+    if name.is_empty() || name.starts_with('-') {
+        return Err(io::Error::other(format!("'{name}' is not a branch name.")));
+    }
+    done(git(root).args(["switch", "--quiet", "-c", name]))
+}
+
 /// Which of the texts git keeps of a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Kept {
@@ -2540,6 +2580,109 @@ pub(crate) mod tests {
         assert!(!dir.join("investigations/r.md").exists());
         assert!(!dir.join("investigations/missing.md").exists());
         assert!(dir.join("target/x").exists());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_tasks_branch_is_named_from_its_number_and_title() {
+        assert_eq!(branch_name_for(12, "Fix save"), "task-12-fix-save");
+        assert_eq!(
+            branch_name_for(3, "  --Fix: the `save` (again)!!  "),
+            "task-3-fix-the-save-again"
+        );
+        assert_eq!(branch_name_for(4, "a/b..c.lock"), "task-4-a-b-c-lock");
+        assert_eq!(branch_name_for(5, "Ünïcödé ok"), "task-5-n-c-d-ok");
+        // No ASCII letter or digit at all.
+        assert_eq!(branch_name_for(6, "Сохранение 😀"), "task-6");
+        assert_eq!(branch_name_for(7, ""), "task-7");
+        assert_eq!(branch_name_for(8, "-.-"), "task-8");
+        assert_eq!(branch_name_for(9, "2024 plan"), "task-9-2024-plan");
+        // At most so long, and no dash left at the end of what was cut.
+        let long = branch_name_for(10, &"abc ".repeat(40));
+        assert!(long.len() <= "task-10-".len() + BRANCH_SLUG, "{long}");
+        assert!(!long.ends_with('-'), "{long}");
+        assert_eq!(
+            branch_name_for(11, &format!("{} tail", "x".repeat(39))),
+            format!("task-11-{}", "x".repeat(39))
+        );
+    }
+
+    #[test]
+    fn every_tasks_branch_is_a_name_git_takes() {
+        let Some(dir) = temp_dir("branch-names") else {
+            return;
+        };
+        for (number, title) in [
+            (1, "Fix save"),
+            (2, "a/b..c.lock"),
+            (3, "@{-1}"),
+            (4, "-x"),
+            (5, "HEAD"),
+            (6, "Сохранение"),
+            (7, "~^:?*[\\ end."),
+            (8, &"Long title with words ".repeat(5)),
+        ] {
+            let name = branch_name_for(number, title);
+            assert!(
+                run_git(&dir, &["check-ref-format", "--branch", &name]),
+                "{title:?} gave {name:?}"
+            );
+        }
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_branch_is_made_and_switched_to_with_what_is_changed_carried_along() {
+        let Some(dir) = repo("create-branch", &[("a.txt", "one\n"), ("b.txt", "two\n")]) else {
+            return;
+        };
+        // Changed, staged and new, as they are on disk.
+        write(&dir.join("a.txt"), "one\r\nchanged\n");
+        write(&dir.join("b.txt"), "two\nstaged\n");
+        do_git(&dir, &["add", "b.txt"]);
+        write(&dir.join("new.txt"), "new\n");
+        create_branch(&dir, "task-1-fix-save").unwrap();
+        let after = status(&dir).unwrap().unwrap();
+        assert_eq!(after.branch.as_deref(), Some("task-1-fix-save"));
+        assert_eq!(fs::read(dir.join("a.txt")).unwrap(), b"one\r\nchanged\n");
+        assert_eq!(fs::read(dir.join("b.txt")).unwrap(), b"two\nstaged\n");
+        assert_eq!(fs::read(dir.join("new.txt")).unwrap(), b"new\n");
+        assert_eq!(
+            listed(&after, &dir),
+            [
+                ("a.txt", None, Some(Change::Modified)),
+                ("b.txt", Some(Change::Modified), None),
+                ("new.txt", None, Some(Change::Untracked)),
+            ]
+        );
+        // A name that is there is refused, as git says it; nothing moves.
+        let error = create_branch(&dir, "main").unwrap_err().to_string();
+        assert!(error.contains("already exists"), "{error}");
+        let still = status(&dir).unwrap().unwrap();
+        assert_eq!(still.branch.as_deref(), Some("task-1-fix-save"));
+        // So is one taken for an option, or one git does not take.
+        assert!(create_branch(&dir, "-x").is_err());
+        assert!(create_branch(&dir, "").is_err());
+        assert!(create_branch(&dir, "a..b").is_err());
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_branch_is_made_before_the_first_commit_too_but_not_outside_a_repository() {
+        let Some(dir) = empty_repo("create-branch-unborn") else {
+            return;
+        };
+        create_branch(&dir, "task-2").unwrap();
+        assert_eq!(
+            status(&dir).unwrap().unwrap().branch.as_deref(),
+            Some("task-2")
+        );
+        fs::remove_dir_all(&dir).unwrap();
+        let Some(dir) = temp_dir("create-branch-nowhere") else {
+            return;
+        };
+        let error = create_branch(&dir, "task-3").unwrap_err().to_string();
+        assert!(error.contains("not a git repository"), "{error}");
         fs::remove_dir_all(&dir).unwrap();
     }
 }

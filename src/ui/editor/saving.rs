@@ -122,6 +122,10 @@ impl Editor {
     /// Saves the file being shown now. Asks first if the file has been
     /// changed on disk by something else since it was read.
     pub fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // A task's summary or description being edited is what is saved.
+        if self.save_issue_in_active(cx) {
+            return;
+        }
         if let Some(id) = self.file().map(|file| file.id) {
             let write = Write {
                 overwrite: false,
@@ -442,6 +446,10 @@ impl Editor {
     /// Closes the tab being shown in the active pane; see
     /// [`Editor::close_tab`].
     pub fn close_shown(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // Closing would drop what is typed in a task's field.
+        if self.keeps_issue_draft(window, cx) {
+            return;
+        }
         let pane = &self.panes[self.active_pane];
         if let Some(id) = pane.tab().map(|tab| tab.file) {
             self.close_tab(pane.id, id, window, cx);

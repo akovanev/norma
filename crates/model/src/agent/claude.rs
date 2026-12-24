@@ -909,6 +909,11 @@ fn command(options: &Options) -> io::Result<Command> {
     if options.no_session {
         command.arg("--no-session-persistence");
     }
+    // The project's other folders, those that are there: before
+    // `--agents`, which stays the last flag.
+    for other in super::existing(&options.also, options.folder.as_deref()) {
+        command.arg("--add-dir").arg(other);
+    }
     let agents = if options.reviewer {
         Some(crate::review::claude_agents(options.agents.as_deref()))
     } else {
@@ -1862,6 +1867,47 @@ mod tests {
             arguments[at + 1],
             r#"{"norma-look":{"description":"d","prompt":"p"}}"#
         );
+    }
+
+    /// The project's other folders are directories more, those that are
+    /// there, before the subagents.
+    #[test]
+    fn the_projects_other_folders_are_directories_more() {
+        let dir = std::env::temp_dir().join(format!("norma-claude-also-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (own, other, third) = (dir.join("own"), dir.join("öther"), dir.join("third"));
+        for folder in [&own, &other, &third] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        let mut options = Options::new(Provider::Claude);
+        options.program = Some(("claude".to_string(), Vec::new()));
+        options.folder = Some(own.clone());
+        options.agents = Some("{}".to_string());
+        // Its own folder, one that is not there and one named twice are
+        // not given.
+        options.also = vec![
+            other.clone(),
+            own.clone(),
+            dir.join("gone"),
+            third.clone(),
+            other.clone(),
+        ];
+        let command = command(&options).unwrap();
+        let arguments: Vec<_> = command.get_args().map(|it| it.to_string_lossy()).collect();
+        let given: Vec<_> = (0..arguments.len())
+            .filter(|&at| arguments[at] == "--add-dir")
+            .map(|at| arguments[at + 1].to_string())
+            .collect();
+        assert_eq!(given, [other.to_string_lossy(), third.to_string_lossy()]);
+        let agents = arguments.iter().position(|it| it == "--agents").unwrap();
+        assert_eq!(agents + 2, arguments.len(), "{arguments:?}");
+        assert!(arguments.iter().rposition(|it| it == "--add-dir").unwrap() < agents);
+
+        // With none, nothing is added.
+        options.also.clear();
+        let alone = super::command(&options).unwrap();
+        assert!(!alone.get_args().any(|it| it == "--add-dir"));
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

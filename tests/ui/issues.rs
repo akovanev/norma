@@ -1,25 +1,24 @@
-//! The sidebar's Tasks (issues in the code): making them, their status,
-//! the context menu, and keeping them for what is open; and a task in a
-//! tab of the editor, its summary and its description folded away.
+//! The tasks (issues in the code), in the left panel under the switch's
+//! Tasks (`Ui::show_tasks`): making them, their status, the context menu,
+//! and keeping them for what is open; and a task in a tab of the editor,
+//! its summary and its description folded away.
 
 use norma::ui::{
     editor::issue_view::{IssuePart, IssueRequest},
     issues_view::IssueFor,
     layout::{
-        MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT, issue_fold_center_x, issue_mark_center_x,
-        issue_row_center_y, issues_add_center, issues_new_epic_center, issues_sort_center,
-        nested_issue_mark_center_x, sidebar_switch_center, subtask_mark_center_x,
+        SESSIONS_WIDTH, issue_fold_center_x, issue_mark_center_x, issues_add_center,
+        issues_new_epic_center, issues_sort_center, nested_issue_mark_center_x,
+        subtask_mark_center_x,
     },
-    sidebar::SidebarView,
+    tasks_pane::LeftList,
 };
 
-use crate::harness::{EDITOR_LEFT, SIDEBAR_LEFT, Ui, WINDOW_WIDTH, has_git, shortcut};
+use crate::harness::{TASKS_LEFT, TASKS_RIGHT, Ui, has_git, shortcut};
 
-/// Where to click the fourth button of the switch, Issues.
-const SHOW_ISSUES: (f32, f32) = (
-    SIDEBAR_LEFT + sidebar_switch_center(3),
-    MENU_BAR_CENTER_Y * 2. + SIDEBAR_SWITCH_HEIGHT / 2.,
-);
+/// The left edge of the editor: the tasks are in the left panel, which is
+/// shown, and the sidebar at the right hidden (`Ui::show_tasks`).
+const EDITOR_LEFT: f32 = crate::harness::EDITOR_LEFT + SESSIONS_WIDTH;
 
 fn rows(ui: &mut Ui) -> Vec<String> {
     ui.sidebar(|sidebar, _, _| sidebar.issue_rows())
@@ -33,12 +32,8 @@ fn read(ui: &mut Ui) {
 }
 
 fn click_add(ui: &mut Ui) {
-    let (x, y) = issues_add_center(WINDOW_WIDTH, true);
+    let (x, y) = issues_add_center(TASKS_RIGHT, ui.tasks_top());
     ui.click(x, y);
-}
-
-fn row_y(index: usize) -> f32 {
-    issue_row_center_y(index, true)
 }
 
 fn new_issue(ui: &mut Ui, title: &str) {
@@ -56,14 +51,16 @@ pub fn keeping_issues() {
     let root = ui.project();
     let docs = ui.docs();
 
-    // With nothing open there is nowhere to keep them, and + does nothing.
-    ui.click(SHOW_ISSUES.0, SHOW_ISSUES.1);
+    // With nothing open they are No project's, kept apart from any
+    // project's.
+    ui.show_tasks();
     assert_eq!(
-        ui.sidebar(|sidebar, _, _| sidebar.view()),
-        SidebarView::Issues
+        ui.workspace(|workspace, _, _| workspace.left_list()),
+        LeftList::Tasks
     );
-    click_add(&mut ui);
-    assert!(ui.sidebar(|sidebar, _, _| sidebar.issue_input().is_none()));
+    read(&mut ui);
+    new_issue(&mut ui, "Loose");
+    assert_eq!(rows(&mut ui), ["#1 [Not started] Loose"]);
     ui.screenshot("nothing-open");
 
     ui.open_folders(&[&root]);
@@ -100,7 +97,7 @@ pub fn keeping_issues() {
     assert_eq!(rows(&mut ui).len(), 2);
 
     // A click on a row selects it.
-    ui.click(SIDEBAR_LEFT + 120., row_y(1));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(1));
     assert_eq!(
         ui.sidebar(|sidebar, _, _| sidebar.selected_issue()),
         Some("#1".to_string())
@@ -108,8 +105,8 @@ pub fn keeping_issues() {
 
     // A click on the mark moves it on: in progress, then done, which goes
     // after those with something left to do.
-    let mark = SIDEBAR_LEFT + issue_mark_center_x();
-    ui.click(mark, row_y(0));
+    let mark = TASKS_LEFT + issue_mark_center_x();
+    ui.click(mark, ui.task_row_y(0));
     assert_eq!(
         rows(&mut ui),
         ["#2 [In progress] Second", "#1 [Not started] First task"]
@@ -119,7 +116,7 @@ pub fn keeping_issues() {
         ui.sidebar(|sidebar, _, _| sidebar.selected_issue()),
         Some("#1".to_string())
     );
-    ui.click(mark, row_y(0));
+    ui.click(mark, ui.task_row_y(0));
     assert_eq!(
         rows(&mut ui),
         ["#1 [Not started] First task", "#2 [Done] Second"]
@@ -127,7 +124,7 @@ pub fn keeping_issues() {
     assert_eq!(ui.sidebar(|sidebar, _, _| sidebar.issue_count()), 1);
 
     // The context menu: the statuses, Rename and Delete.
-    let at = (SIDEBAR_LEFT + 120., row_y(0));
+    let at = (TASKS_LEFT + 120., ui.task_row_y(0));
     ui.right_click(at.0, at.1);
     assert_eq!(
         ui.context_menu(),
@@ -140,7 +137,8 @@ pub fn keeping_issues() {
             "Rename…",
             "Delete",
             "-",
-            "New Subtask…"
+            "New Subtask…",
+            "New Chat from Task"
         ])
     );
     ui.screenshot("menu");
@@ -165,7 +163,7 @@ pub fn keeping_issues() {
         ["#1 [In progress] First task renamed", "#2 [Done] Second"]
     );
     // Closed, from the menu of the second row.
-    let second = (SIDEBAR_LEFT + 120., row_y(1));
+    let second = (TASKS_LEFT + 120., ui.task_row_y(1));
     ui.right_click(second.0, second.1);
     ui.click_context_item(second, 3, 0);
     assert_eq!(
@@ -196,42 +194,27 @@ pub fn keeping_issues() {
     read(&mut ui);
     assert_eq!(rows(&mut ui), ["#1 [In progress] First task renamed"]);
 
-    // A folder added changes what is open without leaving it: the issues
-    // go with it, copied to what is open now.
+    // A folder added is the project's: what is open is not left, and the
+    // issues stay where they are kept, the project's.
     ui.workspace(|workspace, window, cx| workspace.add_folders(vec![docs.clone()], window, cx));
     read(&mut ui);
     assert_eq!(rows(&mut ui), ["#1 [In progress] First task renamed"]);
     new_issue(&mut ui, "Both");
-    assert_eq!(
-        rows(&mut ui),
-        [
-            "#2 [Not started] Both",
-            "#1 [In progress] First task renamed"
-        ]
-    );
-    // Kept for the two folders together, which have them when opened.
+    let both = [
+        "#2 [Not started] Both",
+        "#1 [In progress] First task renamed",
+    ];
+    assert_eq!(rows(&mut ui), both);
+    // The other folder alone is a project of its own, and the two
+    // together are the first project, which has them.
     ui.open_folders(&[&docs]);
     read(&mut ui);
     assert!(rows(&mut ui).is_empty());
     ui.open_folders(&[&root, &docs]);
     read(&mut ui);
-    assert_eq!(
-        rows(&mut ui),
-        [
-            "#2 [Not started] Both",
-            "#1 [In progress] First task renamed"
-        ]
-    );
-    // The folder alone still has what it had.
-    ui.open_folders(&[&root]);
-    read(&mut ui);
-    assert_eq!(rows(&mut ui), ["#1 [In progress] First task renamed"]);
+    assert_eq!(rows(&mut ui), both);
 
-    // A folder removed leaves what the folders together had behind: it
-    // is not carried over to the one that is left.
-    ui.open_folders(&[&root, &docs]);
-    read(&mut ui);
-    assert_eq!(rows(&mut ui).len(), 2);
+    // A folder removed is the project's no more, and the issues stay.
     ui.workspace(|workspace, _, cx| {
         workspace.sidebar().update(cx, |sidebar, cx| {
             let root = sidebar
@@ -245,7 +228,17 @@ pub fn keeping_issues() {
         });
     });
     read(&mut ui);
-    assert_eq!(rows(&mut ui), ["#1 [In progress] First task renamed"]);
+    assert_eq!(rows(&mut ui), both);
+    ui.open_folders(&[&docs]);
+    read(&mut ui);
+    ui.open_folders(&[&root]);
+    read(&mut ui);
+    assert_eq!(rows(&mut ui), both);
+
+    // No project's are its own, as they were.
+    ui.workspace(|workspace, window, cx| workspace.switch_project(None, window, cx));
+    read(&mut ui);
+    assert_eq!(rows(&mut ui), ["#1 [Not started] Loose"]);
 }
 
 /// What the tab of the task shown shows, once it has been made.
@@ -328,7 +321,7 @@ pub fn issue_tabs() {
     let root = ui.project();
     let docs = ui.docs();
     ui.open_folders(&[&root]);
-    ui.click(SHOW_ISSUES.0, SHOW_ISSUES.1);
+    ui.show_tasks();
     read(&mut ui);
     new_issue(&mut ui, "First task");
     new_issue(&mut ui, "Second");
@@ -343,7 +336,7 @@ pub fn issue_tabs() {
     assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
 
     // A click on a row opens the task in a tab, and shows the editor.
-    ui.click(SIDEBAR_LEFT + 120., row_y(1));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(1));
     assert_eq!(ui.tab_titles(), ["#1 First task"]);
     assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     // The assistant hidden again, for the room.
@@ -647,16 +640,16 @@ pub fn issue_tabs() {
     assert!(ui.tab_titles().is_empty());
     // Opened again, it starts as a tab does: nothing edited, the
     // description folded away.
-    ui.click(SIDEBAR_LEFT + 120., row_y(1));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(1));
     assert_eq!(editing(&mut ui), None);
     assert_eq!(description_open(&mut ui), Some(false));
 
     // Another task opens a tab of its own; the first, clicked again,
     // shows the tab it has.
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     assert_eq!(ui.tab_titles(), ["#1 First task", "#2 Second"]);
     assert_eq!(shown(&mut ui).as_deref(), Some("#2 [Not started] Second"));
-    ui.click(SIDEBAR_LEFT + 120., row_y(1));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(1));
     assert_eq!(ui.tab_titles(), ["#1 First task", "#2 Second"]);
     assert_eq!(
         shown(&mut ui).as_deref(),
@@ -665,10 +658,10 @@ pub fn issue_tabs() {
 
     // The status moved on in the list is the tab's; moved on in the tab,
     // the list's. Each change is a later one.
-    let mark = SIDEBAR_LEFT + issue_mark_center_x();
+    let mark = TASKS_LEFT + issue_mark_center_x();
     let before = updated(&mut ui);
     tick();
-    ui.click(mark, row_y(1));
+    ui.click(mark, ui.task_row_y(1));
     assert_eq!(
         shown(&mut ui).as_deref(),
         Some("#1 [In progress] First task")
@@ -684,7 +677,7 @@ pub fn issue_tabs() {
     assert_eq!(shown(&mut ui).as_deref(), Some("#1 [Done] First task"));
     assert!(updated(&mut ui) > before);
     // A rename from the list's menu is the tab's title.
-    let at = (SIDEBAR_LEFT + 120., row_y(1));
+    let at = (TASKS_LEFT + 120., ui.task_row_y(1));
     let before = updated(&mut ui);
     tick();
     ui.right_click(at.0, at.1);
@@ -696,7 +689,7 @@ pub fn issue_tabs() {
     ui.screenshot("followed");
 
     // Deleted, its tab closes, with what was being typed in it.
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     click_head(&mut ui, "summary-edit");
     ui.type_text("lost");
     let second = ui.sidebar(|sidebar, _, _| sidebar.issue_id(0)).unwrap();
@@ -712,11 +705,11 @@ pub fn issue_tabs() {
     ui.open_folders(&[&docs]);
     read(&mut ui);
     assert!(ui.tab_titles().is_empty());
-    // Opened again, the summary and the description are read back from
-    // where they are kept.
-    ui.open_folders(&[&root]);
+    // Opened again (the project's folders, the one added too), the
+    // summary and the description are read back from where they are kept.
+    ui.open_folders(&[&root, &docs]);
     read(&mut ui);
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     assert_eq!(
         shown(&mut ui).as_deref(),
         Some("#1 [Done] First task renamed")
@@ -742,7 +735,7 @@ fn menu(ui: &mut Ui) -> Option<Vec<String>> {
 }
 
 fn new_epic(ui: &mut Ui, name: &str) {
-    let (x, y) = issues_new_epic_center(WINDOW_WIDTH, true);
+    let (x, y) = issues_new_epic_center(TASKS_RIGHT, ui.tasks_top());
     ui.click(x, y);
     assert_eq!(
         ui.sidebar(|sidebar, _, _| sidebar.issue_input().map(|input| input.purpose.clone())),
@@ -754,16 +747,28 @@ fn new_epic(ui: &mut Ui, name: &str) {
 
 /// Opens the menu of the order of the epics; where it was opened.
 fn open_sort(ui: &mut Ui) -> (f32, f32) {
-    let at = issues_sort_center(WINDOW_WIDTH, true);
+    let at = issues_sort_center(TASKS_RIGHT, ui.tasks_top());
     ui.click(at.0, at.1);
     at
 }
 
 /// Right-clicks the row at `index`; where it was clicked.
 fn row_menu(ui: &mut Ui, index: usize) -> (f32, f32) {
-    let at = (SIDEBAR_LEFT + 120., row_y(index));
+    let at = (TASKS_LEFT + 120., ui.task_row_y(index));
     ui.right_click(at.0, at.1);
-    at
+    snapped(ui, at)
+}
+
+/// Where the menu just opened at `at` is drawn from, as the items are
+/// clicked: moved up as far as it runs past the window's bottom, less
+/// the margin it keeps (its border and padding, 29 a row, 9 a line).
+fn snapped(ui: &mut Ui, at: (f32, f32)) -> (f32, f32) {
+    let labels = ui.context_menu().unwrap_or_default();
+    let lines = labels.iter().filter(|label| **label == "-").count();
+    let rows = labels.len() - lines;
+    let height = 10. + 29. * rows as f32 + 9. * lines as f32;
+    let over = at.1 + height - (crate::harness::WINDOW_HEIGHT - 4.);
+    (at.0, at.1 - over.max(0.))
 }
 
 /// The place of the row that says `line` exactly.
@@ -781,7 +786,7 @@ pub fn epics() {
     let root = ui.project();
     let docs = ui.docs();
     ui.open_folders(&[&root]);
-    ui.click(SHOW_ISSUES.0, SHOW_ISSUES.1);
+    ui.show_tasks();
     read(&mut ui);
 
     // With no epic the list is as it always was: the tasks alone.
@@ -835,14 +840,14 @@ pub fn epics() {
     );
     ui.key("escape");
     // The mark of a task under an epic still moves it on.
-    ui.click(SIDEBAR_LEFT + nested_issue_mark_center_x(), row_y(1));
-    ui.click(SIDEBAR_LEFT + nested_issue_mark_center_x(), row_y(1));
+    ui.click(TASKS_LEFT + nested_issue_mark_center_x(), ui.task_row_y(1));
+    ui.click(TASKS_LEFT + nested_issue_mark_center_x(), ui.task_row_y(1));
     assert_eq!(tree(&mut ui)[..2], ["v Beta 1/1", "  #3 [Done] In beta"]);
 
     // A click on an epic shuts it; another opens it.
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     assert_eq!(tree(&mut ui)[..2], ["> Beta 1/1", "No epic"]);
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     assert_eq!(tree(&mut ui)[..2], ["v Beta 1/1", "  #3 [Done] In beta"]);
 
     // A second epic, made later, whose name comes first, capitals aside.
@@ -924,7 +929,8 @@ pub fn epics() {
                 "Rename…",
                 "Delete",
                 "-",
-                "New Subtask…"
+                "New Subtask…",
+                "New Chat from Task"
             ]
             .map(String::from)
             .to_vec()
@@ -963,11 +969,12 @@ pub fn epics() {
     );
 
     // Or dragged onto an epic.
-    let from = (
-        SIDEBAR_LEFT + 120.,
-        row_y(row_of(&mut ui, "  #3 [Done] In beta")),
+    let (from_row, to_row) = (
+        row_of(&mut ui, "  #3 [Done] In beta"),
+        row_of(&mut ui, "v Beta"),
     );
-    let to = (SIDEBAR_LEFT + 120., row_y(row_of(&mut ui, "v Beta")));
+    let from = (TASKS_LEFT + 120., ui.task_row_y(from_row));
+    let to = (TASKS_LEFT + 120., ui.task_row_y(to_row));
     ui.drag(from, to);
     assert_eq!(
         tree(&mut ui)[2..4],
@@ -1008,7 +1015,7 @@ pub fn epics() {
     ui.key("escape");
 
     // The task's tab says its epic, and follows a move and a rename.
-    ui.click(SIDEBAR_LEFT + 120., row_y(1));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(1));
     assert_eq!(ui.tab_titles(), ["#2 Loose two"]);
     let epic_shown = |ui: &mut Ui| ui.editor(|editor, _, _| editor.issue_epic_shown());
     assert_eq!(epic_shown(&mut ui).as_deref(), Some("alpha two"));
@@ -1063,7 +1070,7 @@ pub fn epics() {
     ui.screenshot("archived");
     // A task of it selected, then the archived hidden: + makes a task in
     // none, not in an epic out of sight.
-    ui.click(SIDEBAR_LEFT + 120., row_y(1));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(1));
     let at = open_sort(&mut ui);
     ui.click_context_item(at, 4, 1);
     click_add(&mut ui);
@@ -1128,8 +1135,8 @@ pub fn epics() {
     read(&mut ui);
     assert_eq!(tree(&mut ui), removed);
 
-    // Kept nowhere, the same goes with a folder added, but not with one
-    // removed.
+    // Kept nowhere, the same goes with a folder added or removed: the
+    // project is the same.
     ui.workspace(|workspace, _, cx| workspace.use_issues(None, cx));
     ui.open_folders(&[&root]);
     read(&mut ui);
@@ -1154,7 +1161,7 @@ pub fn epics() {
         });
     });
     read(&mut ui);
-    assert!(tree(&mut ui).is_empty());
+    assert_eq!(tree(&mut ui), held);
 }
 
 /// The rows of the subtasks the tab of the task shown shows, once made.
@@ -1184,7 +1191,7 @@ pub fn subtasks() {
     let root = ui.project();
     let docs = ui.docs();
     ui.open_folders(&[&root]);
-    ui.click(SHOW_ISSUES.0, SHOW_ISSUES.1);
+    ui.show_tasks();
     read(&mut ui);
     new_issue(&mut ui, "Parent");
     new_issue(&mut ui, "Other");
@@ -1195,7 +1202,7 @@ pub fn subtasks() {
 
     // The tab of a task has a section of its subtasks, none yet: its
     // heading alone, with Add. What the tab shows otherwise is as before.
-    ui.click(SIDEBAR_LEFT + 120., row_y(1));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(1));
     assert_eq!(shown(&mut ui).as_deref(), Some("#1 [Not started] Parent"));
     wait_for_subtasks(&mut ui, &[]);
     assert_eq!(progress_words(&mut ui).as_deref(), Some(""));
@@ -1252,7 +1259,15 @@ pub fn subtasks() {
     let at = row_menu(&mut ui, 1);
     assert_eq!(
         menu(&mut ui).unwrap()[4..],
-        ["-", "Rename…", "Delete", "-", "New Subtask…"].map(String::from)
+        [
+            "-",
+            "Rename…",
+            "Delete",
+            "-",
+            "New Subtask…",
+            "New Chat from Task"
+        ]
+        .map(String::from)
     );
     ui.click_context_item(at, 6, 2);
     assert_eq!(
@@ -1275,11 +1290,11 @@ pub fn subtasks() {
         &mut ui,
         &["#3 [Not started] Wire it", "#4 [Not started] Test it"],
     );
-    // The count on the switch is of tasks, not of their subtasks.
+    // The count on the rail's button is of tasks, not of their subtasks.
     assert_eq!(ui.sidebar(|sidebar, _, _| sidebar.issue_count()), 2);
 
-    // A subtask's menu: its statuses, Rename and Delete; it is not moved
-    // alone, and has no subtasks.
+    // A subtask's menu: its statuses, Rename, Delete and New Chat from
+    // Task; it is not moved alone, and has no subtasks.
     let at = row_menu(&mut ui, 2);
     assert_eq!(
         menu(&mut ui),
@@ -1291,7 +1306,9 @@ pub fn subtasks() {
                 "Closed",
                 "-",
                 "Rename…",
-                "Delete"
+                "Delete",
+                "-",
+                "New Chat from Task"
             ]
             .map(String::from)
             .to_vec()
@@ -1309,8 +1326,8 @@ pub fn subtasks() {
 
     // Its mark in the tree moves it on; the tab of its task shows it, and
     // how they stand.
-    let mark = SIDEBAR_LEFT + subtask_mark_center_x(false);
-    ui.click(mark, row_y(2));
+    let mark = TASKS_LEFT + subtask_mark_center_x(false);
+    ui.click(mark, ui.task_row_y(2));
     assert_eq!(tree(&mut ui)[2], "  #3 [In progress] Wire it up");
     wait_for_subtasks(
         &mut ui,
@@ -1420,8 +1437,8 @@ pub fn subtasks() {
     // The chevron of the task folds its subtasks away, and lists them
     // again, without opening the task.
     ui.sidebar(|sidebar, _, cx| sidebar.reveal_issue(&parent, cx));
-    let fold = issue_fold_center_x(WINDOW_WIDTH);
-    ui.click(fold, row_y(1));
+    let fold = issue_fold_center_x(TASKS_RIGHT);
+    ui.click(fold, ui.task_row_y(1));
     assert_eq!(
         tree(&mut ui),
         [
@@ -1429,7 +1446,7 @@ pub fn subtasks() {
             "#1 [Not started] Parent task > 1/2"
         ]
     );
-    ui.click(fold, row_y(1));
+    ui.click(fold, ui.task_row_y(1));
     assert_eq!(tree(&mut ui).len(), 4);
     assert_eq!(ui.tab_titles(), ["#1 Parent task", "#3 Wire it up"]);
     ui.screenshot("tree-opened");
@@ -1457,12 +1474,12 @@ pub fn subtasks() {
             .as_deref(),
         Some("Beta")
     );
-    let from = (SIDEBAR_LEFT + 120., row_y(2));
-    let to = (SIDEBAR_LEFT + 120., row_y(4));
+    let from = (TASKS_LEFT + 120., ui.task_row_y(2));
+    let to = (TASKS_LEFT + 120., ui.task_row_y(4));
     ui.drag(from, to);
     assert_eq!(tree(&mut ui), in_beta);
     // Its mark, under an epic's task.
-    ui.click(SIDEBAR_LEFT + subtask_mark_center_x(true), row_y(2));
+    ui.click(TASKS_LEFT + subtask_mark_center_x(true), ui.task_row_y(2));
     assert_eq!(tree(&mut ui)[2], "    #3 [Done] Wire it up");
     assert_eq!(tree(&mut ui)[1], "  #1 [Not started] Parent task v 2/2");
     // The epic removed, the subtasks are in none with their task.
@@ -1484,17 +1501,17 @@ pub fn subtasks() {
         "#1 [Not started] Parent task > 2/2",
     ];
     assert_eq!(tree(&mut ui), kept);
-    ui.click(fold, row_y(2));
+    ui.click(fold, ui.task_row_y(2));
     assert_eq!(
         tree(&mut ui)[3..],
         ["  #3 [Done] Wire it up", "  #4 [Done] Test it"].map(String::from)
     );
-    ui.click(SIDEBAR_LEFT + 120., row_y(2));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(2));
     wait_for_subtasks(&mut ui, &["#3 [Done] Wire it up", "#4 [Done] Test it"]);
 
     // Deleted, a task takes its subtasks along, and their tabs; the
     // question says how many.
-    ui.click(SIDEBAR_LEFT + 120., row_y(3));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(3));
     assert_eq!(ui.tab_titles(), ["#1 Parent task", "#3 Wire it up"]);
     assert_eq!(
         ui.sidebar(|sidebar, _, _| sidebar.delete_question(&three)),
@@ -1579,7 +1596,7 @@ pub fn discussions() {
     let root = ui.project();
     let docs = ui.docs();
     ui.open_folders(&[&root]);
-    ui.click(SHOW_ISSUES.0, SHOW_ISSUES.1);
+    ui.show_tasks();
     read(&mut ui);
     new_issue(&mut ui, "Parent");
     let parent = ui.sidebar(|sidebar, _, _| sidebar.issue_id_of(1)).unwrap();
@@ -1587,7 +1604,7 @@ pub fn discussions() {
     // The tab of a task has its discussion last, none yet: its heading,
     // with Add note, and a note under it. What the tab shows otherwise is
     // as before.
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     wait_for_discussion(&mut ui, &[]);
     assert_eq!(discussion_note(&mut ui).as_deref(), Some("No notes yet."));
     assert_eq!(
@@ -1721,13 +1738,13 @@ pub fn discussions() {
     // back; and after something else was opened too.
     ui.editor(|editor, window, cx| editor.close_all(window, cx));
     assert!(!ui.sidebar(|sidebar, _, _| sidebar.thread_at_hand(1)));
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     wait_for_discussion(&mut ui, &three);
     ui.open_folders(&[&docs]);
     read(&mut ui);
     ui.open_folders(&[&root]);
     read(&mut ui);
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     wait_for_discussion(&mut ui, &three);
 
     // A subtask has a discussion of its own. Emptied, its file goes; a
@@ -1766,7 +1783,7 @@ pub fn discussions() {
     let parent_file = thread_file(&store, &parent);
     let garbage = "{\"entries\": [{\"kind\": \"poll\"}]";
     std::fs::write(&parent_file, garbage).unwrap();
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     ui.wait_until("the discussion to be read", |ui| {
         discussion_note(ui).as_deref() == Some("The discussion could not be read.")
     });
@@ -1814,7 +1831,7 @@ fn click_said(ui: &mut Ui, label: &str) {
 /// `wanted`; then shows the assistant again.
 fn discussion_of_row(ui: &mut Ui, index: usize, wanted: &[&str]) {
     ui.toggle_assistant();
-    ui.click(SIDEBAR_LEFT + 120., row_y(index));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(index));
     wait_for_discussion(ui, wanted);
     ui.toggle_assistant();
 }
@@ -1827,7 +1844,7 @@ pub fn from_the_assistant() {
     ui.workspace(|workspace, _, cx| workspace.use_issues(Some(store.clone()), cx));
     let root = ui.project();
     ui.open_folders(&[&root]);
-    ui.click(SHOW_ISSUES.0, SHOW_ISSUES.1);
+    ui.show_tasks();
     read(&mut ui);
     ui.toggle_assistant();
     let answer = |block: &str, text: &str| Event::Said {
@@ -1969,8 +1986,8 @@ pub fn from_the_assistant() {
         Some(4)
     );
 
-    // A note being edited stays while the discussion is read again, as a
-    // folder is added.
+    // A note being edited stays as a folder is added, which leaves the
+    // project and its discussions as they are.
     click_head(&mut ui, "discussion-add");
     ui.type_text("mine");
     click_head(&mut ui, "discussion-save");
@@ -1982,7 +1999,7 @@ pub fn from_the_assistant() {
     let docs = ui.docs();
     ui.workspace(|workspace, window, cx| workspace.add_folders(vec![docs], window, cx));
     read(&mut ui);
-    ui.wait_until("the discussion to be read again", |ui| {
+    ui.wait_until("the discussion with the note", |ui| {
         discussion(ui).is_some_and(|rows| rows.len() == 5)
     });
     assert_eq!(editing(&mut ui).as_deref(), Some("mine too"));
@@ -2105,8 +2122,8 @@ pub fn drafted_from_the_chat() {
     };
     let refusal = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.refusal());
 
-    // Nothing said, nothing to draft from; nothing open, nowhere to keep
-    // a task.
+    // Nothing said, nothing to draft from. In No project there are tasks
+    // too: what refuses then is that no Claude Code is set up here.
     ui.key(create_task_keys());
     ui.draw();
     assert_eq!(draft_card(&mut ui), None);
@@ -2118,15 +2135,16 @@ pub fn drafted_from_the_chat() {
     ui.key(create_task_keys());
     ui.draw();
     assert_eq!(draft_card(&mut ui), None);
-    assert_eq!(
-        refusal(&mut ui).as_deref(),
-        Some("Open a folder first: tasks are kept for what is open.")
+    assert!(
+        refusal(&mut ui).is_some_and(|refusal| refusal.starts_with("Claude Code is not installed")),
+        "{:?}",
+        refusal(&mut ui)
     );
 
     let root = ui.project();
     ui.open_folders(&[&root]);
     ui.toggle_assistant();
-    ui.click(SHOW_ISSUES.0, SHOW_ISSUES.1);
+    ui.show_tasks();
     read(&mut ui);
     ui.toggle_assistant();
     say(&mut ui);
@@ -2385,10 +2403,10 @@ pub fn branches_and_links() {
     ui.workspace(|workspace, _, cx| workspace.use_issues(Some(store.clone()), cx));
     let root = ui.project();
     ui.open_folders(&[&root]);
-    ui.click(SHOW_ISSUES.0, SHOW_ISSUES.1);
+    ui.show_tasks();
     read(&mut ui);
     new_issue(&mut ui, "Fix save");
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     assert_eq!(shown(&mut ui).as_deref(), Some("#1 [Not started] Fix save"));
 
     // The section is there, between the subtasks and the description:
@@ -2518,7 +2536,7 @@ pub fn branches_and_links() {
     // and the task keeps no branch.
     ui.git(&root, &["branch", "task-2-other"]);
     new_issue(&mut ui, "Other");
-    ui.click(SIDEBAR_LEFT + 120., row_y(0));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(0));
     assert_eq!(shown(&mut ui).as_deref(), Some("#2 [Not started] Other"));
     wait_for_branch(&mut ui, "No branch.");
     click_head(&mut ui, "branch-create");
@@ -2533,7 +2551,7 @@ pub fn branches_and_links() {
 
     // Back to the first. Find pull requests, with a stand-in for gh that
     // lists two, one linked already: the other is added, with its state.
-    ui.click(SIDEBAR_LEFT + 120., row_y(1));
+    ui.click(TASKS_LEFT + 120., ui.task_row_y(1));
     assert_eq!(shown(&mut ui).as_deref(), Some("#1 [Not started] Fix save"));
     let second = "https://github.com/acme/app/pull/124";
     let listed = format!(

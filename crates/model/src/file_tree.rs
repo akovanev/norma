@@ -132,6 +132,12 @@ impl FileTree {
         &self.roots
     }
 
+    /// The id of the root folder `path`, if it is one.
+    pub fn root_of(&self, path: &Path) -> Option<RootId> {
+        let index = self.roots.iter().position(|root| root == path)?;
+        self.root_ids.get(index).copied()
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }
@@ -411,7 +417,7 @@ impl FileTree {
 
 /// What root folders are ordered by: the name as shown, capitals aside,
 /// then the whole path, so that two of one name keep an order.
-fn root_order(path: &Path) -> (String, &Path) {
+pub(crate) fn root_order(path: &Path) -> (String, &Path) {
     let name = path.file_name().unwrap_or(path.as_os_str());
     (name.to_string_lossy().to_lowercase(), path)
 }

@@ -1,5 +1,5 @@
-//! The profile: PROFILE, the last row of the list of sessions, under
-//! Agents, opens a sheet that says how each provider is on this machine.
+//! The profile: a section of Setup (the last row of the list of
+//! sessions, under Agents) that says how each provider is on this machine.
 //! `main.rs` asks the providers' own programs whether they are signed
 //! in; the UI test never does, and says it here (`set_signed`).
 
@@ -10,20 +10,16 @@ use norma::{
         presence::Presence,
         usage::{Limit, Usage},
     },
-    ui::assistant::{
-        AGENTS_BOTTOM, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT, ENTRY_LINE_HEIGHT,
-        ORCHESTRATION_ENTRY_HEIGHT, PROFILE_ENTRY_HEIGHT, Standing,
-    },
+    ui::assistant::{SetupSection, Standing},
 };
 
-use crate::harness::Ui;
+use crate::{
+    harness::Ui,
+    setup::{self, WINDOW},
+};
 
-/// The row of the profile, in a window 560 tall: the last of the list of
-/// sessions, over its padding.
-const ENTRY: (f32, f32) = (
-    60.,
-    560. - AGENTS_BOTTOM_PADDING - PROFILE_ENTRY_HEIGHT / 2.,
-);
+/// The row of Setup, in a window 560 tall.
+const ENTRY: (f32, f32) = (60., 560. - 14. - 28. / 2.);
 
 fn is_open(ui: &mut Ui) -> bool {
     ui.assistant(|assistant, _, _| assistant.profile_is_open())
@@ -37,12 +33,14 @@ fn rows(ui: &mut Ui) -> Vec<(Standing, String)> {
         .collect()
 }
 
-/// The row opens the sheet and puts it away, and the sheet says how each
-/// provider is: signed in and how, signed out, not installed.
+/// Setup's section opens the sheet, its row puts it away, and the sheet
+/// says how each provider is: signed in and how, signed out, not
+/// installed.
 pub fn profile_sheet() {
     let mut ui = Ui::as_started("profile");
+    assert_eq!(ENTRY, setup::row(WINDOW.1));
     assert!(!is_open(&mut ui));
-    ui.click(ENTRY.0, ENTRY.1);
+    setup::open(&mut ui, SetupSection::Profile, WINDOW);
     assert!(is_open(&mut ui));
     // Nothing was asked: nothing is known, and nothing is marked.
     assert_eq!(
@@ -131,7 +129,8 @@ pub fn profile_sheet() {
     assert!(ui.assistant(|assistant, _, _| assistant.signed_out(Provider::Codex)));
     assert!(!ui.assistant(|assistant, _, _| assistant.no_provider()));
 
-    // Escape puts it away, and the row does too.
+    // Escape puts it away; the row opens it again on the section shown
+    // last, and puts it away.
     ui.key("escape");
     assert!(!is_open(&mut ui));
     ui.click(ENTRY.0, ENTRY.1);
@@ -139,7 +138,10 @@ pub fn profile_sheet() {
     ui.click(ENTRY.0, ENTRY.1);
     assert!(!is_open(&mut ui));
 
-    // With no provider set up the row still opens it: it says so.
+    // With no provider set up the row opens it on the profile, whatever
+    // was shown last, and it says so; the other sections can't be shown.
+    setup::open(&mut ui, SetupSection::Servers, WINDOW);
+    ui.key("escape");
     ui.assistant(|assistant, _, cx| {
         for provider in [Provider::Claude, Provider::Codex] {
             assistant.set_presence(provider, Presence::Missing, cx);
@@ -156,6 +158,9 @@ pub fn profile_sheet() {
             (Standing::Missing, "Not running".to_string()),
         ]
     );
+    let (x, y) = norma::ui::assistant::setup_section_center(SetupSection::Servers, WINDOW);
+    ui.click(x, y);
+    assert!(is_open(&mut ui));
     ui.screenshot("none");
 }
 
@@ -171,23 +176,12 @@ pub fn sheets_follow_the_font_size() {
     ui.workspace(|workspace, _, cx| workspace.set_font_size(20, cx));
     ui.screenshot("welcome-20");
 
-    // ORCHESTRATION is the row above PROFILE: Agents' heading and a line
-    // are between.
-    ui.click(
-        60.,
-        HEIGHT
-            - AGENTS_BOTTOM
-            - AGENTS_HEADING_HEIGHT
-            - ENTRY_LINE_HEIGHT
-            - ORCHESTRATION_ENTRY_HEIGHT / 2.,
-    );
+    let window = (1400., HEIGHT);
+    setup::open(&mut ui, SetupSection::Orchestration, window);
     assert!(ui.assistant(|assistant, _, _| assistant.orchestration_rows().is_some()));
     ui.screenshot("orchestration-20");
 
-    ui.click(
-        ENTRY.0,
-        HEIGHT - AGENTS_BOTTOM_PADDING - PROFILE_ENTRY_HEIGHT / 2.,
-    );
+    setup::open(&mut ui, SetupSection::Profile, window);
     assert!(is_open(&mut ui));
     ui.screenshot("profile-20");
 

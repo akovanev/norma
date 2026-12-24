@@ -1,12 +1,12 @@
-//! The setup of the orchestrator: ORCHESTRATION, a row of the list of
-//! sessions under MCP SERVERS, opens a sheet over the assistant that
+//! The setup of the orchestrator: Orchestration, a section of Setup (the
+//! last row of the list of sessions), shows a sheet in its popup that
 //! lists a default and a fallback model for each kind of work, chosen
 //! from a menu of Claude Code's and Ollama's models; how many tasks of
 //! each run at once; how much a model of Ollama's is given at once and
 //! how many minutes;
 //! Reset to defaults. What is chosen is kept in a file
 //! and read back; a model no longer there is said so; Escape puts the
-//! menu away, then the sheet; another conversation shown puts it away.
+//! menu away, then the sheet; another conversation shown leaves it open.
 //!
 //! Its Codex side says whether Codex is there and what it offers, and
 //! its models can be chosen for the places of the Norma side.
@@ -23,20 +23,20 @@ use norma::{
         orchestration::{Pick, Slot, Store, Which, Work},
     },
     ui::assistant::{
-        AGENTS_BOTTOM, AGENTS_HEADING_HEIGHT, AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH,
-        AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT, AT_ONCE_ROW_HEIGHT, CLAUDE_AGENT_ROW_HEIGHT,
-        ENTRY_LINE_HEIGHT, MENU_ROW_HEIGHT, MINUTES_WIDTH, ORCHESTRATION_COLUMNS_HEIGHT,
-        ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT,
-        RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH, SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
-        WORK_ROW_HEIGHT,
+        AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH, AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT,
+        AT_ONCE_ROW_HEIGHT, CLAUDE_AGENT_ROW_HEIGHT, MENU_ROW_HEIGHT, MINUTES_WIDTH,
+        ORCHESTRATION_COLUMNS_HEIGHT, ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT,
+        RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH, SetupSection, SheetSide, WORK_BUTTON_GAP,
+        WORK_BUTTON_WIDTH, WORK_ROW_HEIGHT,
     },
 };
 
 #[cfg(unix)]
 use crate::{
-    assistant::{PANEL_RIGHT, ollama, said},
+    assistant::{ollama, said},
     codex::CODEX,
     harness::Ui,
+    setup::{self, WINDOW},
 };
 
 /// Stands in for Claude Code as it answers `initialize`, with the models
@@ -50,11 +50,16 @@ while IFS= read -r line; do
 done
 "#;
 
-/// The window is 560 tall; the sheet starts under the row of tabs.
+/// Where the sheet is drawn in Setup's popup, in the window of the
+/// scenarios (900 by 560): its top and right edge.
 #[cfg(unix)]
-const SHEET_TOP: f32 = 58.;
+fn sheet_top() -> f32 {
+    setup::sheet(WINDOW).1
+}
 #[cfg(unix)]
-const WINDOW_HEIGHT: f32 = 560.;
+fn sheet_right() -> f32 {
+    setup::sheet(WINDOW).2
+}
 
 #[cfg(unix)]
 pub(crate) fn rows(ui: &mut Ui) -> Option<Vec<String>> {
@@ -75,12 +80,12 @@ fn at_once(ui: &mut Ui) -> Option<(u32, u32)> {
 #[cfg(unix)]
 pub(crate) fn place(work: Work, which: Which) -> (f32, f32) {
     let row = Work::ALL.iter().position(|it| *it == work).unwrap();
-    let y = SHEET_TOP
+    let y = sheet_top()
         + ORCHESTRATION_HEAD_HEIGHT
         + ORCHESTRATION_INTRO_HEIGHT
         + ORCHESTRATION_COLUMNS_HEIGHT
         + WORK_ROW_HEIGHT * (row as f32 + 0.5);
-    let fallback = PANEL_RIGHT - 12. - WORK_BUTTON_WIDTH / 2.;
+    let fallback = sheet_right() - 12. - WORK_BUTTON_WIDTH / 2.;
     let x = match which {
         Which::Default => fallback - WORK_BUTTON_WIDTH - WORK_BUTTON_GAP,
         Which::Fallback => fallback,
@@ -109,14 +114,14 @@ fn step(ui: &mut Ui, provider: Provider, more: bool) -> (f32, f32) {
         .iter()
         .position(|it| *it == provider)
         .unwrap();
-    let y = SHEET_TOP
+    let y = sheet_top()
         + ORCHESTRATION_HEAD_HEIGHT
         + ORCHESTRATION_INTRO_HEIGHT
         + ORCHESTRATION_COLUMNS_HEIGHT
         + WORK_ROW_HEIGHT * Work::ALL.len() as f32
         + AT_ONCE_HEADING_HEIGHT
         + AT_ONCE_ROW_HEIGHT * (row as f32 + 0.5);
-    let plus = PANEL_RIGHT - 12. - AT_ONCE_BUTTON_WIDTH / 2.;
+    let plus = sheet_right() - 12. - AT_ONCE_BUTTON_WIDTH / 2.;
     let x = if more {
         plus
     } else {
@@ -128,25 +133,30 @@ fn step(ui: &mut Ui, provider: Provider, more: bool) -> (f32, f32) {
 /// Where the sheet's rows end once it is scrolled to its end: in a
 /// window this short its last rows are out of view until then.
 #[cfg(unix)]
-const SHEET_BOTTOM: f32 = WINDOW_HEIGHT - 8.;
+fn sheet_bottom() -> f32 {
+    setup::sheet(WINDOW).3 - 8.
+}
 
 /// Scrolls the sheet to its end.
 #[cfg(unix)]
 fn scroll_to_end(ui: &mut Ui) {
-    ui.scroll(PANEL_RIGHT - 300., 300., 0., -600.);
+    ui.scroll(sheet_right() - 300., 300., 0., -600.);
 }
 
 /// The − or the + of the minutes a model of Ollama's is given, in the
 /// row over Reset to defaults, the sheet scrolled to its end.
 #[cfg(unix)]
 fn minutes_step(more: bool) -> (f32, f32) {
-    let plus = PANEL_RIGHT - 12. - AT_ONCE_BUTTON_WIDTH / 2.;
+    let plus = sheet_right() - 12. - AT_ONCE_BUTTON_WIDTH / 2.;
     let x = if more {
         plus
     } else {
         plus - AT_ONCE_BUTTON_WIDTH - MINUTES_WIDTH
     };
-    (x, SHEET_BOTTOM - RESET_ROW_HEIGHT - AT_ONCE_ROW_HEIGHT / 2.)
+    (
+        x,
+        sheet_bottom() - RESET_ROW_HEIGHT - AT_ONCE_ROW_HEIGHT / 2.,
+    )
 }
 
 #[cfg(unix)]
@@ -171,7 +181,7 @@ fn context(ui: &mut Ui) -> Option<Option<u32>> {
 /// Reset to defaults, the last thing of the sheet scrolled to its end.
 #[cfg(unix)]
 fn reset() -> (f32, f32) {
-    (PANEL_RIGHT - 300., SHEET_BOTTOM - 16.)
+    (setup::sheet(WINDOW).0 + 76., sheet_bottom() - 16.)
 }
 
 #[cfg(unix)]
@@ -204,18 +214,11 @@ pub fn set_up() {
         ui.assistant(|assistant, _, _| assistant.orchestration_loaded())
     });
 
-    // The row under MCP SERVERS and a line, at the bottom of the list of
-    // sessions, over the line and Agents, opens the sheet.
+    // Setup, the last row of the list of sessions, opens the popup, and
+    // its section Orchestration the sheet.
     ui.action(ToggleSessions);
     ui.screenshot("the-row");
-    ui.click(
-        60.,
-        WINDOW_HEIGHT
-            - AGENTS_BOTTOM
-            - AGENTS_HEADING_HEIGHT
-            - ENTRY_LINE_HEIGHT
-            - ORCHESTRATION_ENTRY_HEIGHT / 2.,
-    );
+    setup::open(&mut ui, SetupSection::Orchestration, WINDOW);
     ui.action(ToggleSessions);
     assert!(rows(&mut ui).is_some(), "the sheet is open");
     ui.wait_until("the models", |ui| {
@@ -285,8 +288,8 @@ pub fn set_up() {
     ui.click(x, y);
     assert!(menu(&mut ui).is_some());
     ui.click(
-        PANEL_RIGHT - 300.,
-        SHEET_TOP + ORCHESTRATION_HEAD_HEIGHT / 2.,
+        sheet_right() - 300.,
+        sheet_top() + ORCHESTRATION_HEAD_HEIGHT / 2.,
     );
     assert_eq!(menu(&mut ui), None);
     assert_eq!(rows(&mut ui).unwrap()[2], "Looking only · Fable 5.2 · none");
@@ -379,7 +382,7 @@ pub fn set_up() {
     assert_eq!(rows(&mut ui), None);
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
 
-    // Another conversation shown puts it away too; the setup stays. (A
+    // Another conversation shown leaves it open; the setup stays. (A
     // new chat over one in which nothing was said is the same one.)
     ui.assistant(|assistant, _, cx| {
         assistant.hear(
@@ -390,6 +393,8 @@ pub fn set_up() {
     ui.assistant(|assistant, _, cx| assistant.open_orchestration(cx));
     assert!(rows(&mut ui).is_some());
     ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    assert!(rows(&mut ui).is_some());
+    ui.assistant(|assistant, window, cx| assistant.close_setup(window, cx));
     assert_eq!(rows(&mut ui), None);
     assert!(
         ui.assistant(|assistant, _, _| assistant.orchestration_setup())
@@ -402,23 +407,25 @@ pub fn set_up() {
 /// left of its ×.
 #[cfg(unix)]
 fn side_button(side: SheetSide) -> (f32, f32) {
-    let codex = PANEL_RIGHT - 12. - 24. - 8. - SIDE_SWITCH_WIDTH / 2.;
+    let codex = sheet_right() - 12. - 24. - 8. - SIDE_SWITCH_WIDTH / 2.;
     let x = match side {
         SheetSide::Norma => codex - 2. * SIDE_SWITCH_WIDTH,
         SheetSide::Claude => codex - SIDE_SWITCH_WIDTH,
         SheetSide::Codex => codex,
     };
-    (x, SHEET_TOP + ORCHESTRATION_HEAD_HEIGHT / 2.)
+    (x, sheet_top() + ORCHESTRATION_HEAD_HEIGHT / 2.)
 }
 
 /// Where the Claude Code side's rows start: under the heading NORMA'S
 /// SUBAGENTS and the row of its On and Off.
 #[cfg(unix)]
-const CLAUDE_ROWS_TOP: f32 = SHEET_TOP
-    + ORCHESTRATION_HEAD_HEIGHT
-    + ORCHESTRATION_INTRO_HEIGHT
-    + AT_ONCE_HEADING_HEIGHT
-    + AT_ONCE_ROW_HEIGHT;
+fn claude_rows_top() -> f32 {
+    sheet_top()
+        + ORCHESTRATION_HEAD_HEIGHT
+        + ORCHESTRATION_INTRO_HEIGHT
+        + AT_ONCE_HEADING_HEIGHT
+        + AT_ONCE_ROW_HEIGHT
+}
 
 /// The Claude Code side of the sheet: Norma's subagents on the models of
 /// the Norma side, turned on and given to Claude Code as it is started;
@@ -507,8 +514,8 @@ pub fn claude_side() {
     // models, the chat model, or not given at all.
     let agent_button = |row: usize| {
         (
-            PANEL_RIGHT - 12. - WORK_BUTTON_WIDTH / 2.,
-            CLAUDE_ROWS_TOP + CLAUDE_AGENT_ROW_HEIGHT * (row as f32 + 0.5),
+            sheet_right() - 12. - WORK_BUTTON_WIDTH / 2.,
+            claude_rows_top() + CLAUDE_AGENT_ROW_HEIGHT * (row as f32 + 0.5),
         )
     };
     let (x, y) = agent_button(0);
@@ -555,8 +562,8 @@ pub fn claude_side() {
 
     // A click on the folder's subagent opens its file.
     ui.click(
-        PANEL_RIGHT - 200.,
-        CLAUDE_ROWS_TOP
+        sheet_right() - 200.,
+        claude_rows_top()
             + CLAUDE_AGENT_ROW_HEIGHT * 5.
             + AT_ONCE_HEADING_HEIGHT
             + CLAUDE_AGENT_ROW_HEIGHT / 2.,
@@ -569,8 +576,8 @@ pub fn claude_side() {
     // New agent, at the right of the heading THIS FOLDER, makes one from
     // a template, opens it and lists it.
     ui.click(
-        PANEL_RIGHT - 12. - 20.,
-        CLAUDE_ROWS_TOP + CLAUDE_AGENT_ROW_HEIGHT * 5. + AT_ONCE_HEADING_HEIGHT - 12.,
+        sheet_right() - 12. - 20.,
+        claude_rows_top() + CLAUDE_AGENT_ROW_HEIGHT * 5. + AT_ONCE_HEADING_HEIGHT - 12.,
     );
     ui.wait_until("the new subagent shown", |ui| {
         shown(ui) == Some(agents.join("new-agent.md"))
@@ -592,8 +599,8 @@ pub fn claude_side() {
     // can't answer, so what it calls is called): the file goes, its tab
     // closes and the list is read again.
     ui.mouse_move_free(
-        PANEL_RIGHT - 200.,
-        CLAUDE_ROWS_TOP
+        sheet_right() - 200.,
+        claude_rows_top()
             + CLAUDE_AGENT_ROW_HEIGHT * 5.
             + AT_ONCE_HEADING_HEIGHT
             + CLAUDE_AGENT_ROW_HEIGHT / 2.,
@@ -613,8 +620,8 @@ pub fn claude_side() {
 
     // On, kept with the setup.
     ui.click(
-        PANEL_RIGHT - 12. - AGENTS_TOGGLE_WIDTH / 2.,
-        CLAUDE_ROWS_TOP - AT_ONCE_ROW_HEIGHT / 2.,
+        sheet_right() - 12. - AGENTS_TOGGLE_WIDTH / 2.,
+        claude_rows_top() - AT_ONCE_ROW_HEIGHT / 2.,
     );
     assert!(on(&mut ui));
     ui.screenshot("claude-side-on");
@@ -622,7 +629,7 @@ pub fn claude_side() {
     // How it works opens under the intro, by the link in it, and shuts.
     let how = (
         24. + 380.,
-        SHEET_TOP + ORCHESTRATION_HEAD_HEIGHT + ORCHESTRATION_INTRO_HEIGHT / 2.,
+        sheet_top() + ORCHESTRATION_HEAD_HEIGHT + ORCHESTRATION_INTRO_HEIGHT / 2.,
     );
     ui.click(how.0, how.1);
     ui.screenshot("claude-side-how");
@@ -775,12 +782,12 @@ pub fn codex_side() {
         ui.assistant(|assistant, _, _| assistant.codex_status()),
         Some("Installed · 2 models".to_string())
     );
-    let top = CLAUDE_ROWS_TOP + AT_ONCE_HEADING_HEIGHT + AT_ONCE_ROW_HEIGHT;
+    let top = claude_rows_top() + AT_ONCE_HEADING_HEIGHT + AT_ONCE_ROW_HEIGHT;
     ui.click(
-        PANEL_RIGHT - 12. - AGENTS_TOGGLE_WIDTH / 2.,
+        sheet_right() - 12. - AGENTS_TOGGLE_WIDTH / 2.,
         top - AT_ONCE_ROW_HEIGHT / 2.,
     );
-    let x = PANEL_RIGHT - 12. - WORK_BUTTON_WIDTH / 2.;
+    let x = sheet_right() - 12. - WORK_BUTTON_WIDTH / 2.;
     let y = top + CLAUDE_AGENT_ROW_HEIGHT / 2.;
     ui.click(x, y);
     assert_eq!(
@@ -965,8 +972,8 @@ pub fn efforts() {
     let (sx, sy) = side_button(SheetSide::Claude);
     ui.click(sx, sy);
     let (x, y) = (
-        PANEL_RIGHT - 12. - WORK_BUTTON_WIDTH / 2.,
-        CLAUDE_ROWS_TOP + CLAUDE_AGENT_ROW_HEIGHT / 2.,
+        sheet_right() - 12. - WORK_BUTTON_WIDTH / 2.,
+        claude_rows_top() + CLAUDE_AGENT_ROW_HEIGHT / 2.,
     );
     ui.click(x, y);
     assert_eq!(menu(&mut ui).unwrap()[4], "Opus 5.5");

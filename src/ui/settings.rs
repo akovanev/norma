@@ -122,7 +122,7 @@ impl SizeOf {
             ),
             SizeOf::Sessions => (
                 "Sessions font size",
-                "The list of sessions and agents, at the left.",
+                "The sessions, the tasks and the agents, at the left.",
             ),
         }
     }

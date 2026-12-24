@@ -17,17 +17,18 @@ use norma::app::actions::{
 use norma::model::agent::{Asks, Command, Event, Model, Provider, Spent, Tool, Use};
 use norma::ui::assistant::COMMAND_ROWS;
 use norma::ui::assistant::{
-    ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow, WELCOME_SHARE,
+    ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, FOLDER_ROW_HEIGHT, MENU_ROW_HEIGHT,
+    MenuRow, WELCOME_SHARE,
 };
 
 use norma::ui::assistant::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
-use norma::ui::layout::{RowButton, row_button_x};
+use norma::ui::layout::{RailButton, rail_button_center};
 
-use crate::harness::{ASSISTANT_WIDTH, EDITOR_RIGHT, SIDEBAR_LEFT, Ui, shortcut};
+use crate::harness::{ASSISTANT_WIDTH, EDITOR_RIGHT, SIDEBAR_LEFT, SIDEBAR_RIGHT, Ui, shortcut};
 
 /// The window, and the panel in it: as wide as the harness takes it to
 /// have been dragged, all that the text's 220 leave beside the
-/// sidebar's 260.
+/// sidebar's 260 and the rail's 44.
 const WINDOW: (f32, f32) = (900., 560.);
 const PANEL_WIDTH: f32 = ASSISTANT_WIDTH;
 const PANEL_LEFT: f32 = 0.;
@@ -45,13 +46,16 @@ pub(crate) const MODEL: (f32, f32) = (PANEL_LEFT + 12. + 1. + 6. + 30., SEND.1);
 const MESSAGE: (f32, f32) = (PANEL_LEFT + 100., WINDOW.1 - 12. - 1. - 32. - 24.);
 
 /// The bottom edge of the box the message is in, of two rows: near the
-/// bottom of the window once something was said, and before that under
+/// bottom of the window once something was said (over the chip of the
+/// folder it works in, in a project), and before that under
 /// the welcome, which starts under the tabs and takes its share of the
 /// panel's height (the whole of it, tabs and all), so the box grows
 /// downwards with its pictures.
 fn box_bottom(ui: &mut Ui) -> f32 {
     if !transcript(ui).is_empty() {
-        return WINDOW.1 - 12.;
+        // In a project the folder it works in is under the box.
+        let chip = ui.assistant(|assistant, _, _| assistant.folder_chip().is_some());
+        return WINDOW.1 - 12. - if chip { FOLDER_ROW_HEIGHT } else { 0. };
     }
     let pictures = ui.assistant(|assistant, _, _| assistant.attached().len());
     let top = 28. + 30. + (WINDOW.1 - 28.) * WELCOME_SHARE + 4.;
@@ -814,16 +818,18 @@ pub fn layout() {
     // dragged from there.
     assert_eq!(width(&mut ui), Some(PANEL_WIDTH));
     ui.drag((PANEL_RIGHT - 1., 300.), (PANEL_RIGHT - 41., 300.));
-    assert_eq!(width(&mut ui), Some(380.));
-    // The text keeps some room (220 beside the sidebar's 260).
-    ui.drag((380. + 1., 300.), (600., 300.));
-    assert_eq!(width(&mut ui), Some(420.));
-    ui.drag((420. - 1., 300.), (50., 300.));
+    assert_eq!(width(&mut ui), Some(PANEL_WIDTH - 40.));
+    // The text keeps some room (220 beside the sidebar's 260 and the
+    // rail).
+    ui.drag((PANEL_RIGHT - 40. + 1., 300.), (600., 300.));
+    assert_eq!(width(&mut ui), Some(PANEL_WIDTH));
+    ui.drag((PANEL_RIGHT - 1., 300.), (50., 300.));
     assert_eq!(width(&mut ui), Some(280.));
-    // And so does the panel, when the sidebar is dragged wider.
+    // And so does the panel, when the sidebar is dragged wider: its
+    // line stops where the panel's 280 and the text's 220 end.
     ui.drag((SIDEBAR_LEFT - 1., 300.), (200., 300.));
-    assert_eq!(sidebar(&mut ui), 900. - 220. - 280.);
-    ui.drag((WINDOW.0 - 400. - 1., 300.), (SIDEBAR_LEFT - 1., 300.));
+    assert_eq!(sidebar(&mut ui), SIDEBAR_RIGHT - 220. - 280.);
+    ui.drag((280. + 220. - 1., 300.), (SIDEBAR_LEFT - 1., 300.));
     assert_eq!(sidebar(&mut ui), 260.);
     ui.drag((280. + 1., 300.), (PANEL_RIGHT + 1., 300.));
     assert_eq!(width(&mut ui), Some(PANEL_WIDTH));
@@ -934,7 +940,7 @@ pub fn talking() {
     // Stop, in words, where Send was: a click a little further left than
     // Send's middle is on it too.
     ui.screenshot("stop-button");
-    ui.click(SEND.0 - 20., SEND.1);
+    click_at(&mut ui, (SEND.0 - 20., SEND.1));
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     ui.screenshot("stopped");
 
@@ -1324,8 +1330,11 @@ pub fn allowing_all() {
     );
     ui.screenshot("others-answered");
 
-    // Another folder opened, everything is asked again.
+    // Another folder opened, everything is asked again. With chats at
+    // work, it asks first.
     ui.open_folders(&[&root]);
+    assert!(ui.workspace(|workspace, _, _| workspace.leave_question().is_some()));
+    ui.workspace(|workspace, window, cx| workspace.confirm_switch(window, cx));
     assert!(!allows_all(&mut ui));
     ui.assistant(|assistant, _, cx| assistant.hear(vec![asked("r4", "t4", Asks::Once)], cx));
     assert_eq!(transcript(&mut ui), ["tool: Bash make [Waiting]"]);
@@ -1701,16 +1710,19 @@ pub fn pictures() {
 /// which is its own least.
 const SESSIONS_WIDTH: f32 = 140.;
 
-/// Where the list of sessions starts: under the menu bar, the heading
-/// of the list and its padding.
-const SESSIONS_TOP: f32 = 28. + 30. + 8.;
+/// Where the list of sessions starts: under the menu bar, the head of
+/// the list (the switcher of projects, a project's folders while one is
+/// open, and the switch `Chats | Tasks`) and its padding.
+fn sessions_top(ui: &mut Ui) -> f32 {
+    28. + ui.workspace(|workspace, _, _| workspace.sessions_head_height()) + 8.
+}
 
 /// The heading of History, under the rows of the open sessions.
 fn history_heading(ui: &mut Ui) -> (f32, f32) {
     let (open, _) = ui.assistant(|assistant, _, _| assistant.session_rows());
     (
         60.,
-        SESSIONS_TOP + SESSION_ROW_HEIGHT * open.len() as f32 + HISTORY_HEADING_HEIGHT / 2.,
+        sessions_top(ui) + SESSION_ROW_HEIGHT * open.len() as f32 + HISTORY_HEADING_HEIGHT / 2.,
     )
 }
 
@@ -1723,8 +1735,9 @@ fn session_row(ui: &mut Ui, index: usize) -> (f32, f32) {
         .unwrap()[index]
         .clone();
     let (open, closed) = ui.assistant(|assistant, _, _| assistant.session_rows());
+    let top = sessions_top(ui);
     if let Some(at) = open.iter().position(|open| *open == id) {
-        return (60., SESSIONS_TOP + SESSION_ROW_HEIGHT * (at as f32 + 0.5));
+        return (60., top + SESSION_ROW_HEIGHT * (at as f32 + 0.5));
     }
     if !ui.assistant(|assistant, _, _| assistant.history_is_open()) {
         let heading = history_heading(ui);
@@ -1734,8 +1747,7 @@ fn session_row(ui: &mut Ui, index: usize) -> (f32, f32) {
     let at = closed.iter().position(|closed| *closed == id).unwrap();
     (
         60.,
-        SESSIONS_TOP
-            + SESSION_ROW_HEIGHT * (open.len() + at) as f32
+        top + SESSION_ROW_HEIGHT * (open.len() + at) as f32
             + HISTORY_HEADING_HEIGHT
             + SESSION_ROW_HEIGHT / 2.,
     )
@@ -1866,7 +1878,7 @@ pub fn history_kept() {
         .collect::<String>();
     assert!(written.contains("One, two"), "{written}");
     // The empty editor has closed, so Stop is next to the sidebar.
-    ui.click(EDITOR_RIGHT - PANEL_RIGHT + SEND.0, SEND.1);
+    click_at(&mut ui, (EDITOR_RIGHT - PANEL_RIGHT + SEND.0, SEND.1));
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     // It was said last: it is first now.
     assert_eq!(history(&mut ui), ["say hello", "hello"]);
@@ -1945,19 +1957,17 @@ pub fn hiding_sides() {
     let assistant = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.is_open());
     assert!(sidebar(&mut ui) && !assistant(&mut ui));
 
-    // The last button of the row of tabs hides it.
-    // The row ends where the sidebar begins, and at the window's edge
-    // while the sidebar is hidden.
-    let shown_button = (row_button_x(EDITOR_RIGHT, RowButton::Sidebar), 28. + 15.);
-    let hidden_button = (row_button_x(WINDOW.0, RowButton::Sidebar), 28. + 15.);
-    ui.click(shown_button.0, shown_button.1);
+    // The button of the rail that is lit, the view shown, hides it.
+    assert!(ui.rail_entry(RailButton::Explorer).lit);
+    ui.click_rail(RailButton::Explorer);
     assert!(!sidebar(&mut ui));
+    assert!(!ui.rail_entry(RailButton::Explorer).lit);
     // The text has the room, and the keyboard.
     ui.type_text("x");
     assert_eq!(ui.lines()[0], "x# Norma");
     ui.screenshot("no-sidebar");
-    // The same button, at the end of the longer row, shows it again.
-    ui.click(hidden_button.0, hidden_button.1);
+    // The same button, where it was, shows it again.
+    ui.click_rail(RailButton::Explorer);
     assert!(sidebar(&mut ui));
     // So do the keys, the menu, and showing the Explorer or Git.
     let toggle = if cfg!(target_os = "macos") {
@@ -1975,52 +1985,51 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.action(norma::app::actions::ShowExplorer);
 
-    // The first button after the line shows the list of sessions, at
-    // the other side of the window, and hides it; the text is narrower
-    // for it, and keeps the keyboard.
+    // The first button at the rail's foot shows the list of sessions,
+    // at the other side of the window, and hides it; the text is
+    // narrower for it, and keeps the keyboard.
     let sessions = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.sessions_are_open());
     assert!(!sessions(&mut ui));
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(sessions(&mut ui));
-    assert!(ui.editor(|editor, _, _| editor.sides().sessions));
+    assert!(ui.rail_entry(RailButton::Sessions).lit);
     ui.screenshot("sessions");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(!sessions(&mut ui));
     ui.type_text("y");
     assert_eq!(ui.lines()[0], "xy# Norma");
 
-    // The button before the sidebar's shows and hides the panel under
-    // the text, with a first terminal in it.
+    // The last button of the rail shows and hides the panel under the
+    // text, with a first terminal in it.
     let terminal = |ui: &mut Ui| ui.terminals(|terminals, _, _| terminals.is_open());
     // A plain shell, never the one of whoever runs the test.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
     assert!(!terminal(&mut ui));
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(terminal(&mut ui));
     ui.screenshot("terminal");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(!terminal(&mut ui));
 
     // Both hidden: the text has the whole window.
     ui.action(ToggleSidebar);
     ui.screenshot("both-hidden");
-    // The buttons are there with no file open too: all three are
-    // hidden and shown from the empty row.
+    // The rail is there with no file open too: all three are hidden
+    // and shown from it.
     ui.close_tab(0);
     assert!(ui.tabs().is_empty());
     ui.screenshot("nothing-open");
-    ui.click(hidden_button.0, hidden_button.1);
+    ui.click_rail(RailButton::Explorer);
     assert!(sidebar(&mut ui));
-    ui.click(shown_button.0, shown_button.1);
+    ui.click_rail(RailButton::Explorer);
     assert!(!sidebar(&mut ui));
-    ui.click(row_button_x(WINDOW.0, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(sessions(&mut ui));
-    // The row still ends at the window's edge.
-    ui.click(row_button_x(WINDOW.0, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(!sessions(&mut ui));
-    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(terminal(&mut ui));
-    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(!terminal(&mut ui));
     ui.click_row("README.md");
     ui.toggle_assistant();
@@ -2034,13 +2043,13 @@ pub fn hiding_sides() {
     ui.action(ToggleSidebar);
     ui.click_row("README.md");
 
-    // The editor is hidden by its button, the second after the line:
-    // the assistant takes its room, and the keyboard, and has the
-    // buttons at the end of its own row of tabs, which ends where the
-    // editor's did.
+    // The editor is hidden by its button, the second at the rail's
+    // foot: the assistant takes its room, and the keyboard.
     let editor = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.editor_is_open());
+    // (The text has the keyboard: a row of the tree was clicked last.)
+    ui.click(PANEL_RIGHT + 36. + 30., crate::harness::line_y(3));
     let lines = ui.lines();
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Editor), 28. + 15.);
+    ui.click_rail(RailButton::Editor);
     assert!(!editor(&mut ui) && assistant(&mut ui));
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
     ui.type_text("to the assistant");
@@ -2067,19 +2076,19 @@ pub fn hiding_sides() {
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
     assert!(!editor(&mut ui));
     ui.action(norma::app::actions::ShowExplorer);
-    // The other buttons are there too.
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    // The other buttons do as before.
+    ui.click_rail(RailButton::Sessions);
     assert!(sessions(&mut ui));
     ui.screenshot("editor-hidden-sessions");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(!sessions(&mut ui));
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(terminal(&mut ui));
     ui.screenshot("editor-hidden-terminal");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(!terminal(&mut ui));
     // The same button shows the editor again, as it was.
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Editor), 28. + 15.);
+    ui.click_rail(RailButton::Editor);
     assert!(editor(&mut ui));
     assert_eq!(ui.tabs(), ["README.md"]);
     // So do the menu and the keys.
@@ -2117,12 +2126,15 @@ pub fn hiding_sides() {
 
 /// In a window with room for them, the parts are as wide as they start:
 /// the sessions, the assistant with half of what the sessions and the
-/// sidebar leave, the text with the other half, the sidebar; and the
-/// panel under the last three.
+/// sidebar leave, the text with the other half, the sidebar, and the rail
+/// at the right edge; and the panel under the three before the rail.
 pub fn parts() {
-    use norma::ui::layout::{SESSIONS_WIDTH, SIDEBAR_WIDTH};
-    let (width, height) = (1700., 900.);
-    let mut ui = Ui::as_started_in("assistant-parts", width, height);
+    use norma::ui::layout::{RAIL_WIDTH, SESSIONS_WIDTH, SIDEBAR_WIDTH};
+    let (window_width, height) = (1700., 900.);
+    // What the rail leaves the other parts.
+    let width = window_width - RAIL_WIDTH;
+    let rail = |button| rail_button_center(button, (window_width, height), true);
+    let mut ui = Ui::as_started_in("assistant-parts", window_width, height);
     assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     let root = ui.project();
     ui.open_folders(&[&root]);
@@ -2131,7 +2143,6 @@ pub fn parts() {
     ui.click(width - SIDEBAR_WIDTH + 60., row);
     let half = (width - SESSIONS_WIDTH - SIDEBAR_WIDTH) / 2.;
     let editor_left = SESSIONS_WIDTH + half;
-    let editor_right = width - SIDEBAR_WIDTH;
     ui.screenshot("all");
     // Not dragged yet.
     assert_eq!(
@@ -2160,14 +2171,16 @@ pub fn parts() {
     );
     // The panel starts where the sessions end.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
-    ui.click(row_button_x(editor_right, RowButton::Terminal), 28. + 15.);
+    let terminal = rail(RailButton::Terminal);
+    ui.click(terminal.0, terminal.1);
     assert!(ui.terminals(|terminals, _, _| terminals.is_open()));
     ui.screenshot("terminal");
     // With the editor hidden the assistant has its room.
-    ui.click(row_button_x(editor_right, RowButton::Editor), 28. + 15.);
+    let editor = rail(RailButton::Editor);
+    ui.click(editor.0, editor.1);
     assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     ui.screenshot("editor-hidden");
-    ui.click(row_button_x(editor_right, RowButton::Editor), 28. + 15.);
+    ui.click(editor.0, editor.1);
     assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
@@ -2409,7 +2422,7 @@ pub fn sessions() {
     ui.drag((300., 300.), (WINDOW.0 - 10., 300.));
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.sessions_width()),
-        WINDOW.0 - 280. - 220.
+        SIDEBAR_RIGHT - 280. - 220.
     );
     ui.action(ToggleSidebar);
     // The menu and the keys hide it and show it.
@@ -2752,7 +2765,7 @@ pub fn commands() {
     ui.type_text("/co");
     assert_eq!(command_rows(&mut ui).unwrap().0.len(), 4);
     ui.screenshot("over-a-conversation");
-    let compact = command_row(1, 4);
+    let compact = place(&mut ui, command_row(1, 4));
     ui.click(compact.0, compact.1);
     assert_eq!(message(&mut ui), "/compact ");
     ui.type_text("x");
@@ -2781,7 +2794,7 @@ pub fn commands() {
     ui.key("up");
     assert_eq!(command_rows(&mut ui).unwrap().1, Some(13));
     ui.screenshot("scrolled");
-    let last = command_row(COMMAND_ROWS - 1, 14);
+    let last = place(&mut ui, command_row(COMMAND_ROWS - 1, 14));
     ui.click(last.0, last.1);
     assert_eq!(message(&mut ui), "/cmd14 ");
     ui.key(shortcut('a'));
@@ -2797,7 +2810,7 @@ pub fn commands() {
         )
     );
     ui.screenshot("back-at-the-top");
-    let first = command_row(0, 10);
+    let first = place(&mut ui, command_row(0, 10));
     ui.click(first.0, first.1);
     assert_eq!(message(&mut ui), "/cmd01 ");
     ui.key(shortcut('a'));
@@ -3159,6 +3172,83 @@ pub fn tab_menu() {
     assert_eq!(titles(&mut ui), ["New chat"]);
     assert!(transcript(&mut ui).is_empty());
     ui.screenshot("closed-all");
+}
+
+/// Closing a tab of a chat that works asks first, in place: Keep open
+/// keeps it, Close closes it; an idle chat closes at once.
+pub fn closing_asks() {
+    let mut ui = Ui::new("assistant-closing-asks");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    let count = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.count());
+    let asks = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.asks_close());
+    let button = |ui: &mut Ui, name: &str| {
+        ui.assistant(|assistant, _, _| assistant.closing_button(name))
+            .unwrap_or_else(|| panic!("no button {name}"))
+    };
+    let tab_x = |ui: &mut Ui, index: usize| {
+        ui.assistant(|assistant, _, _| assistant.tab_close_button(index))
+            .expect("the ×")
+    };
+    // The first chat works (a turn is under way); the second is done.
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m0/0", "Looking…")], cx));
+    ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(
+            vec![said("m1/0", "Done."), Event::TurnEnded { failure: None }],
+            cx,
+        )
+    });
+    ui.assistant(|assistant, window, cx| assistant.show(0, window, cx));
+    ui.draw();
+    assert_eq!(count(&mut ui), 2);
+
+    // The × of the working chat asks; Keep open keeps it.
+    let (x, y) = tab_x(&mut ui, 0);
+    ui.click(x, y);
+    ui.draw();
+    assert!(asks(&mut ui));
+    assert_eq!(count(&mut ui), 2);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.close_question()),
+        Some("Close this chat?".to_string())
+    );
+    ui.screenshot("asking");
+    let (x, y) = button(&mut ui, "keep-open");
+    ui.click(x, y);
+    assert!(!asks(&mut ui));
+    assert_eq!(count(&mut ui), 2);
+
+    // Close closes it.
+    let (x, y) = tab_x(&mut ui, 0);
+    ui.click(x, y);
+    ui.draw();
+    let (x, y) = button(&mut ui, "close-chat");
+    ui.click(x, y);
+    assert!(!asks(&mut ui));
+    assert_eq!(count(&mut ui), 1);
+
+    // The one left is idle: its × closes it at once, leaving a new one.
+    ui.draw();
+    let (x, y) = tab_x(&mut ui, 0);
+    ui.click(x, y);
+    assert!(!asks(&mut ui));
+    assert_eq!(titles(&mut ui), ["New chat"]);
+
+    // Close All asks once for all the working ones.
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m2/0", "Working…")], cx));
+    ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    ui.draw();
+    ui.right_click(FIRST_TAB.0, FIRST_TAB.1);
+    let (x, y) = tab_menu_item(FIRST_TAB, 2);
+    ui.click(x, y);
+    assert!(asks(&mut ui));
+    assert_eq!(count(&mut ui), 2);
+    ui.draw();
+    let (x, y) = button(&mut ui, "close-chat");
+    ui.click(x, y);
+    assert_eq!(count(&mut ui), 1);
 }
 
 /// A block of code and a table wider than an answer move sideways by a

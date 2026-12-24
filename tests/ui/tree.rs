@@ -1,6 +1,6 @@
 //! The tree of folders in the sidebar.
 
-use crate::harness::{SIDEBAR_LEFT, WINDOW_WIDTH};
+use crate::harness::{SIDEBAR_LEFT, SIDEBAR_RIGHT};
 use norma::{
     model::{file_icon::FileIcon, settings::ThemeChoice},
     ui::{layout, tree_actions::NameFor},
@@ -220,7 +220,7 @@ pub fn icons() {
 /// Clicks the button at `index` of the row above the tree: New File, then
 /// New Folder.
 fn click_tree_button(ui: &mut Ui, index: usize) {
-    let (x, y) = layout::tree_button_center(index, WINDOW_WIDTH, true);
+    let (x, y) = layout::tree_button_center(index, SIDEBAR_RIGHT, true);
     ui.click(x, y);
 }
 

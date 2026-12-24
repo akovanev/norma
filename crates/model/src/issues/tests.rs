@@ -933,3 +933,48 @@ fn keys_carry_issues_only_when_nothing_was_left_behind() {
     assert!(carries(&workspace, &workspace));
     assert!(!carries(&workspace, &of(&["/a"])));
 }
+
+#[test]
+fn a_project_takes_what_was_kept_before_it_and_gives_to_none() {
+    use crate::projects::ProjectId;
+
+    let folders = key("/a");
+    let workspace = Key::of(Some(Path::new("/w/x.norma-workspace")), &[]).unwrap();
+    let project = Key::project(&ProjectId::from("18c5a2b3f00-1f-0"));
+    let other = Key::project(&ProjectId::from("18c5a2b3f00-1f-1"));
+    let none = Key::no_project();
+    // What was kept for folders or a workspace file goes to the project
+    // made of them, whatever folders it has.
+    assert!(carries(&folders, &project));
+    assert!(carries(&workspace, &project));
+    // Not back, not to another project, and nothing of the place with no
+    // project is anybody else's, nor anybody's its own.
+    for from in [&project, &none] {
+        for to in [&folders, &workspace, &other, &project, &none] {
+            assert_eq!(carries(from, to), from == to, "{from:?} to {to:?}");
+        }
+    }
+    assert!(!carries(&folders, &none));
+    assert!(!carries(&workspace, &none));
+    // Two keys that are the same carry, and nothing is copied.
+    let store = Store::new(temp_folder("same-key"));
+    for same in [&folders, &workspace, &project, &none] {
+        assert!(carries(same, same));
+        store.save(1, same, &issue(1, "kept")).unwrap();
+        assert_eq!(store.copy_to(same, same).unwrap(), 0);
+        assert_eq!(store.list(same).len(), 1);
+    }
+
+    // Copied to a project, the tasks are its own from then on: each key
+    // reads only what was written for it.
+    let kept = issue(2, "from before");
+    store.save(1, &folders, &kept).unwrap();
+    assert_eq!(store.copy_to(&folders, &project).unwrap(), 2);
+    assert_eq!(store.load(&project, &kept.id).unwrap(), kept);
+    assert_eq!(store.list(&project).len(), 3);
+    assert!(store.load(&other, &kept.id).is_err());
+    assert!(store.load(&none, &kept.id).is_err());
+    assert_eq!(store.list(&none).len(), 1);
+    // A second time copies nothing.
+    assert_eq!(store.copy_to(&folders, &project).unwrap(), 0);
+}

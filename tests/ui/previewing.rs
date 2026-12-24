@@ -316,8 +316,8 @@ pub fn markdown() {
     );
 }
 
-/// The button left of the split button: always there, greyed out and
-/// doing nothing where the file can't be previewed.
+/// The button at the end of the row of tabs: always there, greyed out
+/// and doing nothing where the file can't be previewed.
 pub fn button() {
     use norma::ui::layout::{RowButton, row_button_x};
     let mut ui = Ui::new("preview-button");
@@ -516,11 +516,16 @@ pub fn preview_dragged_back() {
     assert!(ui.editor(|editor, _, _| editor.pane_shares())[0] < 0.4);
 
     let (left, _, y) = ui.pane_tab(1, 0);
-    let (_, right, _) = ui.pane_tab(0, 0);
+    // Onto the button at the end of the file's row of tabs, past its
+    // tab: it goes to the end of that row.
+    let row = ui
+        .editor(|editor, _, _| editor.pane_tab_row_bounds(0))
+        .unwrap();
+    let end = f32::from(row.right()) + norma::ui::layout::TAB_BUTTON_WIDTH / 2.;
     ui.mouse_down(left + 10., y, false);
     ui.mouse_move(left + 30., y);
-    ui.mouse_move(right - 10., y);
-    ui.mouse_up(right - 10., y);
+    ui.mouse_move(end, y);
+    ui.mouse_up(end, y);
     ui.screenshot("dragged-back");
     assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 1);
     assert_eq!(ui.editor(|editor, _, _| editor.pane_shares()), [1.]);

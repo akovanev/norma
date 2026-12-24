@@ -1,6 +1,5 @@
-//! The profile: PROFILE, the last row of the list of sessions, under
-//! Agents, with Norma's mark before it, opens a sheet over the assistant,
-//! in place of the conversation, as the MCP servers' is: each provider
+//! The profile: Profile, a section of Setup (`setup.rs`), shows a sheet in
+//! Setup's popup, as the MCP servers' is: each provider
 //! with how it is on this machine. Claude Code and Codex: not installed,
 //! signed out, or signed in and how (`model::agent::account`, which asks
 //! their own programs and starts no conversation); Ollama: whether its
@@ -16,10 +15,10 @@
 
 use gpui::{
     ClickEvent, Context, Div, FocusHandle, FontWeight, Hsla, KeyDownEvent, MouseButton,
-    SharedString, Stateful, Window, div, prelude::*, px,
+    SharedString, Window, div, prelude::*, px,
 };
 
-use super::{AssistantPanel, ChatId, Offers};
+use super::{AssistantPanel, Offers};
 use crate::{
     app::actions::{
         CloseFile, Copy, Cut, Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations,
@@ -33,18 +32,11 @@ use crate::{
     },
     ui::{
         icons::{self, icon},
-        settings::{sessions_height, sessions_text},
         theme::theme,
         zoom::{sheet_height, sheet_text},
     },
 };
 
-/// How tall the row of the list of sessions that opens the sheet is, at
-/// the default size of the sessions' text. It is the last thing of the
-/// list, under Agents and a line.
-pub const PROFILE_ENTRY_HEIGHT: f32 = 28.;
-/// How tall the line between Agents and that row is, with its margins.
-pub const PROFILE_LINE_HEIGHT: f32 = 9.;
 /// How tall the head of the sheet, the line under it and a provider's
 /// row are.
 pub const PROFILE_HEAD_HEIGHT: f32 = 40.;
@@ -54,11 +46,8 @@ pub const PROFILE_ROW_HEIGHT: f32 = 48.;
 const SIDE: f32 = 12.;
 const INTRO: &str = "Norma uses each provider's own sign-in.";
 
-/// The sheet, open over the assistant.
+/// The sheet, open in Setup's popup.
 pub(super) struct ProfileSheet {
-    /// The conversation it was opened over: once another is shown, it is
-    /// put away.
-    pub(super) chat: ChatId,
     /// The keyboard is to go to the sheet when it is next drawn.
     focus_pending: bool,
 }
@@ -239,43 +228,28 @@ impl AssistantPanel {
 
     // ---- Opening, closing ----
 
+    /// Whether the sheet has the keyboard.
+    pub fn profile_focused(&self, window: &Window) -> bool {
+        self.profile_focus.is_focused(window)
+    }
+
     pub(super) fn shown_profile(&self) -> Option<&ProfileSheet> {
-        let shown = self.shown()?.id;
-        self.profile.as_ref().filter(|sheet| sheet.chat == shown)
+        self.profile.as_ref()
     }
 
     /// Opens the sheet over the assistant, in place of another sheet if
     /// one was open, and looks at the providers again. With no provider
     /// set up too: that is what it then says.
     pub fn open_profile(&mut self, cx: &mut Context<Self>) {
-        let Some(chat) = self.shown().map(|chat| chat.id) else {
-            return;
-        };
+        self.setup_last = super::SetupSection::Profile;
         self.menu = None;
         self.servers = None;
         self.orchestration = None;
         self.search = None;
         self.profile = Some(ProfileSheet {
-            chat,
             focus_pending: true,
         });
         self.check_profile(cx);
-    }
-
-    /// Puts the sheet away once the conversation it was opened over is
-    /// no longer shown (another tab, a new chat, a session opened).
-    pub(super) fn drop_stale_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.shown().map(|chat| chat.id);
-        if self
-            .profile
-            .as_ref()
-            .is_some_and(|sheet| Some(sheet.chat) != shown)
-        {
-            self.profile = None;
-            if self.profile_focus.is_focused(window) {
-                window.focus(&self.focus, cx);
-            }
-        }
     }
 
     /// Puts the sheet away and gives the keyboard back to the message.
@@ -301,40 +275,7 @@ impl AssistantPanel {
 
     // ---- Drawing ----
 
-    /// The row of the list of sessions that opens the sheet, and puts it
-    /// away again: the last, under Agents, Norma's mark before its name.
-    /// It is there with no provider set up too.
-    pub(super) fn render_profile_entry(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = theme();
-        let open = self.shown_profile().is_some();
-        div()
-            .id("profile-entry")
-            .h(px(sessions_height(PROFILE_ENTRY_HEIGHT)))
-            .mx_2()
-            .px_2()
-            .flex()
-            .flex_none()
-            .items_center()
-            .gap(px(6.))
-            .rounded_md()
-            .cursor_pointer()
-            .text_size(sessions_text(11.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(theme.text_muted)
-            .when(open, |row| row.bg(theme.selected))
-            .hover(|style| style.bg(theme.hover))
-            .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                if this.shown_profile().is_some() {
-                    this.close_profile(window, cx);
-                } else {
-                    this.open_profile(cx);
-                }
-            }))
-            .child(icon(icons::NORMA, theme.accent))
-            .child("PROFILE")
-    }
-
-    /// The sheet, in place of the conversation and the message.
+    /// The sheet, at the right of Setup's popup.
     pub(super) fn render_profile(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = theme();
         let focus: FocusHandle = self.profile_focus.clone();

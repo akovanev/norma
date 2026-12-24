@@ -46,7 +46,7 @@ const MARK: f32 = CODE_LEFT - 8.;
 
 /// Vertical centre of the row at `index` of the list of changes.
 fn row_y(index: usize) -> f32 {
-    28. + 30. + 22. * index as f32 + 11.
+    28. + 22. * index as f32 + 11.
 }
 
 /// A repository in the scenario's project folder, with everything in it

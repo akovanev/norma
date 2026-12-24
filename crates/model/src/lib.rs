@@ -26,6 +26,7 @@ pub mod mermaid;
 pub mod openapi;
 pub mod orchestration;
 pub mod paths;
+pub mod projects;
 pub mod pull_requests;
 pub mod recent;
 pub mod review;

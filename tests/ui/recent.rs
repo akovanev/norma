@@ -1,5 +1,6 @@
-//! What was opened lately: listed with nothing open and in File → Open
-//! Recent, and opened again from either.
+//! What was opened lately: listed in File → Open Recent and opened again
+//! from it; with nothing open, the projects are cards where the text
+//! would be.
 
 use crate::harness::EDITOR_LEFT;
 use std::{fs, path::Path};
@@ -9,7 +10,7 @@ use norma::{
     model::recent::{Entry, Recent, Store},
     ui::{
         layout,
-        recent::{RECENT_LEFT, recent_row_center_y},
+        recent::{RECENT_LEFT, start_card_center_y},
     },
 };
 
@@ -36,15 +37,24 @@ pub fn opened_again() {
     ui.workspace(|workspace, window, cx| workspace.add_folders(vec![docs.clone()], window, cx));
     assert_eq!(recent(&mut ui), [folders(&project), folders(&docs)]);
 
-    // With nothing open, they are listed where the text would be.
+    // With nothing open, the projects they were opened as are cards where
+    // the text would be, the newest opened first.
     close_everything(&mut ui);
     assert!(ui.rows().is_empty());
+    let cards: Vec<String> = ui.workspace(|workspace, _, _| {
+        workspace
+            .start_cards()
+            .into_iter()
+            .map(|card| card.0)
+            .collect()
+    });
+    assert_eq!(cards, ["project", "docs"]);
     ui.screenshot("listed");
 
-    // A click on one opens it again, and puts it on top.
+    // A click on one opens it again, and puts it on top of the list.
     ui.click(
         EDITOR_LEFT + RECENT_LEFT + 20.,
-        recent_row_center_y(1, true),
+        start_card_center_y(1, true),
     );
     assert_eq!(ui.rows(), ["docs", "guide.md"]);
     assert_eq!(recent(&mut ui), [folders(&docs), folders(&project)]);

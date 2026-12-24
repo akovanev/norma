@@ -1,11 +1,10 @@
-//! What was opened lately: kept for the workspace, shown in File → Open
-//! Recent and, in a window with nothing open, where the text would be.
+//! What was opened lately: kept for the workspace and shown in File →
+//! Open Recent; and, in a window with nothing open, the start screen
+//! where the text would be (how to open something, and the projects).
 
 use std::{path::PathBuf, sync::Arc};
 
-use gpui::{
-    AnyElement, App, ClickEvent, Context, FontWeight, SharedString, Window, div, prelude::*, px,
-};
+use gpui::{AnyElement, App, ClickEvent, Context, Window, div, prelude::*, px};
 
 use super::{layout::MENU_BAR_HEIGHT, theme::theme, workspace::Workspace};
 use crate::{
@@ -14,29 +13,36 @@ use crate::{
 };
 
 /// How tall the editor's row of tabs is: the list is drawn under it, so
-/// that the buttons at its end can still be clicked.
+/// that the button at its end can still be clicked.
 const TAB_ROW_HEIGHT: f32 = 30.;
 /// Where the list is in the space under the row of tabs.
 pub const RECENT_TOP: f32 = 32.;
 pub const RECENT_LEFT: f32 = 40.;
-/// How tall a heading ("Start", "Recent") and each row under it are.
+/// How tall a heading ("Start", "Projects") and each row under it are.
 pub const RECENT_HEADING_HEIGHT: f32 = 28.;
 pub const RECENT_ROW_HEIGHT: f32 = 26.;
 /// The space between the two groups.
 const RECENT_GAP: f32 = 16.;
 
-/// Vertical centre of the row of the entry at `index` of the list shown
-/// with nothing open. For tests that click on them.
-pub fn recent_row_center_y(index: usize, in_window_menu: bool) -> f32 {
+/// How tall a card of a project is on the start screen, and the space
+/// under each.
+pub const START_CARD_HEIGHT: f32 = 44.;
+const START_CARD_GAP: f32 = 4.;
+
+/// Vertical centre of the card of the project at `index` (the newest
+/// opened first) of the start screen shown with nothing open. For tests
+/// that click on them.
+pub fn start_card_center_y(index: usize, in_window_menu: bool) -> f32 {
     let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
     menu_bar
         + TAB_ROW_HEIGHT
         + RECENT_TOP
         + RECENT_HEADING_HEIGHT
-        + 2. * RECENT_ROW_HEIGHT
+        + 3. * RECENT_ROW_HEIGHT
         + RECENT_GAP
         + RECENT_HEADING_HEIGHT
-        + RECENT_ROW_HEIGHT * (index as f32 + 0.5)
+        + (START_CARD_HEIGHT + START_CARD_GAP) * index as f32
+        + START_CARD_HEIGHT / 2.
 }
 
 /// What was opened lately, and where it is kept.
@@ -82,6 +88,12 @@ impl Workspace {
             .ok();
         })
         .detach();
+    }
+
+    /// Where the list is kept, if anywhere: the first projects are made of
+    /// it (`use_projects`).
+    pub(crate) fn recent_store(&self) -> Option<Arc<Store>> {
+        self.recent.store.clone()
     }
 
     /// What was opened lately, newest first.
@@ -168,7 +180,9 @@ impl Workspace {
                 }
                 match entry {
                     Entry::Folders(_) => this.open_folders(there, window, cx),
-                    Entry::Workspace(file) => this.open_workspace_or_explain(file, window, cx),
+                    Entry::Workspace(file) => {
+                        this.open_workspace_or_explain(file, window, cx);
+                    }
                 }
             })
             .ok();
@@ -188,14 +202,14 @@ impl Workspace {
             && editor.tab_titles().is_empty()
     }
 
-    /// With nothing open, where the text would be: how to open something,
-    /// and what was opened lately.
-    pub(crate) fn render_recent(&self, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// With nothing open, where the text would be, the start screen: how
+    /// to open something, and a card for each project (`switcher.rs`).
+    /// What was opened lately is in File → Open Recent.
+    pub(crate) fn render_recent(&mut self, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.shows_nothing(cx) {
             return None;
         }
         let theme = theme();
-        let home = std::env::home_dir();
         let heading = |text: &'static str| {
             div()
                 .h(px(RECENT_HEADING_HEIGHT))
@@ -205,7 +219,7 @@ impl Workspace {
                 .text_size(px(15.))
                 .child(text)
         };
-        let link = |id: &'static str, text: &'static str, open: fn(&mut Window, &mut App)| {
+        let link = |id: &'static str, text: &'static str| {
             div()
                 .id(id)
                 .h(px(RECENT_ROW_HEIGHT))
@@ -214,15 +228,15 @@ impl Workspace {
                 .items_center()
                 .child(
                     div()
+                        .relative()
                         .text_color(theme.link)
                         .cursor_pointer()
                         .hover(|style| style.underline())
                         .child(text),
                 )
-                .on_click(move |_: &ClickEvent, window, cx| open(window, cx))
         };
-        let entries = self.recent();
-        let rows: Vec<AnyElement> = if entries.is_empty() {
+        let cards = self.render_project_cards(START_CARD_HEIGHT, cx);
+        let cards: Vec<AnyElement> = if cards.is_empty() {
             vec![
                 div()
                     .h(px(RECENT_ROW_HEIGHT))
@@ -230,48 +244,13 @@ impl Workspace {
                     .flex()
                     .items_center()
                     .text_color(theme.text_muted)
-                    .child("Nothing opened yet.")
+                    .child("No projects yet.")
                     .into_any_element(),
             ]
         } else {
-            entries
-                .iter()
-                .enumerate()
-                .map(|(index, entry)| {
-                    let open = entry.clone();
-                    div()
-                        .id(("recent", index))
-                        .h(px(RECENT_ROW_HEIGHT))
-                        .flex_none()
-                        .px_2()
-                        // The text lines up with the headings.
-                        .ml(px(-8.))
-                        .rounded_sm()
-                        .flex()
-                        .items_center()
-                        .gap_3()
-                        .cursor_pointer()
-                        .hover(|style| style.bg(theme.hover))
-                        .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                            this.open_recent(open.clone(), window, cx)
-                        }))
-                        .child(
-                            div()
-                                .flex_none()
-                                .font_weight(FontWeight::BOLD)
-                                .child(SharedString::from(entry.name())),
-                        )
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_color(theme.text_muted)
-                                .child(SharedString::from(entry.location(home.as_deref()))),
-                        )
-                        .into_any_element()
-                })
-                .collect()
+            cards
         };
+        let new_spot = self.start_spot("start-new");
         Some(
             div()
                 .id("recent-list")
@@ -289,19 +268,24 @@ impl Workspace {
                 .flex()
                 .flex_col()
                 .child(heading("Start"))
-                .child(link(
-                    "recent-open-folder",
-                    "Open Folder…",
-                    |window, cx| window.dispatch_action(Box::new(OpenFolder), cx),
+                .child(link("recent-open-folder", "Open Folder…").on_click(
+                    |_: &ClickEvent, window, cx| window.dispatch_action(Box::new(OpenFolder), cx),
                 ))
-                .child(link(
-                    "recent-open-workspace",
-                    "Open Workspace…",
-                    |window, cx| window.dispatch_action(Box::new(OpenWorkspace), cx),
+                .child(
+                    link("start-new-project", "New Project…")
+                        .child(new_spot)
+                        .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
+                            this.open_new_project(window, cx)
+                        })),
+                )
+                .child(link("recent-open-workspace", "Open Workspace…").on_click(
+                    |_: &ClickEvent, window, cx| {
+                        window.dispatch_action(Box::new(OpenWorkspace), cx)
+                    },
                 ))
                 .child(div().h(px(RECENT_GAP)).flex_none())
-                .child(heading("Recent"))
-                .children(rows)
+                .child(heading("Projects"))
+                .children(cards)
                 .into_any_element(),
         )
     }

@@ -150,11 +150,67 @@ both (`default-members`).
     one shown, and for a tab of a file its path, written whole, its
     selection, the line at the top of its view and its folds; a preview
     as the path of its file) and which pane was active, and the zoom.
-    One JSON file per workspace file or set of folders, in `sessions/`
-    beside the settings; `Store` writes them, newest turn wins. What is
-    as it would be anyway is left out, so an older file reads as having
-    no tabs; tabs of files no longer there are dropped as it is read
-    (`drop_missing`), with the panes they leave empty. Blocking.
+    One JSON file per key, in `sessions/` beside the settings; `Store`
+    writes them, newest turn wins. What is as it would be anyway is left
+    out, so an older file reads as having no tabs; tabs of files no
+    longer there are dropped as it is read (`drop_missing`), with the
+    panes they leave empty. **`Key` is what anything is kept for**
+    (sessions, conversations, tasks), of four kinds: a project
+    (`Key::project(&ProjectId)`, `project_id()`), the place with no
+    project (`Key::no_project()`, `is_no_project()`), and, as it was
+    before there were projects, a workspace file or else a set of folders
+    (`Key::of`, the old key that data is adopted from; the app keeps
+    nothing new under one). A file is named
+    by a hash of its key (`file_name`), **which never changes for a kind
+    that is there** (`the_names_of_the_files_kept_so_far_stay_as_they_were`:
+    a folders key hashes its folders sorted as paths, not in a project's
+    order; a project hashes `project` and its id, no project `none`), and
+    says its key in a word of its own (`workspace`, `folders`, `project`,
+    `no_project`: `write`, which takes the place of any key written
+    there, and `wrote`, by which a key of one kind never reads a file of
+    another). `Store::copy_to(from, to)` copies a session as it was
+    written to a key that has none, on disk or saved by this run.
+    Blocking.
+  - `projects.rs` (and `projects/tests.rs`) — the projects: a name and
+    a list of folders each (`Project`: `id`, a `ProjectId`, plain text of
+    hex digits and `-`; `name`; `folders`, each once, in the order
+    `file_tree::root_order` has, so "the first folder" is the first by
+    name; `workspace_file`, if it was made of one; `created` and `opened`
+    in milliseconds; `adopted`; `key()`, `old_key()`, `first_folder()`).
+    What is kept for a project is kept under its id (`Key::project`), so
+    attaching or removing a folder moves nothing. `Projects`: `all()`
+    the newest opened first, `get`, `add` (the name trimmed; a blank one,
+    or one another has, capitals aside, refused in plain words), `rename`,
+    `attach`, `detach`, `set_folders`, `set_workspace_file` (a project
+    saved as a workspace), `opened`, `set_adopted`, `remove`
+    (the entry only: nothing kept for it is deleted), `of_folders` (the
+    same set in any order; none for no folders; of several, one made of
+    no workspace file first), `of_workspace_file`, `name_for` (the
+    folder's last component, `norma`, `norma 2`…, which `add` takes),
+    and what opening finds or makes: `for_folders` (the project of
+    exactly those folders, else a new one named by `name_for`; none for
+    no folders) and `for_workspace_file` (the file's project, else a new
+    one named after the file; its folders made those the file lists),
+    both noting it opened.
+    Kept in `projects.json` beside the settings (`workspace_file` and
+    `adopted` only when set); `Store` writes it, newest turn wins, and
+    `exists()` says whether anything was ever kept. Whatever the file,
+    an answer, not a panic (`every_start_of_a_projects_file_is_read`):
+    an entry with no id, or the id of one before it, is passed over, one
+    with no name or another's is given its own. `from_recent` makes the
+    first projects of what `recent.rs` lists (one for each set of
+    folders and each workspace file, in the list's order, a workspace
+    file's with no folders: none is read). **`adopt(from, to, sessions,
+    chats, issues)` copies what was kept under an old key to a project's,
+    and never moves or writes over anything** (`session::Store::copy_to`,
+    `chats::Store::copy_to`, `issues::Store::copy_to`; `Adopted` counts
+    what was copied), so it can be done again; `Project::adopted` is for
+    whoever calls it to set; `to_adopt` is the copy a project still
+    needs (not adopted, and an old key), `now_millis` the time projects
+    are noted with. `scratch(app_folder)` makes and gives back
+    `<app folder>/scratch`, where Claude Code and Codex run in No
+    project; what is put there is never cleared. The workspace opens
+    them (`src/ui/projects.rs`). Blocking.
   - `recent.rs` — what was opened lately, newest first, at most 10:
     sets of folders (in the order opened) and workspace files, each
     once (the same folders in another order are the same). Kept in
@@ -416,6 +472,16 @@ both (`default-members`).
     what it was told, so it is never taken for the model's own), and
     how long a turn
     took as it is shown (`took`: `12s`, `1m 05s`, `1h 02m`).
+    **What a conversation may reach is its own folder
+    (`Options::folder`) and the other folders of its project
+    (`Options::also`), those that are there now (`agent::existing`:
+    each once, without the folder itself), and never a folder outside
+    the project**: `also` is empty as `Options::new` makes it, and
+    stays so for a run's workers, `once_options` and the servers'
+    sheet; the panel gives each conversation the project's folders
+    (`assistant/folder.rs`); each provider is given it its own way
+    (below), and `Session::set_also` tells a session of Ollama's, which
+    is not started again, what they are now.
     `transcript` is what was said as `with_earlier` writes it (`**User:**`
     / `**Assistant:**` over each turn, the newest up to `EARLIER_MOST`).
     `agent/once.rs` is a question asked of a model once, apart from any
@@ -451,7 +517,12 @@ both (`default-members`).
     each `result`'s `modelUsage` added up (or its `usage`, named by the
     session's model, when there is no `modelUsage`), and its
     `duration_ms`: right only if those are of the one turn, which was
-    not checked against the real Claude Code. `agent/codex.rs` (and
+    not checked against the real Claude Code. Each folder of
+    `Options::also` that is there is passed as `--add-dir <folder>`
+    (the flag as `claude --help` of 2.1.353 names it), a flag each,
+    before `--agents`, which stays after every other flag
+    (`the_projects_other_folders_are_directories_more`).
+    `agent/codex.rs` (and
     `agent/codex/tests.rs`) is the user's own Codex: `codex app-server`
     (found on the path, then where installers put it, then inside
     `/Applications/Codex.app` on macOS), talked to in JSON-RPC, a
@@ -480,7 +551,18 @@ both (`default-members`).
     spent is `thread/tokenUsage/updated`'s totals, by what is new since
     the last, given to the model the turn ran on, said before each
     turn's end (`inputTokens` taken to hold `cachedInputTokens`, not
-    checked). Its MCP servers are asked of a session started with
+    checked). **The project's other folders are only told to Codex**:
+    `thread/start` and `thread/resume` take one folder (`cwd`) and no
+    others (the schema of codex-cli 0.179.0; more folders to write in
+    are part of the sandbox's policy, which Norma never sets, and
+    nothing is passed through `config`), so the text of each
+    `turn/start` ends with a sentence naming those of `Options::also`
+    that are there then, by their paths in full (`codex::folders_hint`,
+    put after the message by `claude_agents::with_hint`, so not after a
+    command or an empty message; it never says "tool", which the UI
+    test's stand-in takes for a command). The model adds it, so the
+    panel adds nothing for it. Its MCP servers are asked of a session
+    started with
     `Options::servers`: an ephemeral `thread/start` in the folder (no
     models, no turn), then `mcpServerStatus/list` in it (`detail:
     toolsAndAuthOnly`, by pages), read for the name, `pluginId`,
@@ -505,9 +587,31 @@ both (`default-members`).
     to itself it leaves out the oldest of what was said, the task
     first, and answers what is left. Only a run's workers say so, and a
     worker is also sent `keep_alive` 30m, so its model stays loaded.
+    The system message names the folder the user works in and, after
+    what the model can do there, each other folder of the project by
+    its path in full (`system`; with none it is as it always was),
+    those of `Options::also` that are there at each request
+    (`Chat::set_also` replaces them; a session with `writes` keeps
+    none).
     `agent/files.rs` is the tools such a model is given to look at the
     open folder with (list a folder, read a file, look for text), which
-    change nothing and reach nothing outside it; a file is read from
+    change nothing and reach nothing outside it; **in a project of
+    several folders they look in all of them** (`prepare_in(folder,
+    also, …)`: the conversation's folder first, then those of `also`
+    that are there): a path is from the conversation's folder on, or
+    in full, and is taken if, once its links are followed, it is
+    inside any of them, else refused unasked ("… is outside the
+    project's folders."; with no other folder, "… is outside the open
+    folder." as before), so a link out of a folder is refused and one
+    into another folder of the project is taken as where it leads;
+    `list_folder` with no path lists the conversation's folder and a
+    search with none looks through it alone; a search of another
+    folder names its files in full; what may hold secrets is told from
+    the folder a path ends up in on (what that folder is called says
+    nothing) and asked about each time in every one; the leave for a
+    look (`Asks::Folder`) is kept for the folder it ends up in
+    (`Call::root`), so each tool is asked about once more in each
+    folder; with `writes` there is only the one folder; a file is read from
     a line on (`from_line`, from 1; the start without), at most
     100,000 bytes for a conversation and 32,000 for a run's worker (a
     single line longer than that is still given whole up to 100,000)
@@ -568,13 +672,27 @@ both (`default-members`).
     It inherits the chat model in that case. Claude Code adds those to the files' (read from the
     real 2.1.348's answer to `initialize`). Blocking.
   - `chats.rs` — the conversations with the assistant, kept for each
-    workspace (or set of folders) as `session.rs` keeps the terminals:
+    key (`session::Key`: a project, No project, or, from before there
+    were projects, a workspace or a set of folders) as `session.rs`
+    keeps the terminals:
     `chats/<hash of the key>/<id>.json` beside the settings, a file each,
-    naming the key it was kept for. `Store` writes them, newest turn
-    wins; times are in milliseconds. Blocking.
+    naming the key it was kept for. `Chat::folder` (the folder of its
+    project the conversation works in, written as text whatever its name
+    is made of) and `Chat::task` (the id of the issue it was started
+    from, which `Summary::task` says too) are written only when set, so
+    an older file reads as before; the app sets the folder (once its
+    provider starts, or one is chosen: `assistant/folder.rs`) and the
+    task (a chat started from one, until it is unlinked:
+    `assistant/task_link.rs`). `Store`
+    writes them, newest turn wins; `copy_to(from, to)` writes again for
+    `to` each conversation of `from` that `to` has none with the id of
+    (every one, not only the 200 listed; one that can't be read, or that
+    `to` deleted in this run, is passed over); times are in milliseconds.
+    Blocking.
   - `issues.rs` (and `issues/`) — the tasks of the tracker, called
-    issues in the code (`Task` is the plan's), kept for each workspace
-    (or set of folders) as the conversations are: `issues/<hash of the
+    issues in the code (`Task` is the plan's), kept for each key (a
+    project, No project, or from before there were projects a workspace
+    or set of folders) as the conversations are: `issues/<hash of the
     key>/<id>.json` beside the settings, a file each, naming the key it
     was kept for (`Issue`: id, a number shown as `#12`, title, a
     `summary` (a short overview, shown by default) and a `description`
@@ -598,6 +716,14 @@ both (`default-members`).
     archived or not), kept in `epics/` beside the tasks' files, sorted
     by name or date (`EpicSort`, `sort_epics`), and the tasks laid out
     under them (`grouped`: a `Group` per epic, then those in none).
+    `issues/context.rs` is what a chat started from a task is told of it
+    (`Brief`: number, title, summary, description, `Brief::of`;
+    `label`, `#12 title`; `block`: a line of its own, `HEAD`, then
+    `Task #12: title`, then Summary and Description where not blank,
+    cut between two characters at `MOST_SUMMARY`, 2,000 bytes, and
+    `MOST_DESCRIPTION`, 4,000, saying so; never `tool` or `slow`),
+    `with_task` (the message, a blank line, the block) and
+    `carries_task` (whether a message as kept carried one).
     `issues/draft.rs` is a task drafted by a model from a conversation
     (`Draft`: title, summary, description, at most `MOST_SUBTASKS`, 8,
     subtasks of one line): what the model is asked (`prompt(source,
@@ -634,7 +760,11 @@ both (`default-members`).
     not (one that can't be read is passed over, not copied as empty);
     `carries` says whether a change of key copies at all (to a
     workspace file, or to folders that hold every folder of the old;
-    never when a folder is removed). Blocking.
+    never when a folder is removed; from a workspace file or folders to
+    a project, never from a project or No project to another key, nor
+    to No project); the workspace no longer changes the key without
+    leaving, so the sidebar's copy on a change of key is never taken
+    now. Blocking.
   - `chat_export.rs` and `chat_export/` — a conversation written out:
     as Markdown (`markdown`: a rule and `## You` / `## Assistant` over
     each turn, the answers as they were written, a block of code an
@@ -670,7 +800,12 @@ both (`default-members`).
   - `mention.rs` — files given to the assistant: a name typed after an
     `@` that starts a word (`typed`, the caret after the `@`), the files
     of the open folder it could be, best first (`matching`, at most 50),
-    the message with `@path ` put in (`complete`); and a file, folder or
+    the message with `@path ` put in (`complete`); with several folders
+    listed (`file_list::list`, whose labels then start with the
+    folder's name, `app/src/main.rs`) a file is found by its label and
+    written by its path (`written`, `complete_file`): from the
+    conversation's folder on when it is in it, else in full, never the
+    label; and a file, folder or
     lines attached (`Attachment`: its path, its label from the folder,
     lines from 1 and the name they were taken for), told after what was
     typed (`with_attached`). Names only: nothing is read here.
@@ -714,16 +849,96 @@ both (`default-members`).
 - `src/ui/` — the window.
   - `workspace.rs` — root view: the workspace file, pickers, the title,
     watching the disk, quitting. `menu_bar.rs` is its in-window menu bar.
+  - `projects.rs` — the projects as the workspace opens them
+    (`ProjectList`: the `Projects`, where they are kept, the scratch
+    folder, what waits for them to be read): `use_projects`,
+    `current_project` (`None` is No project), `switch_project`,
+    `enter_place` (what every opening goes through),
+    `folders_are_the_projects` (the folders open are the
+    project's), `tell_place` (the assistant's folder and the key given to
+    the assistant and the tasks), `when_projects_known`.
+  - `switcher.rs` — the switcher of projects, the head of the list of
+    sessions (`render_switcher`, handed to
+    `AssistantPanel::render_sessions` in place of its old SESSIONS
+    heading, `PANEL_HEADER_HEIGHT` tall): the project's name, or No
+    project, and a chevron; a click opens its menu
+    (`render_project_menu`, `deferred`, in `menu_open`, so the
+    workspace's cover closes it; `project_menu_items`): the projects,
+    the newest opened first, No project, the one open ticked (chosen
+    again it does nothing), a line, New project… and Open folder…
+    (`OpenFolder`). Under the head, only while a project is open, one
+    row `layout::PROJECT_CHIPS_HEIGHT` (30) tall that never wraps: a
+    chip for each of the project's folders (its name, the path in full
+    as a tooltip, × `detach_folder`: `Projects::detach` first, saved,
+    then the root taken out of the tree as Remove Folder does; nothing
+    on disk touched) and + (`prompt_to_add_folders`, Add Folder…'s
+    picker). Everything is read from the workspace's project as it is
+    drawn. New project… (the menu, or the start screen's New Project…)
+    opens a form over the window on a cover of its own
+    (`render_new_project`, `NewProject`), in the key context
+    `NewProjectForm` with raw keys (Enter creates, Escape and the cover
+    put it away; Paste goes into the name, the rest that edits is
+    swallowed): a name, the folders to attach (Add folder…,
+    `Picker::ProjectFolders` through the thin wrapper
+    `ask_new_project_folders`; the test calls `add_new_project_folders`;
+    none is allowed), Cancel and Create (`create_project`:
+    `Projects::add` with the folders, saved, then `switch_project`). The
+    name is `Projects::name_for` the first folder until one is typed; a
+    blank or taken one, or projects not read yet, is refused under it in
+    plain words. **Leaving while a chat works asks first, in place**
+    (`confirm_leave(Leave, …)`, the one door of `switch_project`, the
+    project of folders opened, and a workspace file opened): with
+    `AssistantPanel::working_chats` 0 it opens at once; else a row where
+    the click was (under the head when there was none), "Switch
+    project? Chats are working and will be stopped. Keep working ·
+    Switch" ("A chat is working" for one), in the style of
+    `assistant/closing.rs` (`render_leaving`, deferred, priority 2);
+    what was to be opened waits in it (`Leave`: a project, folders, a
+    workspace file) and Switch opens it (`confirm_switch`), Keep working
+    drops it (`keep_working`). The start screen's cards
+    (`render_project_cards`, `start_cards`) are here too. Where each
+    part was painted is noted (`project_spot`: `switcher`,
+    `menu-project-N`, `menu-none`, `menu-new`, `menu-open`, `chip-N`,
+    `chip-remove-N`, `chip-add`, `card-N`, `start-new`, `leave-keep`,
+    `leave-switch`, `form-…`, and `list-chats`, `list-tasks` of the
+    switch under it, `tasks_pane.rs`), which `tests/ui/switching.rs`
+    clicks; `sessions_head_height` is how much the sessions (or the
+    tasks) are under the menu bar's line: the switcher, the chips while
+    a project is open, and the switch `Chats | Tasks`.
   - `recent.rs` — what was opened lately, for the workspace: reading and
     keeping the list (`use_recent`, `remember_opened`), opening an entry
-    again (`open_recent`), and, with nothing open, the list drawn where
-    the text would be (`render_recent`): Open Folder…, Open Workspace…
-    and the entries.
-  - `sidebar.rs` — the `Sidebar` view: the row that switches between
-    its four views, Explorer, Source Control (Git), Search and Tasks,
-    an icon each `SIDEBAR_SWITCH_BUTTON_WIDTH` (40) wide with a tooltip,
-    Source Control's and Tasks' with a count beside it (changed files;
-    tasks not over, those of archived epics too), clicked by position (`layout::sidebar_switch_center`);
+    again (`open_recent`), and, with nothing open, the start screen drawn
+    where the text would be (`render_recent`): Start (Open Folder…, New
+    Project…, Open Workspace…) and Projects, a card for each (its name
+    and its folders' names; a click opens it), or "No projects yet.".
+    What was opened lately is in File → Open Recent only.
+  - `tasks_pane.rs` — the switch `Chats | Tasks` of the left panel
+    (`render_list_switch`, `layout::LIST_SWITCH_HEIGHT`, 32, under the
+    switcher and the chips, so `sessions_head_height` counts it; its two
+    segments noted where painted, `list-chats` and `list-tasks`,
+    `project_spot`): which list is under it (`LeftList`,
+    `Workspace::left_list`, `show_left_list`; the workspace's, not
+    remembered, Chats as a window opens). Chats is the list of sessions
+    as it was; Tasks is the tree of tasks (`render_tasks`: the
+    sidebar's `render_issues` and its menu of a task, an epic or the
+    order, drawn with the sidebar's listeners as the sessions are drawn
+    with the panel's), handed to `render_sessions` as its `body`, in
+    place of the sessions; what is at the bottom (Agents, Setup) stays
+    under either. The Tasks segment counts the tasks not over, not
+    subtasks, those of archived epics too (`tasks_count`), in a badge;
+    the workspace asks for the tasks (`list_issues`) as it is drawn,
+    whichever list is shown and with the panel hidden, since the count
+    and what the assistant offers need them. Chats, and hiding the
+    sessions, put away a menu of the tasks and the field of a title
+    (`Sidebar::close_tasks_menu`); hiding the sidebar at the right
+    does not (`close_tree_menu`). `tasks_top` is where the tasks begin,
+    for the tests.
+  - `sidebar.rs` — the `Sidebar` view, which starts with its header:
+    one of its three views, Explorer, Source Control (Git) and Search,
+    chosen from the rail (`sides.rs`), which also has Source Control's
+    count (changed files). It also keeps the tasks (`issues_view.rs`),
+    which the workspace draws in the left panel (`tasks_pane.rs`); it
+    draws its context menu only when it is not one of the tasks';
     the tree, its selection (which follows the file
     being shown), reading folders, the New File and New Folder buttons
     above the tree and the icon beside each name; a row is dragged as a
@@ -748,9 +963,12 @@ both (`default-members`).
     the field, the Aa and W toggles, what was found, the list of it
     grouped by file; a click on a place goes there (`Editor::go_to`), on a
     file hides or shows its places. `Workspace::find_in_files` is here.
-  - `issues_view.rs` — the sidebar's fourth view, Tasks (issues in the
-    code; the word on screen is task, the switch's tooltip "Tasks"): the
-    header TASKS with, at its right, the order of the epics (a button
+  - `issues_view.rs` — the tasks (issues in the code; the word on
+    screen is task), kept by the sidebar's entity and drawn by the
+    workspace in the left panel under the switch's Tasks
+    (`tasks_pane.rs`), at the size of the sessions' text
+    (`sessions_text`, `sessions_height`, `issue_row_height`): a row
+    (`layout::TASKS_HEADER_HEIGHT`, 30) with, at its right, the order of the epics (a button
     saying it, `A→Z`, `Z→A`, `Oldest`, `Newest`, whose menu is the four
     orders and Show archived, ticked as chosen: `open_sort_menu`,
     `order_epics`), New epic (`new_epic`, `icons::NEW_EPIC`) and +
@@ -793,12 +1011,28 @@ both (`default-members`).
     and New Subtask… (last, so the items above stay where they are
     clicked; the field says "New subtask of #N", `IssueFor::NewSubtask`,
     `make_subtask`, which opens the task and its epic); a subtask's menu
-    is its statuses, Rename… and Delete. A task moved takes its
+    is its statuses, Rename… and Delete. Last of both, after a line for
+    a subtask, is New Chat from Task (`TreeCommand::ChatFromTask`,
+    `chat_from_task`, which says `SidebarEvent::ChatFromTask`; the
+    workspace hands it to the assistant, `assistant/task_link.rs`); so
+    does Chat in a task's tab's head (`IssueRequest::Chat`). A task some
+    chat is linked to (open, or kept as far as the assistant listed
+    them: `AssistantPanel::tasks_with_chats`, pushed by the workspace,
+    `set_tasks_with_chats`, `Issues::with_chats`) has a small chat mark
+    (`icons::CHAT`, `theme.text_muted`) after its title, before the
+    branch mark (` (chats)` in `issue_tree_rows`), which moves neither
+    the mark at the left nor the chevron at the right; what the
+    assistant is told of the tasks is `task_briefs` (none while not
+    known), pushed again when `issues_revision` (moved by each
+    `lay_out`) or whether they are known changed (`Workspace::
+    sync_task_links`, from its observers of the sidebar and of the
+    assistant; each setter draws again only on a change, so they never
+    wake each other for ever). A task moved takes its
     subtasks along (`move_issue`, saved together, `keep_issues`); a
     subtask is never moved alone. Deleting a task deletes its subtasks
     (`issues::with_subtasks`) and their tabs; the question says how many
     (`delete_question`: "Delete task #3 and its 2 subtasks?", "Delete
-    subtask #4?"). The count on the switch is of tasks not over, not of
+    subtask #4?"). The count on the switch's Tasks is of tasks not over, not of
     subtasks. Issues and epics are named by id, never by row. The
     issues and epics are kept here alone: the editor is told what they
     are as they change (`sync_issues`, `close_issues`, and the epics'
@@ -877,6 +1111,14 @@ both (`default-members`).
     kind `Tab`, so the workspace's cover closes it; its rows clicked by
     position in `tests/ui/assistant.rs`, `tab_menu_item`; Close Others
     on the tab of an agent keeps its conversation's tab),
+    `assistant/closing.rs` asks before a tab of a working chat closes
+    (the × and Close, Close Others, Close All through `request_close`;
+    `Chat::active`, or `Chat::changes` waiting for Apply or Discard):
+    in place under the click, `Keep open · Close this chat? · Close`,
+    Keep open at the click so a double click keeps it, once for all the
+    tabs to close, no system dialog; Close goes through `close`; the
+    buttons and each tab's × are noted where painted (`closing_button`,
+    `tab_close_button`; `tests/ui/assistant.rs`, `closing_asks`),
     `assistant/said_menu.rs` is the menu of what was said, opened by a
     right click in the conversation (the panel's `Menu` of the kind
     `Said`): Copy, Add to task as finding… and as review…, each going on
@@ -900,9 +1142,13 @@ both (`default-members`).
     as the panel knows it (`set_presence`, `offered_of`, `known_of`,
     `first_provider`, `no_provider`) and what is said in place of the
     welcome with none (`render_no_provider`, Check again),
-    `assistant/profile.rs` is the profile: PROFILE, the last row of
-    the list of sessions, with Norma's mark (`icons::NORMA`), and the
-    sheet it opens, which says how each provider is on this machine
+    `assistant/setup.rs` is Setup: its row, the last of the list of
+    sessions, with Norma's mark (`icons::NORMA`) and how many providers
+    are set up (`setup_status`), and the popup it opens
+    (`render_setup`, `SetupSection`, `open_setup`, `close_setup`,
+    `setup_content`), whose sections are the three sheets below,
+    `assistant/profile.rs` is the profile: Setup's section Profile, a
+    sheet which says how each provider is on this machine
     (`profile_rows`, `set_signed`, `look_for_accounts`),
     `assistant/selection.rs` is what is selected of
     what was said: places in a conversation, the mark under the text,
@@ -923,17 +1169,79 @@ both (`default-members`).
     written again in place as they come, `status_at`; `/mcp` the servers
     sheet on Codex's, `open_servers_on`, starting no Claude Code; `/new`
     a new conversation, `fresh_chat`), with no turn and nothing sent,
-    `assistant/attach.rs` is the menu of the folder's files over the
-    message while one is typed after `@` (any provider; listed once for
-    the folder and matched on background threads, the newest winning;
-    the same keys and key context as the commands', `CommandMenu`), and
+    `assistant/attach.rs` is the menu of the files of all the project's
+    folders (No project's scratch folder) over the message while one is
+    typed after `@` (any provider; listed once for the folders by
+    `file_list::list`, labelled from each folder's name when there are
+    several, and matched on background threads, the newest winning;
+    put in by `mention::complete_file`, from the conversation's folder
+    on when the file is in it, else in full; the same keys and key
+    context as the commands', `CommandMenu`), and
     the files, folders and lines attached to the message: chips over
     it (`attach_file`, `drop_file` for a row of the tree dropped on the
-    panel, `attachment_of`), sent as a list after what was typed and so
-    said and kept in the conversation,
+    panel, `attachment_of`, named from the shown conversation's folder
+    on), sent as a list after what was typed and so said and kept in
+    the conversation,
+    `assistant/folder.rs` is the folder of the project a conversation
+    works in (`Chat::folder`, `folder_of`): until it is chosen or its
+    provider starts, the default, the project folder of the file the
+    editor shows (`set_shown_file`, which the workspace's observer of
+    the editor calls, drawing again only when that folder changes),
+    else the project's first by name; in No project the scratch folder.
+    `start` keeps the folder it starts in (`Chat::folder`, kept with the
+    chat; `started_in` while it runs) and gives the provider
+    `Options::folder` and the project's folders as `Options::also`
+    (not the orchestrator: neither its planner nor its workers are
+    given any). Under the box
+    of the message, in a project, a chip with the folder's name
+    (`render_folder_chip`, `FOLDER_ROW_HEIGHT` with its gap, which the
+    box stands higher by once something was said; never in an agent's
+    tab or in No project) opens the panel's `Menu` of the kind `Folder`
+    (in `menu_is_open`), the project's folders with the one it works in
+    ticked; a file put in after `@` or attached keeps the folder of a
+    chat that has none yet (`pin_folder`), as its path is from there on;
+    one chosen (`choose_folder`) relabels what is attached and is kept
+    with the chat, refused
+    under the message while it or an agent of it is at work and while a
+    plan or a run's changes wait. For a provider that works in a folder
+    it ends the session (`Chat::end_for_folder`), drops `resume` (Claude
+    Code and Codex keep a conversation per folder) and notes "Works in
+    <folder> now: <provider> starts anew there with the next message,
+    and what was said goes with it." (`carries_earlier`); Ollama is told
+    (`set_folder`, `set_also`). `set_place` takes the project's folders
+    too (`follow_folders`): a chat goes on in its folder while that is
+    the project's, the others' sessions are told (`Session::set_also`);
+    one whose folder was taken out works in the default one, its
+    provider ended and `resume` dropped, with a note; a chat opened again
+    with a folder no longer the project's does the same (`kept_folder`),
+    and one kept with none but a conversation to go on with began in
+    the first folder. The chip and the rows note where they were painted
+    (`folder_chip_center`, `folder_row_center`) for
+    `tests/ui/chat_folder.rs`,
+    `assistant/task_link.rs` is a chat started from a task
+    (`chat_from_task`: a new chat as New Chat makes one, the one shown
+    if nothing was said in it, linked by `Chat::task`, a `TaskLink`:
+    the task's id, its `Brief` as known then, and `told`): a chip beside
+    the folder's in the same row under the box (`render_chips`, one row
+    tall whether either or both are drawn, so in No project too),
+    `#12 title` as the workspace last said (`set_task_briefs`), "Task"
+    while the tasks are not known and the chat was opened again, and
+    `TASK_REMOVED`, "Task removed", once they are known without it; a
+    click shows the task's tab (`AssistantEvent::ShowTask` →
+    `Sidebar::reveal_issue`), its × unlinks the chat (`unlink_task`, no
+    question, kept so). The first message sent while linked and not
+    `told` has the task's block after what was typed, before what is
+    attached (`take_task_block`, `issues::with_task`), so it is said,
+    kept and carried as any message; later ones carry nothing. A task
+    deleted is told nothing of. Kept with the chat (`chats::Chat::task`);
+    opened again, it is `told` if a message carried a block
+    (`Chat::told_a_task`). The chip and its × note where they were
+    painted (`task_chip_center`, `task_unlink_center`) for
+    `tests/ui/task_chats.rs`. The list of kept chats is read as the
+    left panel is drawn whichever list it shows, for the marks,
     `assistant/search.rs` is the sheet that searches what was said (Chat
     → Find in Chat…, Cmd/Ctrl+F in `AssistantInput`; Search All Chats…,
-    Cmd/Ctrl+Shift+J), over the assistant as the servers' is, in the key
+    Cmd/Ctrl+Shift+J), over the assistant, in the key
     context `ChatSearch` (raw keys; what edits is swallowed): This chat
     or All chats, the open ones searched as they are now, the kept ones
     on a background thread, the newest question winning; a place
@@ -953,14 +1261,13 @@ both (`default-members`).
     tooltip says the run is reviewed before Apply or offered without a
     review, and `review::CHAT_HINT` is never sent to the planner: only
     Claude Code and Codex are sent it), `assistant/servers.rs`
-    is the sheet of MCP servers over the assistant, the Claude Code it
-    asks, and the row of the list of sessions that opens it,
+    is the sheet of MCP servers, the Claude Code it asks (Setup's
+    section MCP Servers),
     `assistant/orchestration.rs` is the sheet of the orchestrator's
     setup (a default and a fallback model for each kind of work, how
     many run at once, Ollama's time limit, Reset to defaults), its
-    Claude Code and Codex sides (per-role model choices) and the
-    row ORCHESTRATION
-    that opens it, `assistant/plan.rs` is a conversation with the
+    Claude Code and Codex sides (per-role model choices), Setup's
+    section Orchestration, `assistant/plan.rs` is a conversation with the
     orchestrator: choosing it (`choose_orchestrator`, the first row of
     the menu of models) and `/orchestrate …`, what a run is given
     (`run_settings`, `use_runs`), and the card of a plan that waits
@@ -991,11 +1298,13 @@ both (`default-members`).
     (`Spot`, left by `measure`), so a place under the mouse is a byte of
     it; what a press, a drag and the keys that move the caret do; Cut
     and Copy; and the text drawn with what is selected marked (`parts`).
-  - `sides.rs` — the buttons that hide and show the parts of the
-    window (`side_buttons`: the sessions', the editor's, the
-    terminal's, the sidebar's), which the editor's last row of tabs
-    and, while the editor is hidden, the assistant's row both draw;
-    and which parts are shown (`Sides`).
+  - `sides.rs` — the rail at the window's right edge, which the
+    workspace draws (`Workspace::render_rail`): what each of its
+    buttons is now (`Workspace::rail`, a `RailEntry` each: its icon,
+    whether it is lit, what its badge counts, its tooltip; what is
+    drawn and what the tests look at), the views of the sidebar at its
+    top (`click_rail_view`) and, at its foot, the buttons that hide and
+    show the sessions, the editor and the terminal.
   - `theme.rs` — the dark and the light colours, and which is in use.
   - `zoom.rs` — the zoom outside the text of files: the element that
     draws a preview or a conversation at it (`Zoomed`, `at_zoom`), the
@@ -1019,14 +1328,15 @@ both (`default-members`).
     window (Norma → Settings… on macOS, File → Settings… elsewhere): the
     list of themes, and under it three groups of − and +: Editor &
     assistant font size, Explorer font size, Sessions font size
-    (`SizeOf`). Also the sizes of the sidebar's and the sessions' text,
+    (`SizeOf`; the sessions' is of the tasks too, which are in the left
+    panel). Also the sizes of the sidebar's and the sessions' text,
     read as drawn (`explorer_text`, `explorer_height`, `sessions_text`,
     `sessions_height`), set by the workspace (`set_list_font_sizes`).
   - `editor/` — the `Editor` view: `mod.rs` (the open files, the panes
     and their tabs, opening, drawing), `panes.rs` (splitting, going from
     pane to pane, moving tabs between them), `tabs.rs` (the row of tabs
     above the text, dragging them, and the menu of a tab: Close, Close
-    Others, Close All, Copy Path), `rows.rs` (the rows the text is
+    Others, Close All, Copy Path, Split Right), `rows.rs` (the rows the text is
     drawn in, wrapped or not, and places on screen), `saving.rs`
     (auto-save, Save, closing, quitting), `commands.rs` (keys, mouse,
     clipboard; a double click selects a word, a triple click a line, and
@@ -1251,8 +1561,8 @@ both (`default-members`).
 - **Root folders are identified by `RootId`, not by position.** Positions
   shift when a folder is added (it goes where its name puts it, not at the
   end) or removed, and late directory reads would land in the wrong place.
-  "The first folder" (where Claude Code and a new terminal start) is the
-  first by name, and a workspace file is saved in that order.
+  "The first folder" (where a new terminal starts, and a chat when no
+  file of another folder is shown) is the first by name, and a workspace file is saved in that order.
 - **Global actions are handled in `app/mod.rs` through `in_workspace`, which
   defers.** An action can arrive while the window is mid-update; updating it
   again right then fails silently.
@@ -1295,7 +1605,7 @@ both (`default-members`).
   the one it wrapped at. At 13 everything is where it was, so the
   places the tests click stay put; a scenario that changes the size
   sets it back, and a new `Workspace` starts at its own (13 in tests).
-- **The sheets (ORCHESTRATION, MCP SERVERS, PROFILE) and the welcome
+- **The sheets (Setup's MCP Servers, Orchestration, Profile) and the welcome
   ("How can I help?", its text and the keys under the message) are drawn
   at the conversation's own size**: the code font's, zoomed
   (`zoom::sheet_text(size)`: `font_size()` plus how far `size` is from
@@ -1315,10 +1625,14 @@ both (`default-members`).
   `sessions_text`), and every row height there goes through
   `explorer_height` / `sessions_height` (`layout::row_height`,
   `search_row_height`, `session_row_height`, `history_heading_height`,
-  `agent_row_height`, `agents_heading_height`), rounded to whole
+  `agent_row_height`, `agents_heading_height`; the tasks, which are in
+  the left panel, at the sessions' size: `issue_row_height` and the
+  texts and field of `issues_view.rs` through `sessions_text` /
+  `sessions_height`), rounded to whole
   pixels: at 13 each is the old constant, which the tests still import.
-  The bars as tall as the rows of tabs (the sidebar's switch and
-  header, SESSIONS) keep their height; the context menu and the agents
+  The bars as tall as the rows of tabs (the sidebar's header,
+  the switcher of projects over the sessions and its row of chips) keep
+  their height; the context menu and the agents
   menu over the message keep 13. A new `Workspace` sets both back to
   13. The new groups of the Settings window are clicked by position
   (`layout::settings_size_button`).
@@ -1370,8 +1684,8 @@ both (`default-members`).
   (`WindowBounds::Maximized` in `main.rs`: zoomed on macOS, maximized on
   Windows, not the full-screen mode of either), with 1100 by 720 to go
   back to. **With no folder open the sidebar says so and has no button**:
-  a folder is opened from the list drawn where the text would be
-  (`render_recent`), the File menu or the keys.
+  a folder is opened from the start screen drawn where the text would be
+  (`render_recent`), the switcher's menu, the File menu or the keys.
 - **Only `main.rs` gives the workspace a settings file** (`use_settings`),
   so the UI test never reads or writes the settings of whoever runs it;
   the harness sets the dark theme whatever the system is.
@@ -1399,22 +1713,54 @@ both (`default-members`).
   to the file behind the panel. Where the main modifier is Ctrl, the
   global shortcuts are bound to `NoAction` in that context so that
   Ctrl+C reaches the shell.
-- **From the left: the sessions, the assistant, the editor, the sidebar
-  (Explorer, Source Control, Search, Tasks); the panel of terminals is under the last
-  three** (`Workspace::render`). The list of sessions is the whole
-  height of the window, and the panel does not run under it. The
-  assistant is always shown: nothing in the app hides it. The sessions,
+- **From the left: the sessions (with the tasks under the switch
+  `Chats | Tasks`), the assistant, the editor, the sidebar (Explorer,
+  Source Control, Search), and the rail at the window's right edge; the panel of terminals is under the assistant,
+  the editor and the sidebar** (`Workspace::render`). The list of
+  sessions and the rail are the whole height of the window (under the
+  in-window menu bar), and the panel runs under neither. The
+  assistant is always shown: nothing in the app hides it, and the rail
+  is always shown too, with no folder open as well. The sessions,
   the editor, the panel and the sidebar are each hidden and shown
   (`toggle_sessions`, `toggle_editor`, `toggle_terminal`,
   `toggle_sidebar`; View → Sessions, Editor, Terminal, Sidebar). How
   wide each part is drawn is worked out in one place, `widths`, which
-  drawing, `render_grip` and `drag_to` all use: the sidebar's width is
-  measured from the window's right edge, the sessions' from its left,
+  drawing, `render_grip` and `drag_to` all use: the rail is given its
+  `RAIL_WIDTH` (44) first, the sidebar's width is measured from where
+  the rail begins, the sessions' from the window's left edge,
   and the assistant's from where the sessions end. The tree's menu,
   opened near the window's edge, is moved left to fit. The UI test
-  names the edges (`harness::SIDEBAR_LEFT`, `EDITOR_LEFT`,
+  names the edges (`harness::SIDEBAR_LEFT`, `SIDEBAR_RIGHT`, where the
+  rail begins, `EDITOR_LEFT`,
   `EDITOR_RIGHT`, with the sessions and the assistant hidden): the text
   starts at the window's left edge there.
+- **The rail is `RAIL_WIDTH` wide, on the sidebar's background, with a
+  line at its left** (`sides.rs`). At its top are the views of the
+  sidebar, Explorer, Source Control and Search, each a button
+  `RAIL_BUTTON_SIZE` (32) square, `RAIL_BUTTON_GAP` (4) apart, with a
+  tooltip; Source Control's count is a badge at the
+  button's top right corner (`theme.accent`, `theme.on_accent`, 9 px;
+  `99+` past 99), none for 0. The view shown, while the sidebar is
+  shown, is lit: `theme.selected` behind it and a 2 px `theme.accent`
+  bar along its right edge. **A click on the lit button hides the
+  sidebar (`toggle_sidebar`); a click on another shows the sidebar on
+  that view** (`click_rail_view`), so no button is lit while the
+  sidebar is hidden. At its foot are the buttons of the sessions, the
+  editor and the terminal, in the order of the parts they hide: their
+  icon is filled while the part is shown and outlined while it is
+  hidden, and they dispatch `ToggleSessions`, `ToggleEditor` and
+  `ToggleTerminal`. The sidebar has no button of its own there:
+  `ToggleSidebar` is the View menu's and the keys'. The workspace
+  draws the rail from what it is itself (`Workspace::rail`), so
+  nothing is told to the editor or the assistant. Tasks is no longer
+  on the rail: it is the switch's in the left panel (`tasks_pane.rs`),
+  whose segment has the count of tasks not over. The buttons are clicked by position in `tests/ui/`
+  (`layout::rail_button_center(RailButton, window, in_window_menu)`,
+  from the window's right edge, the views from under the menu bar, the
+  three at the foot from the window's bottom edge; `harness::rail`,
+  `Ui::click_rail`), and looked at through `Ui::rail_entry`
+  (`tests/ui/rail.rs`). **A test that clicks the button of the view
+  already shown hides the sidebar.**
 - **While the editor is shown the assistant is as wide as it was
   dragged and the editor has the rest; while it is hidden the assistant
   has it all.** Hiding the editor keeps what is open in it, gives the
@@ -1429,7 +1775,11 @@ both (`default-members`).
 - **The sessions are the assistant's kept conversations, drawn by the
   workspace** (`AssistantPanel::render_sessions`, a `Div` whose
   listeners are the panel's): no view of their own, and never the
-  keyboard. The list is read, on a background thread, when it is drawn
+  keyboard but in the field of a task's title, while Tasks is shown
+  (hiding the sessions or choosing Chats drops the field and gives the
+  keyboard it had to the text, `put_tasks_away`). Over them is the switch `Chats | Tasks` (`tasks_pane.rs`);
+  with Tasks, the sidebar's tasks are drawn in their place (`body`),
+  with the sidebar's listeners, and the sessions are not read. The list is read, on a background thread, when it is drawn
   and not known (`Listing::Unknown`: at first, and after something else
   was opened), and kept in order as chats are saved (`save`), not read
   again. **Those open in a tab are listed first; the rest are under
@@ -1445,17 +1795,17 @@ both (`default-members`).
   shares; the files are deleted on one background task). The rows
   (`SESSION_ROW_HEIGHT`) and the heading (`HISTORY_HEADING_HEIGHT`) are
   clicked by position in `tests/ui/assistant.rs` (`session_row`,
-  `history_heading`), where `with_sessions` shows the list for a look
+  `history_heading`, from under the head the workspace gives them,
+  `Workspace::sessions_head_height`: the switcher of projects, its
+  row of chips while a project is open, and the switch), where `with_sessions` shows the list for a look
   and hides it again.
 - **Sizes that are dragged are clamped when drawn too**, not only while
   dragging: the window may have been made smaller since. A grip must be
   the last child of a `relative` element, and is `occlude`d so that the
   press does not also select text under it.
-- The buttons of the terminal panel, the sidebar's switch, the git rows,
-  the buttons at the right end of a row of tabs (the preview button, the split button, then
-  in the last pane a line and the sessions', the editor's, the
-  terminal's and the sidebar's, each `TAB_BUTTON_WIDTH` wide;
-  `layout::row_button_x`),
+- The buttons of the terminal panel, the rail's, the git rows,
+  the button at the right end of a row of tabs (the preview button,
+  alone there, `TAB_BUTTON_WIDTH` wide; `layout::row_button_x`),
   the items of the menu of a tab (as the terminal's, `click_context_item`)
   and the rows and buttons of the Settings window
   (`settings_row_center_y`, `settings_font_button`) are
@@ -1471,13 +1821,21 @@ both (`default-members`).
   while the Settings window is the active one. In the headless test the
   window opened last stays "active" until it is closed, whichever the
   events are sent to.
-- **The split button is beside the row of tabs, not in it**: the row
-  scrolls, and `pane_tab_bounds` counts its children.
+- **The preview button is beside the row of tabs, not in it**: the row
+  scrolls, and `pane_tab_bounds` counts its children. **There is no
+  split button**: a pane is split by Split Editor Right (`Cmd/Ctrl+\`,
+  the View menu) and by Split Right, the last item of the menu of a
+  tab.
 - **The menu of a tab (a right click) closes through the paths the ×
   takes** (`run_tab_command`): Close is `close_tab`, Close Others
   `close_tab` on each other tab of that pane (after showing the one
   clicked), Close All `close_all`; so a file closes only with its last
-  tab, is saved first, and stays open if it can't be. The menu is the
+  tab, is saved first, and stays open if it can't be. **Split Right is
+  its last item** (under Copy Path, or under Close All for a view,
+  which has no Copy Path), so the items above stay where they are
+  clicked: it shows the tab clicked (`activate`) and splits as the
+  split action does (`split`), a new pane to the right of the tab's
+  own, which takes the keyboard. The menu is the
   editor's (`tab_menu`, named by pane and `FileId`, drawn `deferred` in
   that pane's row); the workspace draws the cover that swallows the
   clicks around it (`tab_menu_is_open`, heard through its observer of
@@ -1589,7 +1947,7 @@ both (`default-members`).
   in an agent's tab. The tasks are asked for as it opens
   (`AssistantEvent::AskTasks`; the workspace answers
   `set_task_choices` from `Sidebar::task_choices`, the task of the tab
-  shown in the editor first); with none, or nothing open, the two items
+  shown in the editor first); with none, or the tasks not known, the two items
   are greyed and do nothing. A task chosen is `AssistantEvent::AddToTask`
   (the author is the model as its button names it, `label_of`, or `you`
   for a message of the user's own; the chat is its kept id), which the
@@ -1606,8 +1964,9 @@ both (`default-members`).
   Add to Chat) drafts from what is selected of the conversation shown,
   else from all that was said (`agent::transcript` of `Chat::said`);
   the menu's Create task from this… from what it acts on. Refused under
-  the message, with nothing asked: an agent's tab, nothing said, nothing
-  open (the panel's `key`), a draft already asking in that chat, Ollama
+  the message, with nothing asked: an agent's tab, nothing said, no key
+  yet (the panel's `key`: only while a project takes over what was kept
+  before, "The tasks are not known yet…"), a draft already asking in that chat, Ollama
   with no model, and what the panel may not start (as `start`: only
   `main.rs`'s `use_agents` or a stand-in). The model is the
   conversation's (its effort too; the orchestrator's planner, a Claude
@@ -1717,8 +2076,8 @@ both (`default-members`).
   the line is into the item's lines. Nothing happens while neither line
   changes, so the preview can be scrolled by hand in between. Opening
   a preview follows the top line at once.
-- **The Open Preview button is always there**, after the tabs, left of
-  the split button, in every pane (`RowButton::Preview`); where the shown
+- **The Open Preview button is always there**, after the tabs, the
+  only button of the row, in every pane (`RowButton::Preview`); where the shown
   file can't be previewed (`can_preview`), or nothing is shown, it is
   greyed out, with no hover, and a click does nothing. The row of tabs is
   one button narrower for it in every pane.
@@ -1766,20 +2125,71 @@ both (`default-members`).
   writes what is remembered for whoever runs it; without it, terminals
   stay when something else is opened, and so does the zoom (the tabs
   close).
-- **Opening something else (`open_folders`, `open_workspace`, the first
-  folders of an empty window) leaves one session and enters another**:
+- **What is kept for what is open is kept under its project, or under
+  No project's key; never under its folders** (`ui/projects.rs`). The
+  workspace holds the projects (`Workspace::projects`) and the one open
+  (`project: Option<ProjectId>`, `None` is No project); the sessions,
+  the conversations and the tasks are kept for `Key::project(&id)` or
+  `Key::no_project()` (`Workspace::key`). **A window starts in No
+  project**, which has no folders; `main.rs` enters it given nothing on
+  the command line (`switch_project(None)`), and so does `open_paths`
+  when what it was given opens nothing, so what was left open there
+  comes back. **Nothing is remembered for No project until it, or a
+  project, has been entered** (`entered`, in `session_to_save`), or what
+  was kept for it would be replaced before it was read; so files opened
+  in a window not entered yet are not remembered for No project. Every opening finds or makes a project and
+  enters it through `enter_place` (`leave_session`, `close_folders`,
+  the project's folders and workspace file, `enter_session`): folders
+  opened (`open_folders`, the command line, Open Recent) are the project
+  of exactly those folders, in any order, or a new one named after the
+  first (`Projects::for_folders`); a workspace file is the project made
+  of it, or a new one, its folders made those the file lists
+  (`for_workspace_file`); `switch_project(Some(id))` opens a project by
+  its id, `switch_project(None)` No project. **Adding or removing a
+  folder changes the project's folders, never the key**
+  (`folders_are_the_projects`, from `add_folders` and the sidebar's
+  `FoldersChanged`): nothing is copied, nothing is left behind. With
+  every folder removed the project keeps the ones it had, so that it is
+  found by them again. Folders
+  added in No project are opened as their project, the files open
+  staying open. Save Workspace makes the file the project's
+  (`set_workspace_file`), so opening the file opens the same project; a
+  project with a file is opened as that workspace; in No project Save
+  Workspace is refused ("There is no project to save…"). **Nothing is found,
+  made or opened until the kept projects have been read**
+  (`when_projects_known` holds what is asked meanwhile), or a project
+  would be made twice. Only `main.rs` says where they are kept
+  (`use_projects`, `projects.json` beside the settings, called after
+  `use_recent`); the first time, with no such file, the first projects
+  are made of what was opened lately (`from_recent`). Without it (the
+  UI test, mostly) they are kept in memory while the app runs, made as
+  folders are opened, the same rule. **A project not yet adopted takes
+  over, once, what was kept for its folders or its workspace file
+  before there were projects** (`projects::to_adopt`, `adopt`, on
+  `enter_session`'s background task, after what was left is saved and
+  before anything of the project is read); meanwhile the assistant and
+  the tasks are told no key (`told_key`, `adopting`), so nothing is read
+  or written under it first, and `Project::adopted` is set only if every
+  copy went well (one that failed is tried again the next time, and
+  says nothing). In No project Claude Code and Codex work in
+  `projects::scratch` beside the projects (made on a background thread
+  by `use_projects`; with no projects file there is none, and they say
+  to open a folder), and the orchestrator refuses in plain words ("The
+  orchestrator works in a project: open a folder first.", `why_not`).
+  The switcher is `switcher.rs`.
+- **Opening something else (`open_folders`, `open_workspace`,
+  `switch_project`, folders added in No project) leaves one session and
+  enters another**:
   `leave_session` takes what to remember (before `close_folders` closes
   the tabs) and ends the terminals, `enter_session` saves the old and
   reads the new on one background task, waits for the editor's writes
   to be done (a file of the old one still closing would otherwise take
   a tab brought back for the same path), then sets the zoom and brings
   back the tabs and the terminals. Adding or removing a folder and
-  saving the workspace keep what is open and only re-save, under the
-  new key. While `restoring`, nothing is saved, and only a change (a
-  terminal or tab closed, `none_counts`) may save "nothing", or a
-  remembered session is erased before it is read; `add_folders` sets
-  `restoring` before the first folders of a window are added, so a
-  loose file or zoom there is not saved for them first.
+  saving the workspace keep what is open and the key. While
+  `restoring`, nothing is saved, and only a change (a terminal or tab
+  closed, `none_counts`) may save "nothing", or a remembered session is
+  erased before it is read.
 - **What is remembered is saved on `TerminalEvent::Changed`, not on the
   panel's `notify`**, which fires on every byte a shell writes; and
   when the editor's `layout_mark` (panes, tabs, the one shown, the
@@ -1829,15 +2239,48 @@ both (`default-members`).
   nothing clicked by position moves, and only `set_presence` makes one
   `Missing` (`tests/ui/providers.rs`). Never derive "not there" from
   `installed` or from `Offers::Failed`.
+- **The sheets of MCP servers, the orchestration and the profile are
+  the sections of one popup, Setup** (`assistant/setup.rs`). Its row is the last of the
+  list of sessions, under Agents and a line (`render_setup_entry`,
+  drawn by `render_agents`; `SETUP_ENTRY_HEIGHT`, through
+  `sessions_height`; Norma's mark, SETUP and how many providers are set
+  up, `setup_status`, known without asking anything); a click opens the
+  popup on the section shown last (MCP Servers at first; Profile with no
+  provider set up) and, while it is open, puts it away. **The popup is
+  drawn by the workspace at its root** (`Workspace::render` →
+  `AssistantPanel::render_setup`, a `deferred` of priority 1, whose
+  listeners are the panel's, as the sessions' are), over a cover of the
+  whole window (`theme.cover`) that puts it away when pressed, centered
+  and kept 24 from the window's edges, at most 760 by 680
+  (`setup_content`, the one place that works out where the sheet goes,
+  for drawing and the tests): the list of sections at its left
+  (`setup_section_center`, `SETUP_SECTION_HEIGHT`; MCP Servers and
+  Orchestration greyed with no provider), the sheet of the one shown at
+  its right, drawn as it always was. Which section is shown is which
+  sheet is open (`setup_section`: opening one puts the others away, so
+  only one at a time, and notes it as shown last, `setup_last`, `/mcp`
+  too), so a section's own opening still does what it
+  did: MCP Servers starts the sheet's Claude Code, which ends as the
+  popup closes or another section is shown; Orchestration asks for the
+  models; Profile for the accounts and the limits. A section clicked
+  while it is shown does nothing (its Claude Code is not started anew).
+  **It is not the conversation's**: another conversation shown leaves
+  it open, and gives its keyboard back to the sheet if the message took
+  it, as it does from whatever took it (Go to File, the terminal:
+  nothing under the cover can be clicked). The conversation
+  is drawn under it as ever, so a card that asks Allow or Deny is there
+  once it is put away. Escape, the sheet's ×, a press on the cover and
+  `leave` put it away and give the keyboard back to the message; Find
+  in Chat does too, and a change of folder (`set_place`) puts MCP
+  Servers away. The sheets keep
+  their key contexts (`ServersFilter`, `ServerForm`,
+  `OrchestrationSheet`, `ProfileSheet`). The row, the sections and the
+  sheets' rows are clicked by position in `tests/ui/` (`setup::row`,
+  `setup::open`, `setup::sheet` in `tests/ui/setup.rs`).
 - **The profile is a sheet like the servers', and signed out is not
-  missing** (`assistant/profile.rs`). PROFILE, the last row of the list
-  of sessions, under Agents and a line (`render_profile_entry`, drawn
-  by `render_agents`; `PROFILE_ENTRY_HEIGHT`, through `sessions_height`,
-  Norma's mark before its name; clicked from the bottom of the window in
-  `tests/ui/profile.rs`), opens it over the assistant in place of what
-  was said and the message, and puts it away again; only one sheet is
-  open at a time. Unlike MCP SERVERS and ORCHESTRATION it is there with
-  no provider set up, when it says so. Its rows are Claude Code, Codex
+  missing** (`assistant/profile.rs`), Setup's section Profile. Unlike
+  MCP Servers and Orchestration it is there with no provider set up,
+  when it says so. Its rows are Claude Code, Codex
   and Ollama, always all three (`profile_rows`): not installed, signed
   out, signed in and how, or not known; Ollama running with how many
   models, or not. Under Claude Code's and Codex's rows are their
@@ -1847,8 +2290,7 @@ both (`default-members`).
   resets, stacked so a narrow panel cuts only the texts; or why there
   are none (`limits_note`). The rows grow with them, so nothing under
   a row is clicked by position. Its key context `ProfileSheet` swallows what edits the
-  message or the file; Escape, × and the row put it away; another
-  conversation shown and `leave` do too. **Whether a provider is signed
+  message or the file; it is put away as Setup is. **Whether a provider is signed
   in is kept apart from whether it is set up** (`accounts`, not
   `presences`): one signed out is still offered everywhere, a run still
   goes to it, and only the heading of its models in the menu of models
@@ -1877,7 +2319,7 @@ both (`default-members`).
   `first_provider`).
 - **With no provider set up at all** the panel says what to install in
   place of the welcome (the message stays where it is), and Send, Enter,
-  the menu of models, Effort, Subagents, MCP SERVERS, ORCHESTRATION,
+  the menu of models, Effort, Subagents, Setup's MCP Servers and Orchestration,
   `/orchestrate`, `/mcp`, Add to Chat (Chat menu, Cmd/Ctrl+L, the menu of
   the text) do nothing, greyed where drawn. The workspace hears it from
   the panel (`tell_no_assistant`) and makes the menus again only when it
@@ -1922,9 +2364,10 @@ both (`default-members`).
   shown.
 - **Claude Code is started by the first message, never by opening a
   folder, the panel or the menu of models**; and, the one exception,
-  by opening the sheet of MCP servers, which starts one in the folder
-  with nothing said to it and ends it as it is put away (the owner's
-  choice: the folder's hooks and its own servers run then). It runs with the folder's
+  by showing Setup's MCP Servers (its row opens on it the first time,
+  and `/mcp`), which starts one in the folder with nothing said to it
+  and ends it as the popup closes or another section is shown (the
+  owner's choice: the folder's hooks and its own servers run then). It runs with the folder's
   own settings and hooks, as `claude -p` does, with no question about
   trusting the folder. The models and the commands are asked of one
   started in the temp folder and ended at once (`claude::offered`):
@@ -1970,9 +2413,10 @@ both (`default-members`).
   (not one of what may hold secrets) a line over the question, "Or
   every tool in this folder, without asking", has the button
   (`allow-all-tools`); a line of its own, so Deny and Allow stay where
-  they are clicked. It allows that request and puts the panel's folder
-  in `agent::Leave`'s `all` (`allow_all`); from then on every `Asked`
-  in that folder, of either provider and every conversation, is
+  they are clicked. It allows that request and puts every folder of
+  the project (No project's scratch folder) in `agent::Leave`'s `all`
+  (`allow_all`); from then on every `Asked` in the folder a
+  conversation works in, of either provider and every conversation, is
   answered Allow by the panel as it is heard (`heard`, through
   `Leave::covers`, which is never true of `Asks::Secret`): the card is
   made as any other and marked Allowed, then Done when the tool
@@ -1981,8 +2425,9 @@ both (`default-members`).
   While it is on, a mark beside Send says "All tools allowed ×"
   (`render_allowing_all`); a click on it turns it off
   (`stop_allowing_all`). It is forgotten with the rest of `Leave` when
-  something else is opened (`leave`), applies only while the panel's
-  folder is the one it was given for, and is written nowhere. What it
+  something else is opened (`leave`), follows the project's folders
+  (`set_place` stops it for those taken out and gives it to those
+  added while it is on), and is written nowhere. What it
   answers is allowed that once (`Session::allow_by_all`): an Ollama
   tool is not given its own leave by it, so turning it off has every
   tool ask again. For Claude Code it covers everything Claude Code
@@ -2120,7 +2565,7 @@ both (`default-members`).
 - **The agents at work are listed in two places**
   (`agent_lines`: for each active conversation, in the order of the
   tabs, its model, then its agents as a tree): Agents, at the bottom
-  of the list of sessions, under a line, MCP SERVERS and ORCHESTRATION, and over a line and PROFILE (`render_agents`; shut as the
+  of the list of sessions, under a line, and over a line and Setup (`render_agents`; shut as the
   app starts, its heading says how many are at work), lists every
   conversation; the menu of the button that counts them, the first of
   those at the right of the row under the message, lists only the
@@ -2142,7 +2587,7 @@ both (`default-members`).
   agent is running and under no other). It is put away once the agent
   is no longer at work (`drop_stale_agent_menu`, as the panel is
   drawn). Claude Code's own agents have no menu. Under the list's last row are
-  a line, PROFILE and `AGENTS_BOTTOM_PADDING` (14 at the default, through
+  a line, Setup's row and `AGENTS_BOTTOM_PADDING` (14 at the default, through
   `sessions_height`): `AGENTS_BOTTOM` in all, which the tests click from. An agent that is
   done stays listed, ticked, until its conversation is no longer
   active. The heading and the rows are clicked by position from the
@@ -2178,21 +2623,12 @@ both (`default-members`).
   asked and changed through it, never run here; what is configured is
   written only by the provider's own program** (`agent/server_config.rs`:
   `claude mcp add/remove`, `codex mcp add/remove`), never by Norma
-  writing a file of theirs. MCP SERVERS, a row at the bottom of the
-  list of sessions, under the line and over a line (`ENTRY_LINE_HEIGHT`), ORCHESTRATION, a line and Agents (`render_servers_entry`,
-  drawn by `render_agents`; `SERVERS_ENTRY_HEIGHT`, through
-  `sessions_height`, clicked from the bottom of the window in
-  `tests/ui/servers.rs`), and `/mcp` typed to
+  writing a file of theirs. Setup's section MCP Servers, and `/mcp` typed to
   Claude Code (taken in `send`, before anything else, during a turn
   too, never sent: `is_servers_command`) or to Codex (`local_command`,
   which opens it on Codex's, `open_servers_on`, so no Claude Code is
-  started) open a sheet over the
-  assistant, in place of what was said and of the message
-  (`render_servers`); the row puts it away again. Nothing in the row
-  under the message opens it. It is put away once another conversation
-  is shown (a tab, a new chat, a session opened: `drop_stale_servers`,
-  as the panel is drawn), and by `leave` and a change of folder
-  (`set_place`). Its filter has the keyboard, in the key context
+  started) show its sheet in Setup's popup (`render_servers`). Nothing
+  in the row under the message opens it. Its filter has the keyboard, in the key context
   `ServersFilter` (raw keys, as the palette's; what edits the message
   or the file is swallowed); Escape and × put it away and give the
   keyboard back to the message. At its head, left of the ×, a segmented
@@ -2236,19 +2672,12 @@ both (`default-members`).
   buttons are clicked where they were painted (`servers_spot`), as the
   plan card's are.
 - **The setup of the orchestrator is a sheet like the servers'**
-  (`assistant/orchestration.rs`): ORCHESTRATION, a row under MCP SERVERS and a line
-  and over the line and Agents (`render_orchestration_entry`,
-  drawn by `render_agents`; `ORCHESTRATION_ENTRY_HEIGHT`, through
-  `sessions_height`, clicked from the bottom of the window in
-  `tests/ui/orchestration.rs`; MCP SERVERS is clicked over it), opens
-  it over the assistant in place of what was said and the message;
-  only one of the two sheets is open at a time. Opening it asks the
+  (`assistant/orchestration.rs`), Setup's section Orchestration. Opening it asks the
   providers for their models (`ask_models`, as the menu of models
   does: a Claude Code in the temp folder, ended at once) and starts
   nothing else. Its key context `OrchestrationSheet` swallows what
   edits the message or the file; Escape puts the menu of models away,
-  then the sheet; a press in the sheet puts the menu away; another
-  conversation shown and `leave` put the sheet away. The menu of a
+  then the sheet; a press in the sheet puts the menu away. The menu of a
   place (`deferred`, at the click, the sheet's own, not in
   `menu_is_open`) lists None (default and fallback alike), then each
   provider's models (newer first) or why it has none; every row is
@@ -2280,7 +2709,7 @@ both (`default-members`).
   (as Ollama has it) under the smallest. In the test's window, 560
   tall, the rows of CONTEXT and TIME LIMIT and
   Reset are out of view until the sheet is scrolled to its end, so
-  they are clicked from its bottom (`SHEET_BOTTOM`, `context_step`
+  they are clicked from its bottom (`sheet_bottom()`, `context_step`
   over `minutes_step`); the rows over CONTEXT are clicked from the
   sheet's top, so it moved neither.
 - **The sheet has three sides, Norma, Claude Code and Codex**, (the Claude Code
@@ -2533,9 +2962,17 @@ both (`default-members`).
   there is news crosses over (a channel), and the events are taken on
   the main thread (`woken`). Dropping a `Session` ends its program and
   everything it started (its process group); closing a tab, another
-  folder (`leave`) and quitting all do. When the first folder changes
-  without leaving (it was removed from the workspace), a provider that
-  works in a folder is ended and the chat stays (`set_place`).
+  folder (`leave`) and quitting all do. When the folder a chat works in
+  is taken out of the project without leaving, a provider that works
+  in a folder is ended and the chat stays, in the default folder
+  (`set_place`, `follow_folders`).
+- **A conversation works in its own folder of the project**
+  (`AssistantPanel::folder_of`), never in the panel's `folder`, which is
+  the project's first, for the sheets, New agent and Allow
+  all: what starts a provider, says a card's path or answers a question
+  by folder asks `folder_of` (an agent's tab, its conversation's). Its
+  provider is given the project's other folders (`Options::also`), never
+  a folder of another project.
 - **A Claude Code chat whose conversation is gone goes on in a new one**:
   started with `--resume`, it ends its turn with an error and exits
   ("No conversation found…") before any `Started`. That turn's end is
@@ -2584,12 +3021,13 @@ both (`default-members`).
   (`Workspace::assistant_width` is `None`; `widths` works it out as it
   is drawn, so it follows the window, the sessions and the sidebar),
   never narrower than `ASSISTANT_MIN_WIDTH` nor wider than the window
-  leaves beside the text (`EDITOR_MIN_WIDTH`, 220, which the buttons at
-  the end of the row of tabs fit in). Once dragged it keeps that width
-  (`Some`). The UI test's harness takes it as dragged to 420
+  leaves beside the text (`EDITOR_MIN_WIDTH`, 220, which a tab and the
+  button at the end of the row of tabs fit in). Once dragged it keeps that width
+  (`Some`). The UI test's harness takes it as dragged to 376
   (`harness::ASSISTANT_WIDTH`, all the room in its window with the
-  sessions hidden) for the scenarios of `Ui::new`, which were written
-  at that width; `assistant::parts` sees the width it starts at. The
+  sessions hidden: 900 less the rail's 44, the sidebar's 260 and the
+  text's 220) for the scenarios of `Ui::new`;
+  `assistant::parts` sees the width it starts at. The
   tests click from `PANEL_WIDTH`, the width as drawn,
   and dragging is measured from it too. The strip that resizes it is
   along its right edge, so a press in a conversation's last 4 pixels
@@ -2611,7 +3049,10 @@ both (`default-members`).
   is the same `render_composer` in both, so the keyboard and its
   `Layout` stay. The tests find its buttons through `place` and
   `click_at` in `tests/ui/assistant.rs` (`box_bottom`: a message of two
-  rows), which ask whether anything was said.
+  rows), which ask whether anything was said and, once it was, whether
+  the chip of the chat's folder is under the box (`folder_chip`; it
+  stands `FOLDER_ROW_HEIGHT` higher then). The chip is under the box in
+  the welcome too, where nothing over it moves.
 - **A conversation is exported from a button at the end of the
   assistant's row of tabs**, left of +, which stays where it is clicked
   (`render_export_button`): a
@@ -2692,9 +3133,10 @@ both (`default-members`).
   changes, when its tab closes, when something else is opened
   (`leave`, from `leave_session`, before anything else there) and at
   quitting (synchronously). One in which nothing was said is never kept.
-  Adding a folder or saving the workspace changes the key: the open ones
-  go on and are kept under the new one (`set_place`), the old ones stay
-  under the old. A list read from disk has the open ones laid over it
+  Adding a folder or saving the workspace keeps the key (the
+  project's). No project's are kept and listed as a project's are. Kept
+  nowhere (no `use_chats`), the list is the open ones. A list read from
+  disk has the open ones laid over it
   (`with_open`), as their latest write may not have landed yet.
 - **A kept conversation is gone on with by what its provider needs**:
   Claude Code by its session (`--resume`, which it keeps per folder, so
@@ -2711,23 +3153,15 @@ both (`default-members`).
   shows it, `Ui::as_started` leaves both shown, and `Ui::as_started_in`
   does so in a window with room for every part.
 - **The sessions, the editor, the panel under them and the sidebar are
-  each hidden and shown by a button that is always there**
-  (`sides::side_buttons`), side by side at the right end of the
-  editor's last pane's row of tabs, after its split button and a thin
-  line (`TAB_DIVIDER_MARGIN` each side), in the order of the parts they
-  hide. The row ends where the sidebar begins, so they move to the
-  window's edge while the sidebar is hidden. The other panes end with
-  their split button alone. **While the editor is hidden the same
-  buttons are at the end of the assistant's row of tabs**
-  (`AssistantPanel::set_side_buttons`), which then ends where the
-  editor's did, so they are where they were. Their icon is filled while
-  the part is shown and outlined while it is hidden (`tell_sides`,
-  which the workspace calls from its observers; the terminals' fires at
-  every byte, so only a change is news). They dispatch
-  `ToggleSessions`, `ToggleEditor`, `ToggleTerminal` and
-  `ToggleSidebar`. **The row of tabs is drawn in a pane with nothing
-  open too**, or there would be nothing to show a hidden part with.
-  These are the only buttons that hide them.
+  each hidden and shown by a button of the rail, which is always
+  there** (`sides.rs`, above): the sessions', the editor's and the
+  terminal's at its foot, the sidebar by the button of the view it
+  shows. They are where they were whatever is hidden, the editor
+  too, so neither the editor's rows of tabs nor the assistant's has
+  them. The keyboard goes to the message when the editor is hidden
+  only if a text had it: a click on the rail gives the keyboard to
+  nothing. **The row of tabs is drawn in a pane with nothing open
+  too.** These are the only buttons that hide them.
 - **What is selected of a conversation is told by part, piece of text
   and byte (`selection::Place`), never by pixels**: parts out of view
   are not built. The texts of an answer are numbered as it is prepared
@@ -2803,8 +3237,8 @@ both (`default-members`).
   **A change of selection alone asks nothing again**: only a change of
   the text starts a search or counts the matches. A drag is heard all
   over the window (`field::follow_drag`), drawn only while dragging.
-- The Search button is the third of the sidebar's switch, after Source
-  Control, whose icon has the count of changes beside it; the toggles and the
+- The Search button is the third of the rail, after Source
+  Control, whose icon has the count of changes in a badge; the toggles and the
   rows of the results are clicked by position in `tests/ui/searching.rs`
   (`SEARCH_HEADER_PADDING`, `SEARCH_FIELD_HEIGHT`,
   `SEARCH_STATUS_HEIGHT`, `SEARCH_ROW_HEIGHT`).
@@ -2814,20 +3248,20 @@ both (`default-members`).
   reads or writes the issues of whoever runs it (`tests/ui/issues.rs`
   gives a folder of its own); without it they are kept in memory for
   what is open, while the app runs. The workspace tells the sidebar the
-  key where it tells the assistant (`watch_folders` →
+  key where it tells the assistant (`tell_place` →
   `set_issues_key`) and forgets it as it leaves (`leave_session` →
   `leave_issues`, right after `assistant.leave` and before the early
   return taken without a place for sessions, since the UI test has no
   sessions). Entered afresh, the issues and the epics are read
-  together on a background thread when the sidebar is next drawn
-  (`list_issues`: the count on the switch needs them), the newest
-  reading winning (`asked`); when the key changes without leaving,
-  those of the key before (epics too) are copied to it first
-  (`Store::copy_to`; a copy that fails is said under the header) only
-  when the new key carries the old (`issues::carries`: a folder added
-  or a workspace saved; never when a folder is removed), then read.
-  Kept nowhere, the same rule decides whether what is in memory goes
-  on or is dropped. Nothing is made, changed or deleted until the
+  together on a background thread when the workspace is next drawn
+  (`list_issues`: the count on the switch's Tasks needs them, so the
+  workspace asks as it is drawn, whichever list is shown), the newest
+  reading winning (`asked`); the key is a project's or No project's,
+  so a folder added or removed changes nothing here (the copy the
+  sidebar would make on a change of key without leaving, by
+  `issues::carries`, is never asked for now). No project has tasks of
+  its own. Kept nowhere, the tasks in memory are the project's until
+  something else is opened. Nothing is made, changed or deleted until the
   key's are known (+ and New epic greyed), or a number could be given
   twice. Every write and deletion, of a task, an epic or a discussion,
   is on a background thread with one rising turn; the list in memory
@@ -2840,7 +3274,14 @@ both (`default-members`).
   marks (`issue_mark_center_x`, `nested_issue_mark_center_x` under a
   heading, `issue_row_center_y`) and the items of the menus
   (`ContextMenu::labels`) are clicked by position in
-  `tests/ui/issues.rs`; the buttons of a task's tab where they were
+  `tests/ui/issues.rs`, in the left panel: from its left edge
+  (`harness::TASKS_LEFT`), from the line at its right
+  (`TASKS_RIGHT`, the sessions' width less 1) and from where the tasks
+  begin as last drawn (`Ui::tasks_top`, `Ui::task_row_y`: under the
+  menu bar, the switcher, a project's chips and the switch).
+  `Ui::show_tasks` shows the sessions, hides the sidebar at the right
+  (so the editor is about as wide as it was) and clicks Tasks, so the
+  editor starts at the sessions' 280 there; the buttons of a task's tab where they were
   painted (`Editor::issue_button`: `status`, `summary-edit`,
   `summary-save`, `summary-cancel`, `description-toggle`,
   `description-edit`…, `subtasks-add`, `subtask-3`, `subtask-mark-3`,
@@ -2864,11 +3305,12 @@ both (`default-members`).
   painted (`link-add`, `branch-create`, `branch-confirm`, `link-0`,
   `link-remove-1`, `links-find`…; a link's × shows only under the
   mouse, so the test moves it over `link-N` first).
-  On screen they are tasks: TASKS, "No tasks yet.", "New task",
-  "Delete task #N?"; the code, the key contexts and the `issues/`
+  On screen they are tasks: Tasks on the switch, "No tasks yet.", "New
+  task", "Delete task #N?"; the code, the key contexts and the `issues/`
   folder keep the word issue.
-  The sidebar is never narrower than its four
-  buttons (`SIDEBAR_MIN_WIDTH`, 161 with its line).
+  The sidebar is never narrower than `SIDEBAR_MIN_WIDTH` (161 with
+  its line: once the room of the four buttons of a switch it no longer
+  has: the views are on the rail, and the tasks in the left panel).
 - **What was opened lately is kept in the app's own folder** (`recent.json`
   beside the settings). Only `main.rs` says where (`use_recent`), so the
   UI test never reads or writes the list of whoever runs it; without it
@@ -2876,9 +3318,9 @@ both (`default-members`).
   kept list has been read and what was opened meanwhile laid over it, or
   a list of one would replace it.
 - **An entry is recorded when something is opened, not when it changes**:
-  the first folders of a window with nothing open (`add_folders`, which
-  Open Folder, the command line and the list go through), a workspace
-  file opened, and Save Workspace. Adding a folder to some that are open
+  a project with folders or a workspace file entered (`enter_place`,
+  which Open Folder, the command line, the list and folders added in
+  No project go through), and Save Workspace. Adding a folder to some that are open
   is not. A list that did not change is not written and the menus are
   not made again.
 - **Opening an entry looks at the disk first, on a background thread**,
@@ -2893,12 +3335,14 @@ both (`default-members`).
   submenu in place, under its name.
 - The editor starts hidden, opens for the first tab (including restored
   tabs) and hides when the last tab in any pane closes. When explicitly
-  shown with nothing open, the workspace draws the recent list over the
-  editor, under the row of tabs, so the buttons at its end stay there. It
-  is shown only with no folder, no workspace file and no tab. Its rows
-  are clicked by position in `tests/ui/recent.rs`
-  (`recent_row_center_y`), and so are the items of Open Recent in the
-  in-window menu.
+  shown with nothing open, the workspace draws the start screen over the
+  editor, under the row of tabs, so the button at its end stays there. It
+  is shown only with no folder, no workspace file and no tab, whichever
+  project is current (a project left with no folders shows it too). Its
+  cards are clicked by position in `tests/ui/recent.rs`
+  (`start_card_center_y`; Open Folder… is still the first row under
+  Start, which `tests/ui/menus.rs` clicks), and so are the items of Open
+  Recent in the in-window menu.
 
 ## Checking UI work
 
@@ -3076,6 +3520,88 @@ platform behaviour.
   `**Spent**` table names the model alone, not its effort. The
   second step was only seen in the headless window, in the dark
   colours.
+- Projects in the workspace: the switcher lists, opens and makes
+  projects, and attaches and detaches folders; there is no rename or
+  removal of a project on screen yet. The menu, the chips, the form and
+  the question have no keys (but the form's name field: raw keys, no
+  selection, no input methods); the menu has no search and grows with
+  the projects. Chips that don't fit the sessions' width are cut (the +
+  stays). A folder removed from the tree's own menu when it is the last
+  one stays the project's (`folders_are_the_projects` keeps the last
+  folders), so its chip stays while the tree is empty; its × takes it
+  out. The start screen shows the projects whenever nothing is open,
+  in a project left with no folders too, and not what was opened
+  lately (Open Recent has it). Leaving asks about chats at work only;
+  a run's changes waiting to be applied are let go with the chat, as
+  before. Only seen in the headless window, in the dark colours, with
+  the test's mouse; the tooltip of a chip, Add folder…'s picker and the
+  question asked from Open Recent or a picker (under the head) were
+  never seen. Folders opened are matched to a project
+  by their set alone, so a project whose folders changed is not found
+  by its old set (Open Recent of `[a]` after `b` was added to it makes
+  a new project, `a 2`), and two projects may come to have the same
+  folders (the one made of no workspace file is opened). Open Folder of
+  a project saved as a workspace opens it as that workspace. A project
+  made by `from_recent` of a workspace file has no folders until the
+  file is opened (`switch_project` to it shows none).
+  An adoption that fails says nothing and is tried at the next entry;
+  the tasks it could not copy are not said under the header as a
+  key-change copy's were. The scratch folder is No project's folder for
+  every provider, so Ollama's tools and `@` look there too. A window
+  starts in No project whatever `main.rs` is given; the UI test's
+  scenarios that remember across runs give a projects file of their
+  own (`reopening`, `terminals::remembering`). Only seen in the
+  headless window; `main.rs`'s calls were only compiled, never run by
+  hand.
+- A project's folders (`Options::also`): each conversation works in
+  one folder of the project, chosen under the message, and is given the
+  others; `@` lists the files of all of them. The chip, its menu, the
+  default by the editor's file and `--add-dir` were only tried in the
+  headless window, against a stand-in for Claude Code
+  (`chat_folder::chosen_and_kept`), never with a real provider; a
+  change of folder while Ollama or Codex runs and a folder taken out of
+  the project under a running chat were not in a scenario. The sheets
+  (Setup's MCP Servers, `/status` aside, which says the chat's folder), New
+  agent of the Claude Code side and Allow all go by the project's first
+  folder, not the chat's; Allow all covers every folder of the project.
+  A chat's folder can't be changed while it works or while a plan or
+  a run's changes wait; changing it loses the provider's own
+  conversation (what was said is carried in the next message instead).
+  The default follows the editor only until the chat's provider starts
+  (or a file is put in after `@` or attached). An `@path` already typed
+  is not rewritten when the folder is changed, so it is then from the
+  folder the chat left.
+  **Norma can't keep a provider's own commands inside the
+  project**: Claude Code's Bash and Codex's commands run as the user,
+  with nothing of Norma's around them, and can read (and, once allowed,
+  write) anywhere the user can, another project's folders too; only
+  what each provider asks leave for is seen here. Only Ollama's tools
+  are held to the project's folders, since they are Norma's own.
+  Claude Code: `--add-dir` was read from `claude --help` (2.1.353) and
+  the arguments checked against a stand-in; never passed to the real
+  one, so whether it takes a flag for each folder as several folders,
+  and what its Read and Edit then ask about there, is not known.
+  The folders are given as it is started: one added to the project
+  later reaches a conversation only when its Claude Code next starts,
+  and a resumed one is given them anew. Codex: its protocol takes no
+  other folders (the schema of the real 0.179.0), so it is only told
+  of them, in every message, which costs a sentence of tokens each
+  time and stays in its thread; **its sandbox may still refuse to
+  write there** (with the user's usual settings it only reads, and one
+  that writes does so in the folder it was started in and where the
+  user's own settings say),
+  and what it asks leave for there is asked as anywhere. The sentence
+  was only read by the tests, never by a real Codex. Ollama: the other
+  folders are reached by a path in full only (or through `..`), a
+  search with no path does not look in them, and each of the three
+  tools is asked about again in each folder; Allow all, the panel's,
+  covers every folder of the project. Two folders
+  of a project one inside the other are one folder to the tools (the
+  conversation's first). Nothing of this was tried with a real model.
+  Mentions: a file of another folder is written by its path in full,
+  and a name after `@` ends at a space, so one whose path has a space
+  in it (`Application Support`) is put in cut there and is not read as
+  one path.
 - Codex in a run: a worker on a model of Codex's was only tried against
   a stand-in (`a_task_given_to_a_model_of_codexs_is_done_by_the_codex_program`,
   a task that looks) and in the headless window; never a real task, a
@@ -3117,9 +3643,9 @@ platform behaviour.
   turn. Windows untried (it would be `codex.exe` or `codex.cmd` on the
   path, ended by closing what it reads).
 - Assistant: three providers (Codex's gaps are above; the rest of this
-  is of the other two). Claude Code is an agent in the open folder
-  (the first one, of several); Ollama is a chat that is told the path of
-  the folder (a system message, kept up to date when the first folder
+  is of the other two). Claude Code is an agent in the chat's folder
+  of the project (`assistant/folder.rs`); Ollama is a chat that is told the path of
+  the folder (a system message, kept up to date when the chat's folder
   changes) and, if the model uses tools, can list, read and search it,
   each of the three asked about once for the folder and then not again
   until something else is opened or the app is quit (there is no way
@@ -3153,10 +3679,11 @@ platform behaviour.
   another folder or quitting ends it, without asking, even while it
   works (what was said is kept, the answer under way is cut where it
   was). Claude Code's own history (`~/.claude`) is not listed, only
-  what was said here; a kept conversation of Claude Code's opened in
-  another folder of the workspace can't be gone on with. Chats kept
-  under a key the workspace no longer has (before a folder was added)
-  are not listed. Deleting asks first, in a system dialog (only the
+  what was said here; a kept conversation whose folder is no longer the
+  project's goes on in another folder, with what was said carried and
+  not as Claude Code's own conversation. Chats kept
+  under a folders key other than the one a project adopted from (a set
+  of folders no project was made of) are not listed. Deleting asks first, in a system dialog (only the
   method behind it was tested). Nothing limits how many are kept; the
   list shows the newest 200, each file read whole to list it. A picture
   is sent only by pasting one that was copied as a picture (a
@@ -3189,9 +3716,9 @@ platform behaviour.
   in `-p`. The menu was only seen in the headless window, in the dark
   colours. A file typed after `@` stays in the text as `@path`, which
   the model reads as a path (nothing is read for it); a name with a
-  space can't be typed so, only the open folder's files are suggested
-  (the first by name, of several), and the list is read once per folder,
-  not again as files are made. What is attached (a row dropped, Add to
+  space can't be typed so, the files of the project's folders are
+  suggested (labelled by folder when there are several), and the list
+  is read once for those folders, not again as files are made. What is attached (a row dropped, Add to
   Chat) is told as a list of paths and lines after the message, written
   into what was said: the model reads them itself, asking as it always
   does, so lines changed since are read as they are now. The part under
@@ -3259,9 +3786,10 @@ declared nowhere, and a plain word (`render`) is not, though it may be.
 The first click of a double click follows the link. The model chosen, the panel's width,
   whether the sessions, the editor or the sidebar are shown, and which
   chats were open are not remembered. Shown as the app starts,
-  beside the sessions' 280 and the sidebar's 260, it shares what is
-  left of the screen with the text (the window opens over all of it):
-  594 each of a screen 1728 wide, 280 each in a window 1100 wide. Hiding the editor was only tried in
+  beside the sessions' 280, the sidebar's 260 and the rail's 44, it
+  shares what is left of the screen with the text (the window opens
+  over all of it): 572 each of a screen 1728 wide; in a window 1100
+  wide its least, 280, and the text 236. Hiding the editor was only tried in
   the headless window; while it is hidden the list of
   what was opened lately is not drawn, and the menu's Save, Undo and
   the like do nothing. The list of sessions has no keys, no search and
@@ -3390,10 +3918,10 @@ The first click of a double click follows the link. The model chosen, the panel'
   listed as it says. The rows have no keys (no arrows, no Enter) and
   the filter has the palette's limits (raw keys, no selection). The
   list is asked when the sheet opens, after a change and while a
-  server connects, not again after. While the sheet is open, the
-  conversation is out of sight under it, a card that asks Allow or
-  Deny too. In a list of sessions dragged narrow the row's name is
-  cut. Adding and removing: **Add and Remove were only run against
+  server connects, not again after. While Setup is open, the window
+  under its cover can't be clicked, a card that asks Allow or Deny
+  too, until it is put away. In a list of sessions dragged narrow
+  Setup's row is cut. Adding and removing: **Add and Remove were only run against
   stand-ins (a shell script as `claude`, as `codex`), never the real
   `claude mcp add/remove` or `codex mcp add/remove` from the sheet**:
   Claude Code's argument order (name, then `-e` or `-H`, then `--` and
@@ -3594,7 +4122,26 @@ The first click of a double click follows the link. The model chosen, the panel'
   native Chat menu never seen.
 - Tasks (issues in the code): a title, a status, a summary, a
   description, an epic, subtasks, a discussion, a branch and links; the
-  labels and what a task needs can't be seen or changed. Branches and
+  labels and what a task needs can't be seen or changed. They are in
+  the left panel, under the switch `Chats | Tasks`, whose choice is not
+  remembered (Chats at each start) and has no keys or menu item; with
+  the sessions hidden the tasks are out of sight (no other way to them
+  but the tabs already open). The switch, its count and the tasks
+  there were only seen in the headless window, in the dark colours.
+  Chats started from a task: the block is the task as it is when the
+  first message is sent (its subtasks, discussion, branch and links are
+  not told), cut at 4,000 bytes of description; a chat is linked to one
+  task at most, and only by New Chat from Task or Chat in the tab (no
+  way to link a chat that was begun, or to change its task, but by
+  unlinking); the link names the task by id, so a task deleted leaves
+  "Task removed" until unlinked, and one kept under another key reads
+  so too. A chat opened again counts as having told its task if any of
+  its messages carried a block, of whatever task. The mark in the tree
+  counts kept chats only as far as the list of kept chats (the newest
+  200) was read; a chat deleted from History takes its mark with it
+  only when listed again. `/orchestrate` typed in a linked chat opens
+  one with no link. Only tried against a stand-in in the headless
+  window, in the dark colours, with the test's mouse. Branches and
   links: a pull request is only a link, its state (`open`, `merged`,
   `closed`) as it was when found, never looked at again (Find again
   adds only those not linked; one linked already keeps its old state);
@@ -3661,7 +4208,7 @@ The first click of a double click follows the link. The model chosen, the panel'
   epic's name can't be changed in a task's tab; a task dragged was only
   dragged by the test's mouse in the headless window; the Remove
   dialog was never seen (only `remove_epic` was tested); an archived
-  epic's tasks still count on the switch. The field of a title has the name
+  epic's tasks still count on the switch's Tasks. The field of a title has the name
   field's limits (raw keys, no selection, no input methods); the title
   can't be changed in the tab, only from the list's menu. A task's tab
   is not remembered with the workspace (as a comparison isn't), nor is
@@ -3687,12 +4234,10 @@ The first click of a double click follows the link. The model chosen, the panel'
   description goes only to a web page or a file named by its whole path
   (there is no file to go from). The "Not saved" note was only tried by
   calling the sidebar directly in the test (a real Save refused needs
-  the tasks being read at that moment). Copied on a key change, the
-  tasks then go their own way under each key (a change under the new
-  key is not under the old, and a deleted one comes back when the old
-  key is opened); one the new key already had keeps its own, so two may
-  share a number then. A save still under way as the key changes is not
-  copied. Tasks kept under a key no longer opened are never cleared.
+  the tasks being read at that moment). Adopted by a project, the
+  tasks then go their own way under each key (the old key is never
+  opened again by the app, so what stays there is only a copy); one the
+  project already had keeps its own, so two may share a number then. Tasks kept under a key no longer opened are never cleared.
   Every row is a file read whole at each listing (no cap). Only seen in
   the headless window, in the dark colours (the tab too); the delete
   dialog was never seen (only `delete_issue` was tested), nor a write
@@ -3798,10 +4343,10 @@ The first click of a double click follows the link. The model chosen, the panel'
   fit in), not measured: a font with wider characters would wrap late.
   A change made in Settings keeps the line at the top, as a zoom does.
   Only seen in the headless window.
-- Zoom: remembered for each workspace (or set of folders), not for an
-  empty window, and one for files, comparisons and terminals together;
-  one changed in a window with nothing open is replaced by the
-  workspace's as folders are opened. Previews and the assistant's
+- Zoom: remembered for each project and for No project, and one for
+  files, comparisons and terminals together; one changed before No
+  project was entered (a window given nothing that opens) is not
+  remembered, and is replaced by the project's as folders are opened. Previews and the assistant's
   conversation and message zoom from their own sizes, not from the size
   chosen; the assistant's tabs, buttons, menu, welcome and the list of
   sessions do not, nor the rest of the window, nor a picture in its tab. A

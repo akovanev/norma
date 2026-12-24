@@ -144,7 +144,7 @@ impl AssistantPanel {
         ));
         lines.push(format!(
             "Folder: {}",
-            self.folder
+            self.folder_of(chat)
                 .as_ref()
                 .map_or("none open".to_string(), |folder| folder
                     .display()

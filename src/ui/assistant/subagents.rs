@@ -17,7 +17,7 @@ use crate::{
 const HINT_ON: &str = "Prefer subagents: on. Each message asks the assistant to hand \
                        independent parts of the work to subagents in parallel. Click to turn off.";
 const HINT_RUN_REVIEW_ON: &str = "Review is on. After the run, a reviewer (the Review model in \
-                                  ORCHESTRATION) reads the combined changes before Apply. \
+                                  Setup → Orchestration) reads the combined changes before Apply. \
                                   Click to turn off.";
 const HINT_RUN_REVIEW_OFF: &str = "Review is off. The run's changes are offered without a \
                                    review. Click to have them reviewed.";

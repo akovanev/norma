@@ -4,7 +4,7 @@
 use gpui::{App, Bounds, TitlebarOptions, WindowBounds, WindowOptions, prelude::*, px, size};
 use gpui_platform::application;
 use norma::{
-    model::{chats, claude_agents, issues, orchestration, recent, session, settings},
+    model::{chats, claude_agents, issues, orchestration, projects, recent, session, settings},
     ui::{icons::Assets, workspace::Workspace},
 };
 
@@ -61,8 +61,16 @@ fn main() {
                 workspace.use_runs(orchestration::room::default_folder(), cx);
                 workspace.use_claude_agents(claude_agents::user_folder(), cx);
                 workspace.use_recent(recent::default_file(), cx);
+                // After the list of what was opened lately, of which the
+                // first projects are made.
+                workspace.use_projects(projects::default_file(), window, cx);
                 workspace.watch_disk(cx);
-                workspace.open_paths(paths, window, cx);
+                if paths.is_empty() {
+                    // What was left open in No project comes back.
+                    workspace.switch_project(None, window, cx);
+                } else {
+                    workspace.open_paths(paths, window, cx);
+                }
                 workspace
             });
             // The close button asks about unsaved changes first.

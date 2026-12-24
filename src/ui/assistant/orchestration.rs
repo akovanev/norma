@@ -1,6 +1,6 @@
-//! The setup of the orchestrator (`model::orchestration`): ORCHESTRATION,
-//! a row of the list of sessions under MCP SERVERS, opens a sheet over
-//! the assistant, in place of the conversation, that lists each kind of
+//! The setup of the orchestrator (`model::orchestration`): Orchestration,
+//! a section of Setup (`setup.rs`), shows a sheet in Setup's popup that
+//! lists each kind of
 //! work with the model that does it (Default) and the one that takes it
 //! when that one can't (Fallback), each chosen from a menu of the models
 //! Claude Code, Codex and Ollama offer; how many tasks of each provider may run
@@ -29,7 +29,7 @@ use gpui::{
     Pixels, Point, SharedString, Stateful, Window, anchored, deferred, div, prelude::*, px,
 };
 
-use super::{AssistantEvent, AssistantPanel, ChatId, MENU_ROW_HEIGHT, Offers};
+use super::{AssistantEvent, AssistantPanel, MENU_ROW_HEIGHT, Offers};
 use crate::{
     app::actions::{
         CloseFile, Copy, Cut, Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations,
@@ -47,7 +47,6 @@ use crate::{
     },
     ui::{
         icons::{self, icon},
-        settings::{sessions_height, sessions_text},
         theme::theme,
         zoom::{sheet_height, sheet_text},
     },
@@ -72,10 +71,6 @@ impl Render for ModelHint {
     }
 }
 
-/// How tall the row of the list of sessions that opens the sheet is, at
-/// the default size of the sessions' text: under MCP SERVERS, over the
-/// line and Agents.
-pub const ORCHESTRATION_ENTRY_HEIGHT: f32 = 28.;
 /// How tall the sheet's head is, the line under it that says what the
 /// sheet is for, and the row that names the two columns of buttons.
 pub const ORCHESTRATION_HEAD_HEIGHT: f32 = 40.;
@@ -178,11 +173,8 @@ impl Default for SetupKept {
     }
 }
 
-/// The sheet, open over the assistant.
+/// The sheet, open in Setup's popup.
 pub(super) struct OrchestrationSheet {
-    /// The conversation it was opened over: once another is shown, it is
-    /// put away.
-    pub(super) chat: ChatId,
     /// The menu of models open, for which place, and where.
     choosing: Option<Choosing>,
     /// The keyboard is to go to the sheet when it is next drawn.
@@ -713,10 +705,7 @@ impl AssistantPanel {
     // ---- Opening, closing ----
 
     pub(super) fn shown_orchestration(&self) -> Option<&OrchestrationSheet> {
-        let shown = self.shown()?.id;
-        self.orchestration
-            .as_ref()
-            .filter(|sheet| sheet.chat == shown)
+        self.orchestration.as_ref()
     }
 
     /// Opens the sheet over the assistant, in place of the sheet of MCP
@@ -725,15 +714,12 @@ impl AssistantPanel {
         if self.no_provider() {
             return;
         }
-        let Some(chat) = self.shown().map(|chat| chat.id) else {
-            return;
-        };
+        self.setup_last = super::SetupSection::Orchestration;
         self.menu = None;
         self.servers = None;
         self.profile = None;
         self.search = None;
         self.orchestration = Some(OrchestrationSheet {
-            chat,
             choosing: None,
             focus_pending: true,
             side: SheetSide::Norma,
@@ -744,22 +730,6 @@ impl AssistantPanel {
         });
         self.ask_models(cx);
         cx.notify();
-    }
-
-    /// Puts the sheet away once the conversation it was opened over is
-    /// no longer shown (another tab, a new chat, a session opened).
-    pub(super) fn drop_stale_orchestration(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.shown().map(|chat| chat.id);
-        if self
-            .orchestration
-            .as_ref()
-            .is_some_and(|sheet| Some(sheet.chat) != shown)
-        {
-            self.orchestration = None;
-            if self.orchestration_focus.is_focused(window) {
-                window.focus(&self.focus, cx);
-            }
-        }
     }
 
     /// Puts the sheet away and gives the keyboard back to the message.
@@ -904,42 +874,7 @@ impl AssistantPanel {
 
     // ---- Drawing ----
 
-    /// The row of the list of sessions that opens the sheet, and puts it
-    /// away again: under MCP SERVERS.
-    pub(super) fn render_orchestration_entry(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = theme();
-        let open = self.shown_orchestration().is_some();
-        // With no provider set up there is nothing to hand work to.
-        let none = self.no_provider();
-        div()
-            .id("orchestration-entry")
-            .h(px(sessions_height(ORCHESTRATION_ENTRY_HEIGHT)))
-            .mx_2()
-            .px_2()
-            .flex()
-            .flex_none()
-            .items_center()
-            .rounded_md()
-            .text_size(sessions_text(11.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(theme.text_muted)
-            .when(open, |row| row.bg(theme.selected))
-            .when(none, |row| row.opacity(0.5))
-            .when(!none, |row| {
-                row.cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        if this.shown_orchestration().is_some() {
-                            this.close_orchestration(window, cx);
-                        } else {
-                            this.open_orchestration(cx);
-                        }
-                    }))
-            })
-            .child("ORCHESTRATION")
-    }
-
-    /// The sheet, in place of the conversation and the message.
+    /// The sheet, at the right of Setup's popup.
     pub(super) fn render_orchestration(
         &mut self,
         window: &mut Window,

@@ -67,6 +67,7 @@ impl AssistantPanel {
         &mut self,
         chat: ChatId,
         command: TabCommand,
+        at: Point<Pixels>,
         cx: &mut Context<Self>,
     ) {
         self.menu = None;
@@ -88,12 +89,8 @@ impl AssistantPanel {
             }
             TabCommand::CloseAll => self.chats.iter().map(|other| other.id).collect(),
         };
-        for id in closing {
-            // One may have gone with a conversation closed before it.
-            if let Some(at) = self.index_of(id) {
-                self.close(at, cx);
-            }
-        }
+        // A working chat is asked about first, in place (`closing.rs`).
+        self.request_close(closing, at, cx);
         cx.notify();
     }
 
@@ -114,8 +111,8 @@ impl AssistantPanel {
                 .cursor_pointer()
                 .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
                 .child(command.label())
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                    this.run_tab_command(chat, command, cx);
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
+                    this.run_tab_command(chat, command, event.position(), cx);
                 }))
         });
         let list = div()

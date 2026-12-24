@@ -1,7 +1,8 @@
-//! The sheet of MCP servers over the assistant: opened by `/mcp` and by
-//! the row of the list of sessions over History, with a Claude Code of
+//! The sheet of MCP servers, a section of the Setup popup: opened by
+//! `/mcp` and by the row of Setup at the bottom of the list of sessions, with a Claude Code of
 //! its own started in the folder and nothing said to it; filtered by what
-//! is typed in it, put away by Escape, × and another conversation shown;
+//! is typed in it, put away by Escape and ×, and left open when another
+//! conversation is shown;
 //! a server disconnected, connected, reached again and signed in to (one
 //! the user had signed in to already, and one in the browser), a change
 //! Claude Code refuses, what is done told to a conversation's own Claude
@@ -17,16 +18,16 @@ use norma::{
     app::actions::ToggleSessions,
     model::agent::{Model, Provider, claude::SERVERS_AGAIN, servers::Change},
     ui::assistant::{
-        AGENTS_BOTTOM, AGENTS_HEADING_HEIGHT, ENTRY_LINE_HEIGHT, ORCHESTRATION_ENTRY_HEIGHT,
-        SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ABOUT_HEIGHT, SERVERS_ENTRY_HEIGHT,
-        SERVERS_SAID_HEIGHT, SIGN_IN_POLL,
+        SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ABOUT_HEIGHT, SERVERS_SAID_HEIGHT,
+        SIGN_IN_POLL, SetupSection,
     },
 };
 
 #[cfg(unix)]
 use crate::{
-    assistant::{PANEL_RIGHT, is_busy, transcript},
+    assistant::{is_busy, transcript},
     harness::Ui,
+    setup::{self, WINDOW},
 };
 
 /// Stands in for a Claude Code with MCP servers, as 2.1.348 answers
@@ -163,11 +164,9 @@ fn wait_for_row(ui: &mut Ui, name: &str, what: &str) {
 /// was just added or removed is over the list too.
 #[cfg(unix)]
 fn click_row_button(ui: &mut Ui, row: usize, from_right: usize, said: bool) {
-    let x = PANEL_RIGHT
-        - 12.
-        - SERVER_BUTTON_WIDTH / 2.
-        - (SERVER_BUTTON_WIDTH + 8.) * from_right as f32;
-    let y = 58.
+    let (_, top, right, _) = setup::sheet(WINDOW);
+    let x = right - 12. - SERVER_BUTTON_WIDTH / 2. - (SERVER_BUTTON_WIDTH + 8.) * from_right as f32;
+    let y = top
         + 40.
         + SERVERS_ABOUT_HEIGHT
         + 30.
@@ -179,7 +178,10 @@ fn click_row_button(ui: &mut Ui, row: usize, from_right: usize, said: bool) {
 
 /// The × at the right of the sheet's head.
 #[cfg(unix)]
-const CLOSE: (f32, f32) = (PANEL_RIGHT - 12. - 12., 28. + 30. + 20.);
+fn close() -> (f32, f32) {
+    let (_, top, right, _) = setup::sheet(WINDOW);
+    (right - 12. - 12., top + 20.)
+}
 
 /// Clicks what the sheet painted under `name`: a segment of the switch
 /// of providers in its head (`provider-Codex`), Add server beside the
@@ -412,25 +414,15 @@ pub fn listed() {
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
     assert!(transcript(&mut ui).is_empty());
 
-    // With a conversation under way, the row of the list of sessions
-    // opens the sheet, and what is done there is told to the
-    // conversation's own Claude Code too.
+    // With a conversation under way, the row of Setup opens the sheet,
+    // and what is done there is told to the conversation's own Claude
+    // Code too.
     ui.type_text("hi");
     ui.key("enter");
     ui.wait_until("the answer", |ui| transcript(ui).len() == 2 && !is_busy(ui));
     ui.action(ToggleSessions);
     ui.screenshot("the-row");
-    // Over a line, ORCHESTRATION, the line and Agents, at the bottom of the
-    // window (560 tall).
-    ui.click(
-        60.,
-        560. - AGENTS_BOTTOM
-            - AGENTS_HEADING_HEIGHT
-            - 9.
-            - ORCHESTRATION_ENTRY_HEIGHT
-            - ENTRY_LINE_HEIGHT
-            - SERVERS_ENTRY_HEIGHT / 2.,
-    );
+    setup::open(&mut ui, SetupSection::Servers, WINDOW);
     ui.action(ToggleSessions);
     ui.wait_until("the servers from the row", |ui| {
         rows(ui).is_some_and(|rows| !rows.is_empty())
@@ -444,12 +436,14 @@ pub fn listed() {
     });
     assert_eq!(transcript(&mut ui).len(), 2);
     // × puts it away.
-    ui.click(CLOSE.0, CLOSE.1);
+    let (x, y) = close();
+    ui.click(x, y);
     assert_eq!(rows(&mut ui), None);
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
 
-    // `/mcp` is taken during a turn too; and once another conversation
-    // is shown the sheet is put away, the keyboard the message's.
+    // `/mcp` is taken during a turn too; another conversation shown
+    // leaves the sheet open, its Claude Code with it, until a click on
+    // the cover around it.
     ui.assistant(|assistant, _, cx| assistant.hear(Vec::new(), cx));
     assert!(is_busy(&mut ui));
     ui.type_text("/mcp");
@@ -458,6 +452,9 @@ pub fn listed() {
     assert_eq!(message(&mut ui), "");
     ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
     ui.draw();
+    assert!(rows(&mut ui).is_some());
+    assert!(ui.assistant(|assistant, _, _| assistant.servers_are_asked_of_their_own()));
+    ui.click(20., 300.);
     assert_eq!(rows(&mut ui), None);
     assert!(!ui.assistant(|assistant, _, _| assistant.servers_are_asked_of_their_own()));
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));

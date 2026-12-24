@@ -6,12 +6,15 @@
 //! Like the sessions (`session.rs`), this is the app's own memory, in its
 //! folder beside the settings: `chats/<hash of what is open>/<id>.json`,
 //! a file for each conversation, which names what it was kept for, so
-//! that two keys with one hash are told apart.
+//! that two keys with one hash are told apart. What it is kept for is a
+//! project, or the place with no project; those kept before there were
+//! projects, for a workspace file or a set of folders, are copied to the
+//! project made of them ([`Store::copy_to`]).
 
 use std::{
     collections::HashMap,
     fs, io,
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::{
         Mutex, PoisonError,
         atomic::{AtomicU64, Ordering},
@@ -19,7 +22,7 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::Value;
 
 use crate::{
@@ -34,6 +37,24 @@ pub const MOST_LISTED: usize = 200;
 
 fn is_false(value: &bool) -> bool {
     !value
+}
+
+/// A folder as it is written: as text, whatever its name is made of (a
+/// name that is not Unicode would otherwise fail the whole conversation).
+fn write_folder<S: Serializer>(folder: &Option<PathBuf>, to: S) -> Result<S::Ok, S::Error> {
+    match folder {
+        Some(folder) => to.serialize_str(&folder.to_string_lossy()),
+        None => to.serialize_none(),
+    }
+}
+
+/// A folder as it is read: anything that is not a path is none.
+fn read_folder<'de, D: Deserializer<'de>>(from: D) -> Result<Option<PathBuf>, D::Error> {
+    let value = Value::deserialize(from)?;
+    Ok(value
+        .as_str()
+        .filter(|folder| !folder.is_empty())
+        .map(PathBuf::from))
 }
 
 /// A conversation as it is kept.
@@ -60,6 +81,19 @@ pub struct Chat {
     /// keeps it (Claude Code's session, Codex's thread).
     #[serde(default)]
     pub resume: Option<String>,
+    /// The folder of its project the conversation works in, if one was
+    /// chosen; kept only when set, so an older file reads as before.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        serialize_with = "write_folder",
+        deserialize_with = "read_folder"
+    )]
+    pub folder: Option<PathBuf>,
+    /// The id of the task (an issue) it was started from; kept only when
+    /// set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub task: Option<String>,
     /// When it began, and when something was last said, in milliseconds
     /// since 1970: two said in one second are told apart.
     pub created: u64,
@@ -114,6 +148,8 @@ pub struct Summary {
     pub provider: Provider,
     pub model: Option<String>,
     pub updated: u64,
+    /// The id of the task it was started from, if it was from one.
+    pub task: Option<String>,
 }
 
 impl Chat {
@@ -124,6 +160,7 @@ impl Chat {
             provider: self.provider,
             model: self.model.as_ref().map(|model| model.name.clone()),
             updated: self.updated,
+            task: self.task.clone(),
         }
     }
 }
@@ -222,12 +259,21 @@ impl Store {
     /// Keeps `chat` for `key`. `turn` says how new it is: one with a lower
     /// turn than the last one written of the same conversation is dropped.
     pub fn save(&self, turn: u64, key: &Key, chat: &Chat) -> io::Result<()> {
+        self.write(turn, key, chat, false).map(|_| ())
+    }
+
+    /// Writes `chat` for `key`, and says whether it was written. With
+    /// `only_new`, a conversation whose file is there is left as it is.
+    fn write(&self, turn: u64, key: &Key, chat: &Chat, only_new: bool) -> io::Result<bool> {
         let file = self.file_of(key, &chat.id)?;
         // Held while writing, so that two writes of one file are one after
         // the other and in order.
         let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
         if written.get(&file).is_some_and(|newest| *newest > turn) {
-            return Ok(());
+            return Ok(false);
+        }
+        if only_new && file.exists() {
+            return Ok(false);
         }
         let mut json = serde_json::to_value(chat)?;
         if let Some(object) = json.as_object_mut() {
@@ -238,7 +284,53 @@ impl Store {
         fs::create_dir_all(self.folder_of(key))?;
         file_ops::write_file(&file, text.as_bytes())?;
         written.insert(file, turn);
-        Ok(())
+        Ok(true)
+    }
+
+    /// The ids of the files in `folder`, `<id>.json` each.
+    fn ids_in(folder: &Path) -> Vec<String> {
+        let Ok(entries) = fs::read_dir(folder) else {
+            return Vec::new();
+        };
+        entries
+            .filter_map(Result::ok)
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "json"))
+            .filter_map(|path| {
+                path.file_stem()
+                    .and_then(|stem| stem.to_str())
+                    .filter(|stem| is_id(stem))
+                    .map(str::to_string)
+            })
+            .collect()
+    }
+
+    /// Keeps for `to` every conversation of `from` that `to` has none
+    /// with the same id of, written again since each names what it is
+    /// kept for: for a project that takes over what was kept for its
+    /// folders. Nothing of `to` is written over, one deleted there by this
+    /// run stays deleted, what is in `from` stays as it is, and one that
+    /// can't be read is passed over. Says how many were copied.
+    pub fn copy_to(&self, from: &Key, to: &Key) -> io::Result<usize> {
+        if from == to {
+            return Ok(0);
+        }
+        let folder = self.folder_of(from);
+        let mut copied = 0;
+        for id in Self::ids_in(&folder) {
+            let text = {
+                // Not while it is being written.
+                let _written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+                fs::read_to_string(folder.join(format!("{id}.json")))
+            };
+            let Some(chat) = text.ok().and_then(|text| read(from, &text)) else {
+                continue;
+            };
+            if self.write(0, to, &chat, true)? {
+                copied += 1;
+            }
+        }
+        Ok(copied)
     }
 
     /// The conversation `id` of `key`.
@@ -260,23 +352,13 @@ impl Store {
     /// The conversations kept for `key`, the newest first. One that can't
     /// be read is passed over.
     pub fn list(&self, key: &Key) -> Vec<Summary> {
-        let Ok(entries) = fs::read_dir(self.folder_of(key)) else {
-            return Vec::new();
-        };
-        let mut found: Vec<Summary> = entries
-            .filter_map(Result::ok)
-            .filter(|entry| {
-                entry
-                    .path()
-                    .file_stem()
-                    .and_then(|stem| stem.to_str())
-                    .is_some_and(is_id)
-                    && entry.path().extension().is_some_and(|ext| ext == "json")
-            })
-            .filter_map(|entry| {
+        let folder = self.folder_of(key);
+        let mut found: Vec<Summary> = Self::ids_in(&folder)
+            .into_iter()
+            .filter_map(|id| {
                 let text = {
                     let _written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
-                    fs::read_to_string(entry.path()).ok()?
+                    fs::read_to_string(folder.join(format!("{id}.json"))).ok()?
                 };
                 Some(read(key, &text)?.summary())
             })
@@ -312,9 +394,8 @@ fn read(key: &Key, text: &str) -> Option<Chat> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
-
     use super::*;
+    use crate::projects::ProjectId;
 
     fn temp_folder(name: &str) -> PathBuf {
         let folder =
@@ -346,6 +427,8 @@ mod tests {
             subagents: true,
             review: false,
             resume: Some("session-1".to_string()),
+            folder: None,
+            task: None,
             created: updated,
             updated,
             parts: vec![
@@ -509,5 +592,218 @@ mod tests {
         }
         // A clock that went back is not in the future.
         assert_eq!(ago(now * 1000 + 50_000, now * 1000), "just now");
+    }
+
+    #[test]
+    fn a_file_from_before_folders_and_tasks_reads_as_before() {
+        let store = Store::new(temp_folder("older"));
+        let work = key("/work/app");
+        let mut kept = chat("older", 100);
+        // Neither is written unless set, so a file is as it was.
+        let written = serde_json::to_value(&kept).unwrap();
+        assert_eq!(written.get("folder"), None);
+        assert_eq!(written.get("task"), None);
+        store.save(1, &work, &kept).unwrap();
+        let file = store.file_of(&work, &kept.id).unwrap();
+        let text = fs::read_to_string(&file).unwrap();
+        assert!(!text.contains("\"folder\""), "{text}");
+        assert!(!text.contains("\"task\""), "{text}");
+        // A file written before there were any: no `folder`, no `task`,
+        // nor the switches kept only when on.
+        fs::write(
+            &file,
+            format!(
+                "{{\"id\":\"{}\",\"title\":\"older\",\"provider\":\"claude\",\
+                 \"model\":null,\"effort\":null,\"resume\":\"session-1\",\"created\":100,\
+                 \"updated\":100,\"parts\":[{{\"kind\":\"answer\",\"text\":\"hi\"}}],\
+                 \"folders\":[\"/work/app\"]}}\n",
+                kept.id
+            ),
+        )
+        .unwrap();
+        let read = store.load(&work, &kept.id).unwrap();
+        assert_eq!(read.folder, None);
+        assert_eq!(read.task, None);
+        assert_eq!(read.resume.as_deref(), Some("session-1"));
+        assert_eq!(read.parts.len(), 1);
+        assert_eq!(store.list(&work)[0].task, None);
+
+        // Set, both are kept, read back and said in the list.
+        kept.folder = Some(PathBuf::from("/work/app/docs ж"));
+        kept.task = Some("19c1f0a2b3c-0".to_string());
+        store.save(2, &work, &kept).unwrap();
+        assert_eq!(store.load(&work, &kept.id).unwrap(), kept);
+        assert_eq!(store.list(&work)[0].task.as_deref(), Some("19c1f0a2b3c-0"));
+        assert_eq!(kept.summary().task.as_deref(), Some("19c1f0a2b3c-0"));
+        let written = serde_json::to_value(&kept).unwrap();
+        assert_eq!(written["folder"], "/work/app/docs ж");
+        assert_eq!(written["task"], "19c1f0a2b3c-0");
+        // The folder the conversation works in is not what it is kept
+        // for: a key of folders still reads it.
+        assert!(store.load(&key("/work/app/docs ж"), &kept.id).is_err());
+
+        // A folder that is no path is none, not a conversation lost.
+        for (wrong, expected) in [
+            ("3", None),
+            ("null", None),
+            ("\"\"", None),
+            ("[\"/a\"]", None),
+            ("\"/a\"", Some(PathBuf::from("/a"))),
+        ] {
+            let mut json = serde_json::to_value(&kept).unwrap();
+            json["folder"] = serde_json::from_str(wrong).unwrap();
+            work.write(json.as_object_mut().unwrap());
+            fs::write(&file, json.to_string()).unwrap();
+            assert_eq!(
+                store.load(&work, &kept.id).unwrap().folder,
+                expected,
+                "{wrong}"
+            );
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_folder_whose_name_is_no_text_does_not_lose_the_conversation() {
+        use std::{ffi::OsStr, os::unix::ffi::OsStrExt};
+
+        let store = Store::new(temp_folder("no-text"));
+        let work = key("/work/app");
+        let mut kept = chat("odd", 100);
+        kept.folder = Some(PathBuf::from(OsStr::from_bytes(b"/work/\xff\xfe")));
+        store.save(1, &work, &kept).unwrap();
+        let read = store.load(&work, &kept.id).unwrap();
+        assert_eq!(read.title, "odd");
+        assert_eq!(read.folder, Some(PathBuf::from("/work/\u{fffd}\u{fffd}")));
+    }
+
+    #[test]
+    fn conversations_are_kept_for_a_project_and_for_no_project() {
+        let store = Store::new(temp_folder("kinds"));
+        let project = Key::project(&ProjectId::from("18c5a2b3f00-1f-0"));
+        let other = Key::project(&ProjectId::from("18c5a2b3f00-1f-1"));
+        let none = Key::no_project();
+        let folders = key("/work/app");
+        let workspace = Key::of(Some(Path::new("/work/team.norma-workspace")), &[]).unwrap();
+        let keys = [&project, &other, &none, &folders, &workspace];
+        let kept: Vec<Chat> = keys
+            .iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let kept = chat(&format!("chat {index}"), 100);
+                store.save(1, key, &kept).unwrap();
+                kept
+            })
+            .collect();
+        // Each has its own, and sees none of another's.
+        for (key, kept) in keys.iter().zip(&kept) {
+            assert_eq!(store.load(key, &kept.id).unwrap(), *kept);
+            let listed: Vec<String> = store.list(key).into_iter().map(|chat| chat.id).collect();
+            assert_eq!(listed, std::slice::from_ref(&kept.id));
+            for other in keys.iter().filter(|other| other != &key) {
+                assert!(store.load(other, &kept.id).is_err());
+            }
+        }
+        // A file of one kind put where another's are is not read there.
+        for (from, kept) in keys.iter().zip(&kept) {
+            for to in keys.iter().filter(|to| to != &from) {
+                let moved = store.folder_of(to).join(format!("{}.json", kept.id));
+                fs::copy(store.file_of(from, &kept.id).unwrap(), &moved).unwrap();
+                assert!(store.load(to, &kept.id).is_err());
+                assert_eq!(store.list(to).len(), 1);
+                fs::remove_file(moved).unwrap();
+            }
+        }
+        // The file says which project it is kept for.
+        let text = fs::read_to_string(store.file_of(&project, &kept[0].id).unwrap()).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written["project"], "18c5a2b3f00-1f-0");
+        let text = fs::read_to_string(store.file_of(&none, &kept[2].id).unwrap()).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written["no_project"], true);
+    }
+
+    #[test]
+    fn conversations_are_copied_to_a_key_without_writing_over_any() {
+        let store = Store::new(temp_folder("copy"));
+        let old = key("/work/app");
+        let project = Key::project(&ProjectId::from("18c5a2b3f00-1f-0"));
+        // Nothing kept: nothing copied.
+        assert_eq!(store.copy_to(&old, &project).unwrap(), 0);
+        assert!(!store.folder_of(&project).exists());
+
+        let mut first = chat("first", 100);
+        first.folder = Some(PathBuf::from("/work/app"));
+        first.task = Some("19c1f0a2b3c-0".to_string());
+        let (second, third) = (chat("second", 200), chat("third", 300));
+        for kept in [&first, &second, &third] {
+            store.save(1, &old, kept).unwrap();
+        }
+        // The project has one of the same id already, and deleted another
+        // in this run.
+        let mut own = second.clone();
+        own.title = "the project's own".to_string();
+        store.save(1, &project, &own).unwrap();
+        store.save(1, &project, &third).unwrap();
+        store.delete(&project, &third.id).unwrap();
+        // Beside them, what can't be read and what is nobody's.
+        let folder = store.folder_of(&old);
+        fs::write(folder.join("abc-1.json"), "not json").unwrap();
+        fs::write(
+            folder.join("abc-2.json"),
+            "{\"id\":\"abc-2\",\"folders\":[\"/elsewhere\"]}",
+        )
+        .unwrap();
+        fs::write(folder.join("notes.txt"), "not a conversation").unwrap();
+
+        assert_eq!(store.copy_to(&old, &project).unwrap(), 1);
+        assert_eq!(store.load(&project, &first.id).unwrap(), first);
+        assert_eq!(store.load(&project, &second.id).unwrap(), own);
+        assert!(store.load(&project, &third.id).is_err());
+        assert_eq!(store.list(&project).len(), 2);
+        // Written again for the project: the copy names it, and no
+        // longer the folders.
+        let text = fs::read_to_string(store.file_of(&project, &first.id).unwrap()).unwrap();
+        let written: Value = serde_json::from_str(&text).unwrap();
+        assert_eq!(written["project"], "18c5a2b3f00-1f-0");
+        assert_eq!(written.get("folders"), None);
+        assert_eq!(written["folder"], "/work/app");
+        // Copied, not moved.
+        for kept in [&first, &second, &third] {
+            assert_eq!(store.load(&old, &kept.id).unwrap(), *kept);
+        }
+        assert!(folder.join("abc-1.json").exists());
+
+        // What is said in the project since is never written over, and a
+        // second time copies nothing; a later run neither, but for the
+        // one it does not know was deleted.
+        let mut said = first.clone();
+        said.parts.push(Part::Answer {
+            text: "more".to_string(),
+        });
+        said.updated = 400;
+        store.save(2, &project, &said).unwrap();
+        assert_eq!(store.copy_to(&old, &project).unwrap(), 0);
+        assert_eq!(store.load(&project, &first.id).unwrap(), said);
+        assert_eq!(store.copy_to(&old, &old).unwrap(), 0);
+        let later = Store::new(store.folder.clone());
+        assert_eq!(later.copy_to(&old, &project).unwrap(), 1);
+        assert_eq!(later.load(&project, &first.id).unwrap(), said);
+        assert_eq!(later.load(&project, &second.id).unwrap(), own);
+        assert_eq!(later.load(&project, &third.id).unwrap(), third);
+        // A save after a copy is the newer, whatever its turn.
+        let fresh = Key::no_project();
+        assert_eq!(later.copy_to(&old, &fresh).unwrap(), 3);
+        later.save(0, &fresh, &said).unwrap();
+        assert_eq!(later.load(&fresh, &first.id).unwrap(), said);
+        // More than a list shows are all copied.
+        let many = key("/work/many");
+        for index in 0..MOST_LISTED + 5 {
+            store
+                .save(1, &many, &chat(&format!("chat {index}"), 100))
+                .unwrap();
+        }
+        let all = Key::project(&ProjectId::from("18c5a2b3f00-1f-2"));
+        assert_eq!(store.copy_to(&many, &all).unwrap(), MOST_LISTED + 5);
     }
 }

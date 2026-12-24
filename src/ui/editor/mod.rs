@@ -102,7 +102,6 @@ use crate::model::{
     watch::DiskChange,
     wrap,
 };
-pub use crate::ui::sides::Sides;
 
 /// Names an open file for as long as it is open. Its place among the tabs
 /// shifts when another is closed and its path changes when it is renamed,
@@ -363,10 +362,6 @@ pub struct Editor {
     word_wrap: bool,
     /// Tabs that don't fit in the row carry on on a second row.
     wrap_tabs: bool,
-    /// Which of the parts of the window around the text are shown, for
-    /// the buttons at the ends of the rows of tabs that hide and show
-    /// them.
-    sides: Sides,
     /// Counts the times something was asked to be shown here (a file, a
     /// place in one, a comparison), so that the workspace
     /// shows the editor when it is hidden. Not what is brought back
@@ -463,12 +458,6 @@ impl Editor {
             next_id: 0,
             word_wrap: false,
             wrap_tabs: false,
-            sides: Sides {
-                sessions: true,
-                editor: true,
-                terminal: false,
-                sidebar: true,
-            },
             asked: 0,
             tab_menu: None,
             text_menu: None,

@@ -299,8 +299,10 @@ fn size_of(ui: &mut Ui, of: SizeOf) -> u32 {
 }
 
 /// Where the list of sessions starts in the UI test's window: under the
-/// menu bar, the heading of the list and its padding.
-const SESSIONS_TOP: f32 = 28. + 30. + 8.;
+/// menu bar, the head of the list (the switcher of projects and, with a
+/// project open, its folders) and its padding.
+const SESSIONS_TOP: f32 =
+    28. + 30. + layout::PROJECT_CHIPS_HEIGHT + layout::LIST_SWITCH_HEIGHT + 8.;
 /// The bottom of the window, which the agents under the sessions end
 /// above, with their padding.
 const AGENTS_BOTTOM: f32 = 560. - UNDER_AGENTS;
@@ -464,10 +466,11 @@ pub fn conversation_font_size() {
     ui.assistant(|assistant, _, cx| {
         assistant.hear(
             vec![
-                said("m1/0", "Saved **by itself**, a second after."),
+                // Short enough for one row at twice the size too.
+                said("m1/0", "Saved **by itself**, at once."),
                 said(
                     "m2/0",
-                    "## Saving\n\nSaved a second after the last one.\n\n\
+                    "## Saving\n\nSaved a second after.\n\n\
                      ```rust\nfn save() {}\n```\n",
                 ),
             ],

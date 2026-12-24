@@ -199,7 +199,9 @@ pub fn init(cx: &mut App) {
     // The parts of the window that are hidden and shown, and the
     // assistant, which is always there.
     cx.on_action(|_: &ToggleSessions, cx| {
-        in_workspace(cx, |workspace, _, cx| workspace.toggle_sessions(cx))
+        in_workspace(cx, |workspace, window, cx| {
+            workspace.toggle_sessions(window, cx)
+        })
     });
     cx.on_action(|_: &ToggleEditor, cx| {
         in_workspace(cx, |workspace, window, cx| {

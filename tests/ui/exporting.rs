@@ -9,12 +9,12 @@ use std::{cell::RefCell, fs, path::PathBuf, rc::Rc};
 use norma::model::agent::{Event, Tool};
 use norma::ui::assistant::export::Format;
 
-use crate::harness::Ui;
+use crate::harness::{ASSISTANT_WIDTH, Ui};
 
 /// The button that exports, in the assistant's row of tabs under the
 /// in-window menu bar: left of the one of a new chat, each 22 wide and
-/// 4 apart, 8 from the panel's right edge (420 from the window's left).
-const EXPORT: (f32, f32) = (420. - 8. - 11. - (22. + 4.), 28. + 15.);
+/// 4 apart, 8 from the panel's right edge.
+const EXPORT: (f32, f32) = (ASSISTANT_WIDTH - 8. - 11. - (22. + 4.), 28. + 15.);
 
 const ANSWER: &str = "## At gemme\n\nÆndringer gemmes af sig **selv**, i `saving.rs`:\n\n```rust\nconst DELAY: u64 = 1;";
 

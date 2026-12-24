@@ -14,6 +14,7 @@ mod agents;
 mod assistant;
 mod attaching;
 mod changes;
+mod chat_folder;
 mod chat_search;
 mod codex;
 mod context_menu;
@@ -31,7 +32,9 @@ mod orchestration;
 mod preview_scroll;
 mod previewing;
 mod profile;
+mod projects;
 mod providers;
+mod rail;
 mod readme;
 mod recent;
 mod reopening;
@@ -39,11 +42,15 @@ mod resizing;
 mod searching;
 mod selecting;
 mod servers;
+mod setup;
 mod source_control;
 mod splitting;
 mod subagents_toggle;
 mod svg;
+mod switching;
 mod tabs;
+mod task_chats;
+mod tasks_switch;
 mod terminals;
 mod theming;
 mod tree;
@@ -75,6 +82,10 @@ fn main() {
         (
             "tree: the New File and New Folder buttons",
             tree::new_buttons,
+        ),
+        (
+            "rail: the sidebar's views and the parts hidden and shown, at the right edge",
+            rail::buttons,
         ),
         (
             "viewing: text, binary and long files",
@@ -226,6 +237,15 @@ fn main() {
             issues::branches_and_links,
         ),
         (
+            "issues: the switch Chats | Tasks of the left panel, its count, a task opened",
+            tasks_switch::switch,
+        ),
+        #[cfg(unix)]
+        (
+            "issues: chats started from a task, its chip, its block, its mark",
+            task_chats::started_from_a_task,
+        ),
+        (
             "source control: colours in the tree, the list of changes",
             source_control::changes,
         ),
@@ -331,7 +351,11 @@ fn main() {
             providers::none_set_up,
         ),
         (
-            "profile: the row under Agents opens a sheet that says how each provider is",
+            "setup: one row opens a popup of sections that outlives a change of chat",
+            setup::popup,
+        ),
+        (
+            "profile: Setup's section that says how each provider is",
             profile::profile_sheet,
         ),
         (
@@ -342,6 +366,16 @@ fn main() {
         (
             "assistant: the commands of Claude Code, suggested after a slash",
             assistant::commands,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: the folder a chat works in, chosen under the message and kept",
+            chat_folder::chosen_and_kept,
+        ),
+        #[cfg(unix)]
+        (
+            "assistant: a chat's folder as folders are added and taken out, and opened again",
+            chat_folder::follows_the_project,
         ),
         #[cfg(unix)]
         (
@@ -410,6 +444,10 @@ fn main() {
         (
             "assistant: the menu of a tab, Close, Close Others, Close All",
             assistant::tab_menu,
+        ),
+        (
+            "assistant: closing a working chat asks first, Keep open or Close",
+            assistant::closing_asks,
         ),
         ("previewing: a picture in its tab", previewing::pictures),
         ("previewing: Markdown beside its text", previewing::markdown),
@@ -560,6 +598,18 @@ fn main() {
         (
             "svg: an SVG file previewed as a picture",
             svg::preview_of_an_svg,
+        ),
+        (
+            "projects: folders opened as projects, kept apart from No project",
+            projects::opened_as_projects,
+        ),
+        (
+            "projects: what was left open in No project comes back",
+            projects::no_project_remembered,
+        ),
+        (
+            "switching: the switcher of projects, New project, chips, start cards",
+            switching::switching,
         ),
     ];
     let only = std::env::var("NORMA_UI_ONLY").ok();

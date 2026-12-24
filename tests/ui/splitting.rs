@@ -12,9 +12,9 @@ use norma::{
 use crate::harness::{CHAR, Ui, line_y, shortcut};
 
 /// Left edge of the text of the right-hand one of two panes, for a file
-/// with fewer than ten lines: the tree, the left pane, the line between
-/// them and the line numbers.
-const RIGHT_TEXT_LEFT: f32 = EDITOR_LEFT + 320. + 1. + 36.;
+/// with fewer than ten lines: the left pane (half of the editor), the
+/// line between them and the line numbers.
+const RIGHT_TEXT_LEFT: f32 = EDITOR_LEFT + (EDITOR_RIGHT - EDITOR_LEFT) / 2. + 1. + 36.;
 
 pub fn side_by_side() {
     let mut ui = Ui::new("splitting");
@@ -31,16 +31,54 @@ pub fn side_by_side() {
     assert_eq!(ui.active_pane(), 1);
     ui.screenshot("split");
 
-    // The button at the end of a pane's row of tabs splits that pane,
-    // whichever has the keyboard: the new one is to its right.
-    let button_y = layout::MENU_BAR_CENTER_Y * 2. + 15.;
-    let left_pane_right = EDITOR_LEFT + 320.;
-    ui.click(left_pane_right - layout::TAB_BUTTON_WIDTH / 2., button_y);
+    // Split Right, the last item of the menu of a tab (under the line
+    // and Copy Path), splits the pane of that tab, whichever has the
+    // keyboard: the new one is to its right, and takes the keyboard.
+    let (left, _, tab_y) = ui.pane_tab(0, 0);
+    let at = (left + 16., tab_y);
+    ui.right_click(at.0, at.1);
+    assert!(ui.editor(|editor, _, _| editor.tab_menu_is_open()));
+    ui.screenshot("tab-menu");
+    ui.click_context_item(at, 4, 1);
+    assert!(!ui.editor(|editor, _, _| editor.tab_menu_is_open()));
     assert_eq!(ui.panes(), [["README.md"], ["README.md"], ["README.md"]]);
     assert_eq!(ui.active_pane(), 1);
-    ui.screenshot("split-by-button");
+    ui.screenshot("split-from-the-menu");
     ui.key(shortcut('w'));
     assert_eq!(ui.panes(), [["README.md"], ["README.md"]]);
+    // Of several tabs, it is the one clicked that is shown again, not
+    // the one its pane shows; and the pane to the right is left alone.
+    let (left, _, tab_y) = ui.pane_tab(1, 0);
+    ui.click(left + 16., tab_y);
+    assert_eq!(ui.active_pane(), 1);
+    ui.click_row("notes.txt");
+    assert_eq!(
+        ui.panes(),
+        [vec!["README.md"], vec!["README.md", "notes.txt"]]
+    );
+    let (left, _, tab_y) = ui.pane_tab(1, 0);
+    let at = (left + 16., tab_y);
+    ui.right_click(at.0, at.1);
+    ui.click_context_item(at, 4, 1);
+    assert_eq!(
+        ui.panes(),
+        [
+            vec!["README.md"],
+            vec!["README.md", "notes.txt"],
+            vec!["README.md"]
+        ]
+    );
+    assert_eq!(ui.active_pane(), 2);
+    // The pane it was split from shows the tab clicked.
+    ui.key(shortcut('w'));
+    assert_eq!(ui.active_pane(), 1);
+    assert!(ui.file().unwrap().starts_with("README.md:"));
+    // Back to the two panes of one tab each.
+    let (left, _, tab_y) = ui.pane_tab(1, 1);
+    ui.click(left + 16., tab_y);
+    ui.key(shortcut('w'));
+    assert_eq!(ui.panes(), [["README.md"], ["README.md"]]);
+    assert_eq!(ui.active_pane(), 1);
 
     // Both panes show the one text: typing in either changes it in both,
     // and it is saved once.
@@ -166,13 +204,13 @@ pub fn wrapped_tabs() {
     assert_eq!(first_y, last_y);
     ui.screenshot("one-row");
 
-    // Wrapped, they carry on on the rows under the first (two more, with
-    // the buttons at both ends of the row), all in view, and the text
-    // starts lower.
+    // Wrapped, they carry on on the row under the first (one more, with
+    // the preview button at the end of the row), all in view, and the
+    // text starts lower.
     ui.action(ToggleWrapTabs);
     let (first_left, _, first_y) = ui.tab(0);
     let (_, last_right, last_y) = ui.tab(9);
-    assert_eq!(last_y, first_y + 60.);
+    assert_eq!(last_y, first_y + 30.);
     assert!(first_left >= EDITOR_LEFT && last_right <= EDITOR_RIGHT);
     ui.screenshot("more-rows");
 

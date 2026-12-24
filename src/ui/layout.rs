@@ -2,16 +2,21 @@
 
 /// How wide the sidebar is until it is dragged wider or narrower.
 pub const SIDEBAR_WIDTH: f32 = 260.;
-/// The row at the top of the sidebar that switches between its views
-/// (Explorer, Source Control, Search, Issues).
-pub const SIDEBAR_SWITCH_HEIGHT: f32 = 30.;
-/// How wide each button of that row is: an icon, centred.
-pub const SIDEBAR_SWITCH_BUTTON_WIDTH: f32 = 40.;
-/// How many buttons that row has.
-pub(crate) const SIDEBAR_VIEWS: usize = 4;
-/// The narrowest the sidebar is dragged to: room for every button of the
-/// switch, and the line at its left.
-pub(crate) const SIDEBAR_MIN_WIDTH: f32 = SIDEBAR_SWITCH_BUTTON_WIDTH * SIDEBAR_VIEWS as f32 + 1.;
+/// The rail at the window's right edge, the whole height under the menu
+/// bar: the buttons of the sidebar's views at its top, and at its foot
+/// those that hide and show the sessions, the editor and the terminal.
+pub const RAIL_WIDTH: f32 = 44.;
+/// A button of the rail, a square, and the room between two of them.
+pub const RAIL_BUTTON_SIZE: f32 = 32.;
+pub(crate) const RAIL_BUTTON_GAP: f32 = 4.;
+/// The room over the rail's first button and under its last, and from the
+/// rail's left edge (its line is in it) to its buttons: as much is left at
+/// their right.
+pub(crate) const RAIL_PADDING: f32 = 6.;
+/// The narrowest the sidebar is dragged to, and the line at its left.
+/// (Once the room of the four buttons of the switch it had at its top,
+/// which are on the rail now.)
+pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 161.;
 pub(crate) const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
 /// The buttons at the right end of the row above the tree (New File, New
 /// Folder): how wide and tall each is, and how far the last one is from
@@ -19,8 +24,8 @@ pub(crate) const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
 pub(crate) const TREE_BUTTON_SIZE: f32 = 22.;
 pub(crate) const TREE_BUTTONS_RIGHT: f32 = 8.;
 /// What is always left for the text, however wide the sidebar and however
-/// tall the panel under the text are dragged: the buttons at the end of
-/// its row of tabs fit in it (six of them and a line, 213).
+/// tall the panel under the text are dragged: a tab and the button at the
+/// end of its row of tabs fit in it.
 pub(crate) const EDITOR_MIN_WIDTH: f32 = 220.;
 pub(crate) const EDITOR_MIN_HEIGHT: f32 = 100.;
 /// The narrowest a pane of the editor is dragged to.
@@ -58,45 +63,66 @@ pub const PALETTE_TOP: f32 = 6.;
 /// How wide the button at the end of a pane's row of tabs is, and how
 /// tall.
 pub const TAB_BUTTON_WIDTH: f32 = 34.;
-pub(crate) const TAB_BUTTON_HEIGHT: f32 = 30.;
-/// The room at each side of the line between the split button of the
-/// last pane and the buttons that hide and show the parts around the
-/// text. The line itself is 1 wide.
-pub(crate) const TAB_DIVIDER_MARGIN: f32 = 4.;
 
-/// A button at the right end of the last pane's row of tabs.
+/// A button at the right end of a pane's row of tabs.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowButton {
     Preview,
-    Split,
+}
+
+/// The horizontal middle of `button` in a pane's row of tabs, which ends
+/// at `row_right`: the preview button, the only one there. For tests that
+/// click on it.
+pub fn row_button_x(row_right: f32, button: RowButton) -> f32 {
+    match button {
+        RowButton::Preview => row_right - TAB_BUTTON_WIDTH / 2.,
+    }
+}
+
+/// A button of the rail at the window's right edge.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RailButton {
+    /// The views of the sidebar, at the rail's top.
+    Explorer,
+    Git,
+    Search,
+    Tasks,
+    /// The parts that are hidden and shown, at its foot.
     Sessions,
     Editor,
     Terminal,
-    Sidebar,
 }
 
-/// The horizontal middle of `button` in the last pane's row of tabs,
-/// which ends at `row_right`: the preview button, the split button, a
-/// line, then the sessions', the editor's, the terminal's and the
-/// sidebar's, in the order of the parts they hide. (The other panes end
-/// with their preview and split buttons.) While the editor is hidden the
-/// last four are at the end of the assistant's row of tabs, which then
-/// ends where the editor's did. For tests that click on them.
-pub fn row_button_x(row_right: f32, button: RowButton) -> f32 {
-    let from_right = match button {
-        RowButton::Sidebar => 0.,
-        RowButton::Terminal => 1.,
-        RowButton::Editor => 2.,
-        RowButton::Sessions => 3.,
-        RowButton::Split => 4.,
-        RowButton::Preview => 5.,
+/// The middle of `button` of the rail in a window `window` wide and tall:
+/// measured from the window's right edge, and from under the menu bar for
+/// the views, from the window's bottom edge for the three at the foot.
+/// For tests that click on them.
+pub const fn rail_button_center(
+    button: RailButton,
+    window: (f32, f32),
+    in_window_menu: bool,
+) -> (f32, f32) {
+    let step = RAIL_BUTTON_SIZE + RAIL_BUTTON_GAP;
+    let x = window.0 - RAIL_WIDTH + RAIL_PADDING + RAIL_BUTTON_SIZE / 2.;
+    // A view by how many are over it, one at the foot by how many are
+    // under it.
+    let (view, others) = match button {
+        RailButton::Explorer => (true, 0.),
+        RailButton::Git => (true, 1.),
+        RailButton::Search => (true, 2.),
+        RailButton::Tasks => (true, 3.),
+        RailButton::Sessions => (false, 2.),
+        RailButton::Editor => (false, 1.),
+        RailButton::Terminal => (false, 0.),
     };
-    let divider = if matches!(button, RowButton::Split | RowButton::Preview) {
-        1. + 2. * TAB_DIVIDER_MARGIN
+    let middle = RAIL_PADDING + step * others + RAIL_BUTTON_SIZE / 2.;
+    let y = if view {
+        let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
+        menu_bar + middle
     } else {
-        0.
+        window.1 - middle
     };
-    row_right - divider - TAB_BUTTON_WIDTH * (from_right + 0.5)
+    (x, y)
 }
 
 /// The Settings window, which is not resized: room for the themes and
@@ -154,19 +180,11 @@ pub fn settings_size_button(of: crate::ui::settings::SizeOf, larger: bool) -> (f
     (x, y)
 }
 
-/// The middle of the button at `index` of the sidebar's switch (0 is
-/// Explorer, 1 Source Control, 2 Search, 3 Issues), from the sidebar's
-/// left edge.
-/// For tests that click on them.
-pub const fn sidebar_switch_center(index: usize) -> f32 {
-    SIDEBAR_SWITCH_BUTTON_WIDTH * (index as f32 + 0.5)
-}
-
 /// Vertical centre of the tree row at `index`, before any scrolling, at the
 /// size of the sidebar's text chosen. For tests that click on rows.
 pub fn row_center_y(index: usize, in_window_menu: bool) -> f32 {
     let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
-    menu_bar + SIDEBAR_SWITCH_HEIGHT + SIDEBAR_HEADER_HEIGHT + row_height() * (index as f32 + 0.5)
+    menu_bar + SIDEBAR_HEADER_HEIGHT + row_height() * (index as f32 + 0.5)
 }
 
 /// The middle of the button at `index` of the row above the tree (0 is New
@@ -177,7 +195,7 @@ pub fn tree_button_center(index: usize, sidebar_right: f32, in_window_menu: bool
     let from_right = TREE_BUTTONS_RIGHT + TREE_BUTTON_SIZE * (1.5 - index as f32);
     (
         sidebar_right - from_right,
-        menu_bar + SIDEBAR_SWITCH_HEIGHT + SIDEBAR_HEADER_HEIGHT / 2.,
+        menu_bar + SIDEBAR_HEADER_HEIGHT / 2.,
     )
 }
 
@@ -200,10 +218,7 @@ pub fn issue_row_height() -> f32 {
 /// on rows.
 pub fn issue_row_center_y(index: usize, in_window_menu: bool) -> f32 {
     let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
-    menu_bar
-        + SIDEBAR_SWITCH_HEIGHT
-        + SIDEBAR_HEADER_HEIGHT
-        + issue_row_height() * (index as f32 + 0.5)
+    menu_bar + SIDEBAR_HEADER_HEIGHT + issue_row_height() * (index as f32 + 0.5)
 }
 
 /// The middle of the status mark of a row of issues, from the sidebar's

@@ -7,10 +7,10 @@ use crate::harness::{TEXT_LEFT, Ui, line_y, shortcut};
 pub fn word_wrap() {
     let mut ui = Ui::new("wrapping");
     let root = ui.project();
-    // A short line, one of 40 words, one of 140 letters with nowhere to
-    // break, and a short one. The pane holds some 75 letters across.
-    let words = "word ".repeat(40);
-    let letters = "x".repeat(140);
+    // A short line, one of 36 words, one of 130 letters with nowhere to
+    // break, and a short one. The pane holds nearly 70 letters across.
+    let words = "word ".repeat(36);
+    let letters = "x".repeat(130);
     let long = root.join("long.txt");
     fs::write(&long, format!("short\n{words}\n{letters}\nend")).unwrap();
     ui.open_folders(&[&root]);
@@ -41,7 +41,7 @@ pub fn word_wrap() {
     ui.key("down");
     let (line, offset) = ui.caret();
     assert_eq!(line, 2);
-    assert!((60..140).contains(&offset), "{offset}");
+    assert!((60..130).contains(&offset), "{offset}");
     ui.key("down");
     assert_eq!(ui.caret(), (3, 0));
     for _ in 0..4 {
@@ -135,8 +135,8 @@ pub fn deep_in_a_file() {
 pub fn home_and_end_by_rows() {
     let mut ui = Ui::new("wrapping-home-end");
     let root = ui.project();
-    // A line of 40 words, which takes three rows when wrapped.
-    let words = "word ".repeat(40);
+    // A line of 36 words, which takes three rows when wrapped.
+    let words = "word ".repeat(36);
     fs::write(root.join("long.txt"), format!("short\n{words}\nend")).unwrap();
     ui.open_folders(&[&root]);
     ui.click_row("long.txt");

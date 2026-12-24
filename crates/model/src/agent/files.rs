@@ -5,7 +5,10 @@
 //! making a new one. Nothing outside the folder is reached: a path is
 //! followed through its links first, and refused if it ends up
 //! elsewhere; a new file's path has no `..`, and the part of it that is
-//! there is followed so. What may hold secrets is told by its name
+//! there is followed so. A conversation looks in the other folders of
+//! its project too ([`prepare_in`]): a path is from its own folder on,
+//! or in full, and is taken if it ends up in any of them; nothing is
+//! changed but in the one folder. What may hold secrets is told by its name
 //! ([`is_secret`]): a use that reaches it says so, and a search of a
 //! folder passes it over. Blocking.
 
@@ -37,8 +40,9 @@ const MOST_AROUND: usize = 5;
 const FEWEST_FOUND: usize = 10;
 
 /// The tools, as a model is told of them (`tools` of Ollama's chat):
-/// with `writes`, those that change files too.
-pub(crate) fn offered(writes: bool) -> Value {
+/// with `writes`, those that change files too; with `several`, the
+/// project has more folders than the one paths are from.
+pub(crate) fn offered(writes: bool, several: bool) -> Value {
     let tool = |name: &str, description: &str, properties: Value, required: &[&str]| {
         json!({
             "type": "function",
@@ -54,13 +58,29 @@ pub(crate) fn offered(writes: bool) -> Value {
         })
     };
     let path = |what: &str| json!({"type": "string", "description": what});
+    // What looks may look in the project's other folders.
+    let look = |what: &str| {
+        let more = if several {
+            " A path in another folder of the project is given in full."
+        } else {
+            ""
+        };
+        json!({"type": "string", "description": format!("{what}{more}")})
+    };
+    let all = if several {
+        "A file or folder to look in, from the project's folder on. Leave out for all of \
+         that folder; the project's other folders are looked through by their paths."
+    } else {
+        "A file or folder to look in, from the project's folder on. Leave out for all of \
+         the project."
+    };
     let words = |what: &str| json!({"type": "string", "description": what});
     let mut tools = json!([
         tool(
             "list_folder",
             "List the files and folders in a folder of the user's project. \
              Folders end with a slash.",
-            json!({"path": path("The folder, from the project's folder on. Leave out for the project's folder itself.")}),
+            json!({"path": look("The folder, from the project's folder on. Leave out for the project's folder itself.")}),
             &[],
         ),
         tool(
@@ -69,7 +89,7 @@ pub(crate) fn offered(writes: bool) -> Value {
              time: what it ends with says which line to read on from. To look at \
              one place, give from_line and lines rather than reading all of it.",
             json!({
-                "path": path("The file, from the project's folder on."),
+                "path": look("The file, from the project's folder on."),
                 "from_line": {"type": "integer", "description": "The line to read from, counted from 1. Leave out for the start of the file."},
                 "lines": {"type": "integer", "description": "How many lines to read. Leave out for as much as is given at once."},
             }),
@@ -82,7 +102,7 @@ pub(crate) fn offered(writes: bool) -> Value {
              each are shown too, which often saves reading the file.",
             json!({
                 "pattern": {"type": "string", "description": "The text to look for, as it is: not a regular expression."},
-                "path": path("A file or folder to look in, from the project's folder on. Leave out for all of the project."),
+                "path": look(all),
                 "context": {"type": "integer", "description": "How many lines to show before and after each line found, at most 5. Leave out for the lines found alone."},
             }),
             &["pattern"],
@@ -166,8 +186,13 @@ pub(crate) struct Call {
     kind: Kind,
     /// What it works on, with every link followed.
     target: PathBuf,
-    /// The folder, with every link followed.
+    /// The folder it is in, with every link followed: the
+    /// conversation's own, or another of its project.
     root: PathBuf,
+    /// That folder as it is named where it is open, when it is not the
+    /// conversation's own: what a search names its files from, in full,
+    /// since a path from a folder on is from the conversation's.
+    other: Option<PathBuf>,
     /// What the tool is called where it is shown.
     pub(crate) title: &'static str,
     /// What it was given, as it is shown: the path in full.
@@ -231,8 +256,51 @@ pub(crate) fn is_secret(path: &Path) -> bool {
 /// The use of the tool `name` with `arguments` in `folder`, or why it
 /// can't be made. With `writes`, the tools that change files are there
 /// too; without, there is no such tool.
+#[cfg(test)]
 pub(crate) fn prepare(
     folder: &Path,
+    name: &str,
+    arguments: &Value,
+    writes: bool,
+) -> Result<Call, String> {
+    prepare_in(folder, &[], name, arguments, writes)
+}
+
+/// `path` with its `.` and `..` taken out by the names alone, no link
+/// followed: where a path that was asked for is, as it was named.
+fn plain(path: &Path) -> PathBuf {
+    let mut plain = PathBuf::new();
+    for part in path.components() {
+        match part {
+            Component::CurDir => {}
+            Component::ParentDir => {
+                plain.pop();
+            }
+            part => plain.push(part),
+        }
+    }
+    plain
+}
+
+/// `path` from the first of `roots` it is named in on, each as it is
+/// named where it is open and with its links followed.
+fn from_root<'a>(roots: &[(&Path, PathBuf)], path: &'a Path) -> Option<&'a Path> {
+    roots.iter().find_map(|(named, real)| {
+        path.strip_prefix(named)
+            .or_else(|_| path.strip_prefix(real))
+            .ok()
+    })
+}
+
+/// The same in a project of several folders: `folder` is the
+/// conversation's own, which a path is from, and `also` the project's
+/// others, which a path reaches when it ends up in one of those that are
+/// there, once its links are followed: given in full, or through `..`.
+/// Nothing is listed, read or searched anywhere else. With `writes` (a
+/// task of a run, in a copy) there is only `folder`.
+pub(crate) fn prepare_in(
+    folder: &Path,
+    also: &[PathBuf],
     name: &str,
     arguments: &Value,
     writes: bool,
@@ -300,28 +368,48 @@ pub(crate) fn prepare(
             .canonicalize()
             .map_err(|_| format!("There is no {given} in the folder."))?,
     };
-    let Ok(inside) = target.strip_prefix(&root) else {
-        return Err(format!("{given} is outside the open folder."));
+    // The folder it ended up in: the conversation's own first, then the
+    // others of its project that are there, each as it is named and with
+    // its links followed. Nothing is changed but in the first.
+    let others = also
+        .iter()
+        .filter(|_| !writes)
+        .filter_map(|other| Some((other.as_path(), other.canonicalize().ok()?)))
+        .filter(|(_, real)| real.is_dir());
+    let roots: Vec<(&Path, PathBuf)> = std::iter::once((folder, root)).chain(others).collect();
+    let Some((named, root)) = roots.iter().find(|(_, real)| target.starts_with(real)) else {
+        return Err(match roots.len() {
+            1 => format!("{given} is outside the open folder."),
+            _ => format!("{given} is outside the project's folders."),
+        });
     };
+    let (named, root) = (*named, root.clone());
+    let other = (named != folder).then(|| named.to_path_buf());
+    let inside = target.strip_prefix(&root).unwrap_or(Path::new(""));
     // In full, and as the folder is named where it is open.
     let path = if inside.as_os_str().is_empty() {
-        folder.to_path_buf()
+        named.to_path_buf()
     } else {
-        folder.join(inside)
+        named.join(inside)
     };
     let path = path.to_string_lossy().into_owned();
     // By the name it was asked for and by the one it has: a link to a
     // secret is one, whatever it is called.
     // What the folder itself is called, above it, says nothing.
     let asked = Path::new(given);
-    let asked = asked
-        .strip_prefix(folder)
-        .or_else(|_| asked.strip_prefix(&root))
-        .unwrap_or(if asked.is_absolute() {
-            Path::new("")
-        } else {
-            asked
-        });
+    let reached;
+    let asked = if asked.is_absolute() {
+        // In full: from whichever of the folders it was named in on.
+        from_root(&roots, asked).unwrap_or(Path::new(""))
+    } else if other.is_none() {
+        asked
+    } else {
+        // In another folder through `..` from the conversation's: from
+        // that folder on if its names lead there, else by all it was
+        // called.
+        reached = plain(&folder.join(asked));
+        from_root(&roots, &reached).unwrap_or(asked)
+    };
     let secret = is_secret(inside) || is_secret(asked);
     // A change is shown in the shape Claude Code's Write and Edit have,
     // so its card draws the text (and an edit as what goes and what
@@ -351,6 +439,7 @@ pub(crate) fn prepare(
         kind,
         target,
         root,
+        other,
         title,
         shown,
         secret,
@@ -450,9 +539,13 @@ impl Call {
         match &self.kind {
             Kind::List => list(&self.target),
             Kind::Read { from, lines } => read(&self.target, *from, *lines, self.most_read),
-            Kind::Search { pattern, around } => {
-                Ok(search(&self.root, &self.target, pattern, *around))
-            }
+            Kind::Search { pattern, around } => Ok(search(
+                &self.root,
+                self.other.as_deref(),
+                &self.target,
+                pattern,
+                *around,
+            )),
             Kind::Write(content) => write(&self.target, content),
             Kind::Create(content) => create(&self.target, content),
             Kind::Edit { old, new } => edit(&self.target, old, new),
@@ -689,14 +782,21 @@ fn no_line(lines: usize, from: usize) -> String {
 }
 
 /// The lines with `pattern` in them in `within`, a file or a folder,
-/// each named from `root` on. What may hold secrets under a folder is
+/// each named from `root` on; or in full, as `other` names that folder,
+/// when it is not the one paths are from. What may hold secrets under a folder is
 /// passed over, and counted: only `within` itself was asked about.
 /// Unless the folder is one that does, which was asked about as such.
 /// With `around`, so many lines before and after each are shown too, as
 /// they are indented, `name-12- …` beside the found `name:13: …`, a line
 /// of `--` between places apart; fewer lines are found then, so that no
 /// more is answered than without.
-fn search(root: &Path, within: &Path, pattern: &str, around: usize) -> String {
+fn search(
+    root: &Path,
+    other: Option<&Path>,
+    within: &Path,
+    pattern: &str,
+    around: usize,
+) -> String {
     let mut passed = 0;
     let all = is_secret(within.strip_prefix(root).unwrap_or(within));
     let files = if within.is_dir() {
@@ -737,11 +837,12 @@ fn search(root: &Path, within: &Path, pattern: &str, around: usize) -> String {
         let Ok(text) = text_of(&file) else {
             continue;
         };
-        let name = file
-            .strip_prefix(root)
-            .unwrap_or(&file)
-            .to_string_lossy()
-            .replace('\\', "/");
+        let name = file.strip_prefix(root).unwrap_or(&file);
+        let name = match other {
+            Some(other) => other.join(name),
+            None => name.to_path_buf(),
+        };
+        let name = name.to_string_lossy().replace('\\', "/");
         let lines: Vec<&str> = text.lines().collect();
         let hits: Vec<usize> = (0..lines.len())
             .filter(|&at| lines[at].to_lowercase().contains(&pattern))
@@ -999,6 +1100,202 @@ pub(crate) mod tests {
             )
             .is_ok()
         );
+    }
+
+    /// A project of two folders, and one beside them that is not of it:
+    /// the conversation's own, `project`, and `secret-api` (whose name
+    /// says nothing of what is in it); what is asked for and the other
+    /// folder, as it is named.
+    fn several(name: &str) -> (PathBuf, PathBuf, PathBuf) {
+        let dir = project(name);
+        let other = dir.join("secret-api");
+        fs::create_dir_all(other.join("src")).unwrap();
+        fs::write(other.join("src/api.rs"), "fn api() {\n    norma();\n}\n").unwrap();
+        fs::write(other.join(".env"), "KEY=norma()\n").unwrap();
+        fs::create_dir_all(dir.join("elsewhere")).unwrap();
+        fs::write(dir.join("elsewhere/notes.txt"), "norma()\n").unwrap();
+        (dir.join("project"), other, dir)
+    }
+
+    fn full(path: &Path) -> String {
+        path.to_string_lossy().into_owned()
+    }
+
+    #[test]
+    fn a_file_in_another_folder_of_the_project_is_read() {
+        let (root, other, dir) = several("second-root");
+        // One that is not there is no folder of the project's.
+        let also = [other.clone(), dir.join("gone")];
+        let call = |name: &str, arguments: Value| prepare_in(&root, &also, name, &arguments, false);
+        let run = |name: &str, arguments: Value| call(name, arguments)?.run();
+        let api = other.join("src/api.rs");
+
+        // By its path in full: what is shown is that path, and the leave
+        // asked is for the folder it is in, whatever that is called.
+        let read = call("read_file", json!({"path": full(&api)})).unwrap();
+        assert_eq!(read.shown, json!({"path": full(&api)}));
+        assert_eq!(read.root(), other.canonicalize().unwrap());
+        assert_eq!(read.asks(), Asks::Folder);
+        assert_eq!(read.run().unwrap(), "fn api() {\n    norma();\n}\n");
+        // Or through `..` from the conversation's folder.
+        let read = call("read_file", json!({"path": "../secret-api/src/api.rs"})).unwrap();
+        assert_eq!(read.shown, json!({"path": full(&api)}));
+        assert_eq!(read.asks(), Asks::Folder);
+
+        // A path from a folder on is from the conversation's.
+        assert_eq!(
+            run("read_file", json!({"path": "src/main.rs"})).unwrap(),
+            "fn main() {\n    norma();\n}\n"
+        );
+        assert_eq!(
+            run("read_file", json!({"path": "src/api.rs"})).unwrap_err(),
+            "There is no src/api.rs in the folder."
+        );
+        // So is a folder listed with no path, and a search with none.
+        assert_eq!(
+            run("list_folder", json!({})).unwrap(),
+            ".git/\nREADME.md\nlogo.png\nsrc/"
+        );
+        assert_eq!(
+            run("list_folder", json!({"path": full(&other)})).unwrap(),
+            ".env\nsrc/"
+        );
+        assert_eq!(
+            run("search_text", json!({"pattern": "norma()"})).unwrap(),
+            "src/main.rs:2: norma();"
+        );
+        // A search of the other folder names its files in full, or they
+        // would be taken for the conversation's; its secrets are passed
+        // over as anywhere.
+        let search = call(
+            "search_text",
+            json!({"pattern": "NORMA()", "path": full(&other)}),
+        )
+        .unwrap();
+        assert_eq!(
+            search.shown,
+            json!({"pattern": "NORMA()", "path": full(&other)})
+        );
+        assert_eq!(
+            search.run().unwrap(),
+            format!(
+                "{}:2: norma();\n(1 file that may hold secrets was not looked through.)",
+                full(&api).replace('\\', "/")
+            )
+        );
+        // What may hold secrets there is asked about each time.
+        let env = call("read_file", json!({"path": full(&other.join(".env"))})).unwrap();
+        assert_eq!(env.asks(), Asks::Secret);
+        let env = call("read_file", json!({"path": "../secret-api/.env"})).unwrap();
+        assert_eq!(env.asks(), Asks::Secret);
+
+        // Nothing is changed there, nor looked at by what may change: a
+        // task of a run has its copy alone.
+        for (name, arguments) in [
+            ("write_file", json!({"path": full(&api), "content": "x"})),
+            ("read_file", json!({"path": full(&api)})),
+        ] {
+            assert_eq!(
+                prepare_in(&root, &also, name, &arguments, true).unwrap_err(),
+                format!("{} is outside the open folder.", full(&api))
+            );
+        }
+        assert_eq!(
+            fs::read_to_string(&api).unwrap(),
+            "fn api() {\n    norma();\n}\n"
+        );
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
+    fn nothing_outside_the_projects_folders_is_reached() {
+        let (root, other, dir) = several("outside-all");
+        let also = [other.clone(), dir.join("gone")];
+        let run =
+            |name: &str, arguments: Value| prepare_in(&root, &also, name, &arguments, false)?.run();
+        // Beside the project, in full and through `..`, and under a
+        // folder named that is not there.
+        for path in [
+            full(&dir.join("elsewhere/notes.txt")),
+            full(&dir.join("secret.txt")),
+            "../elsewhere/notes.txt".to_string(),
+            "../secret.txt".to_string(),
+            full(&dir),
+        ] {
+            assert_eq!(
+                run("read_file", json!({"path": path})).unwrap_err(),
+                format!("{path} is outside the project's folders.")
+            );
+            assert!(run("list_folder", json!({"path": path})).is_err());
+            assert!(run("search_text", json!({"pattern": "norma", "path": path})).is_err());
+        }
+        assert!(run("read_file", json!({"path": full(&dir.join("gone/x.txt"))})).is_err());
+        // With no other folder, it is said as it always was.
+        assert_eq!(
+            prepare_in(
+                &root,
+                &[],
+                "read_file",
+                &json!({"path": full(&other.join("src/api.rs"))}),
+                false
+            )
+            .unwrap_err(),
+            format!(
+                "{} is outside the open folder.",
+                full(&other.join("src/api.rs"))
+            )
+        );
+        fs::remove_dir_all(dir).ok();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_out_of_a_folder_of_the_project_is_refused() {
+        use std::os::unix::fs::symlink;
+        let (root, other, dir) = several("link-out");
+        let also = [other.clone()];
+        let call = |name: &str, arguments: Value| prepare_in(&root, &also, name, &arguments, false);
+        let outside = dir.join("elsewhere/notes.txt");
+        symlink(&outside, other.join("link.txt")).unwrap();
+        symlink(dir.join("elsewhere"), other.join("out")).unwrap();
+        for path in [other.join("link.txt"), other.join("out/notes.txt")] {
+            let refused = call("read_file", json!({"path": full(&path)})).unwrap_err();
+            assert!(
+                refused.ends_with("is outside the project's folders."),
+                "{refused}"
+            );
+        }
+        assert!(call("list_folder", json!({"path": full(&other.join("out"))})).is_err());
+        // A search of the folder follows no link out of it either.
+        let found = call(
+            "search_text",
+            json!({"pattern": "norma()", "path": full(&other)}),
+        );
+        assert!(
+            !found.unwrap().run().unwrap().contains("notes.txt"),
+            "a link was followed out of the project"
+        );
+
+        // A link from one folder of the project into another is inside
+        // it: what is shown and asked is where it leads.
+        symlink(root.join("README.md"), other.join("readme.md")).unwrap();
+        let read = call("read_file", json!({"path": full(&other.join("readme.md"))})).unwrap();
+        assert_eq!(read.shown, json!({"path": full(&root.join("README.md"))}));
+        assert_eq!(read.root(), root.canonicalize().unwrap());
+        // And one named as a secret is one, wherever it leads.
+        symlink(other.join("src/api.rs"), other.join("credentials")).unwrap();
+        let read = call(
+            "read_file",
+            json!({"path": full(&other.join("credentials"))}),
+        );
+        assert_eq!(read.unwrap().asks(), Asks::Secret);
+        symlink(root.join("README.md"), other.join("id_rsa")).unwrap();
+        let read = call("read_file", json!({"path": full(&other.join("id_rsa"))}));
+        assert_eq!(read.unwrap().asks(), Asks::Secret);
+        symlink(other.join(".env"), other.join("plain.txt")).unwrap();
+        let read = call("read_file", json!({"path": full(&other.join("plain.txt"))}));
+        assert_eq!(read.unwrap().asks(), Asks::Secret);
+        fs::remove_dir_all(dir).ok();
     }
 
     #[test]
@@ -1327,11 +1624,16 @@ pub(crate) mod tests {
                 .collect()
         };
         assert_eq!(
-            names(offered(false)),
+            names(offered(false, false)),
             ["list_folder", "read_file", "search_text"]
         );
+        // With more folders, the same tools, told how those are reached.
+        assert_eq!(names(offered(false, true)), names(offered(false, false)));
+        let told = offered(false, true).to_string();
+        assert!(told.contains("given in full") && !told.contains("all of the project"));
+        assert!(!offered(false, false).to_string().contains("given in full"));
         assert_eq!(
-            names(offered(true)),
+            names(offered(true, false)),
             [
                 "list_folder",
                 "read_file",

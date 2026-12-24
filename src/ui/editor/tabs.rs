@@ -9,11 +9,7 @@ use super::{Editor, FileId, PaneId, display::HEADER_HEIGHT};
 use crate::ui::icons::{self, icon};
 use crate::{
     model::paths::display_name,
-    ui::{
-        layout::TAB_BUTTON_WIDTH,
-        sides::{Sides, side_buttons},
-        theme::theme,
-    },
+    ui::{layout::TAB_BUTTON_WIDTH, theme::theme},
 };
 
 /// A tab that is being dragged: the file, and the pane it is dragged from.
@@ -59,16 +55,21 @@ pub enum TabCommand {
     /// The whole path of the tab's file, to the clipboard. Not in the menu
     /// of a tab that shows a view.
     CopyPath,
+    /// The tab shown again in a new pane to the right of its own, as
+    /// Split Editor Right does for the tab being shown.
+    SplitRight,
 }
 
 impl TabCommand {
     /// The items of the menu, top to bottom. A line is drawn above
-    /// Copy Path.
-    pub const ALL: [TabCommand; 4] = [
+    /// Copy Path. Split Right is last, so the others stay where they are
+    /// clicked.
+    pub const ALL: [TabCommand; 5] = [
         TabCommand::Close,
         TabCommand::CloseOthers,
         TabCommand::CloseAll,
         TabCommand::CopyPath,
+        TabCommand::SplitRight,
     ];
 
     pub fn label(self) -> &'static str {
@@ -77,6 +78,7 @@ impl TabCommand {
             TabCommand::CloseOthers => "Close Others",
             TabCommand::CloseAll => "Close All",
             TabCommand::CopyPath => "Copy Path",
+            TabCommand::SplitRight => "Split Right",
         }
     }
 }
@@ -191,22 +193,6 @@ impl Editor {
         Some(bounds + scroll.offset())
     }
 
-    /// Which of the parts of the window that can be hidden are shown. The
-    /// buttons at the end of the last row of tabs say so, and hide or
-    /// show them.
-    pub fn set_sides(&mut self, sides: Sides, cx: &mut Context<Self>) {
-        // Asked at every byte a shell writes: only a change is news.
-        if self.sides != sides {
-            self.sides = sides;
-            cx.notify();
-        }
-    }
-
-    /// Which parts around the text the buttons say are shown. For tests.
-    pub fn sides(&self) -> Sides {
-        self.sides
-    }
-
     // ---- The menu of a tab ----
 
     /// Whether the menu of a tab is open, over a tab that is still there.
@@ -230,7 +216,8 @@ impl Editor {
 
     /// Does `command` of the menu to the tab of `file` in the pane `pane`.
     /// Everything closes as the tab's × closes it: a file only with its
-    /// last tab, after saving; one that can't be saved stays open.
+    /// last tab, after saving; one that can't be saved stays open. Split
+    /// Right shows the tab and splits as the split action does.
     pub fn run_tab_command(
         &mut self,
         command: TabCommand,
@@ -269,6 +256,17 @@ impl Editor {
                 if let Some(open) = self.file_by_id(file) {
                     let path = open.path.to_string_lossy().into_owned();
                     cx.write_to_clipboard(ClipboardItem::new_string(path));
+                }
+            }
+            TabCommand::SplitRight => {
+                // The tab clicked is the one shown in both, and its pane
+                // the one the new pane is to the right of.
+                if self
+                    .pane_index(pane)
+                    .is_some_and(|index| self.panes[index].tab_of(file).is_some())
+                {
+                    self.activate(pane, file, window, cx);
+                    self.split(window, cx);
                 }
             }
         }
@@ -338,12 +336,12 @@ impl Editor {
 
     /// What is above the text of the pane at `pane_index`, also when
     /// nothing is open in it: its tabs, and at the right end, where it
-    /// stays however many tabs there are, the button that splits the
-    /// pane. The last pane has more after it: the buttons that hide and
-    /// show parts of the window (`sides::side_buttons`).
+    /// stays however many tabs there are, the button that opens a
+    /// preview. (A pane is split from the menu of a tab, the View menu
+    /// or the keys; the parts of the window are hidden and shown from
+    /// the rail, `sides.rs`.)
     pub(super) fn render_tab_row(&self, pane_index: usize, cx: &mut Context<Self>) -> Div {
         let id = self.panes[pane_index].id;
-        let last = pane_index + 1 == self.panes.len();
         div()
             .flex_none()
             .flex()
@@ -355,20 +353,17 @@ impl Editor {
                 this.drop_tab(*dragged, id, usize::MAX, cx)
             }))
             .child(self.render_tabs(pane_index, cx))
-            // Always there, left of the split button, and greyed out where
-            // the file shown can't be previewed.
+            // Always there, and greyed out where the file shown can't be
+            // previewed.
             .child(self.render_preview_button(pane_index, cx))
-            .child(self.render_split_button(pane_index, cx))
-            // Past a thin line, in the order of the parts they hide.
-            .children(last.then(|| side_buttons(self.sides)))
             .children(self.render_tab_menu(pane_index, cx))
             .children(self.render_text_menu(pane_index, cx))
     }
 
     /// The button that shows a preview of the file of the pane at
     /// `pane_index` in the pane to its right. It is always there, so the
-    /// buttons beside it stay put; greyed out, and doing nothing, where
-    /// the file shown can't be previewed.
+    /// row of tabs is as wide whatever is shown; greyed out, and doing
+    /// nothing, where the file shown can't be previewed.
     fn render_preview_button(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
         let theme = theme();
         let enabled = self.can_preview(pane_index);
@@ -412,64 +407,6 @@ impl Editor {
                     this.open_preview(cx);
                 }))
             })
-    }
-
-    /// The button that shows the file of the pane at `pane_index` again in
-    /// a new pane to its right.
-    fn render_split_button(&self, pane_index: usize, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = theme();
-        // Nothing to split while nothing is open in the pane.
-        let empty = self.panes[pane_index].tab().is_none();
-        let pane = self.panes[pane_index].id;
-        // Drawn, not a character of some font: a frame with a line down
-        // the middle.
-        let icon = div()
-            .w(px(15.))
-            .h(px(12.))
-            .flex()
-            .justify_center()
-            .border_1()
-            .border_color(theme.text_muted)
-            .rounded(px(2.))
-            .child(div().w(px(1.)).h_full().bg(theme.text_muted));
-        div()
-            .id(("split", pane.0))
-            .w(px(TAB_BUTTON_WIDTH))
-            .h(px(HEADER_HEIGHT))
-            .flex_none()
-            .flex()
-            .items_center()
-            .justify_center()
-            .when(empty, |button| button.opacity(0.4))
-            .child(
-                div()
-                    .w(px(24.))
-                    .h(px(22.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_sm()
-                    .when(!empty, |mark| {
-                        mark.group_hover(SharedString::from(format!("split-{}", pane.0)), |style| {
-                            style.bg(theme.hover)
-                        })
-                    })
-                    .child(icon),
-            )
-            .group(SharedString::from(format!("split-{}", pane.0)))
-            .tooltip(|_, cx| {
-                let hint = if cfg!(target_os = "macos") {
-                    "Split Editor Right (⌘\\)"
-                } else {
-                    "Split Editor Right (Ctrl+\\)"
-                };
-                cx.new(|_| Hint(hint)).into()
-            })
-            .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
-                // The pane the button is in, whichever had the keyboard.
-                this.focus_pane(pane, window, cx);
-                this.split(window, cx);
-            }))
     }
 
     /// The row of tabs of the pane at `pane_index`. A handful of small

@@ -433,6 +433,19 @@ impl Leave {
     }
 }
 
+/// The folders of `also` that are there now, each once, in their order,
+/// without `folder` itself: what a conversation may reach beside its own
+/// folder. Blocking.
+pub fn existing(also: &[PathBuf], folder: Option<&Path>) -> Vec<PathBuf> {
+    let mut there: Vec<PathBuf> = Vec::new();
+    for other in also {
+        if Some(other.as_path()) != folder && !there.contains(other) && other.is_dir() {
+            there.push(other.clone());
+        }
+    }
+    there
+}
+
 /// What a session is started with.
 #[derive(Debug, Clone)]
 pub struct Options {
@@ -444,6 +457,13 @@ pub struct Options {
     pub effort: Option<String>,
     /// The folder to work in.
     pub folder: Option<PathBuf>,
+    /// The other folders of the project `folder` is of, which the
+    /// conversation may reach too, those that are there ([`existing`]):
+    /// Claude Code is given each as a directory more (`--add-dir`), Codex
+    /// is told of them with each message, and the tools of a model of
+    /// Ollama's look in them. Never a folder outside the project. None
+    /// for a run's workers, a one-off question and the servers' sheet.
+    pub also: Vec<PathBuf>,
     /// A conversation to go on with ([`Event::Started`]), for a provider
     /// that keeps them.
     pub resume: Option<String>,
@@ -515,6 +535,7 @@ impl Options {
             model: None,
             effort: None,
             folder: None,
+            also: Vec::new(),
             resume: None,
             program: None,
             codex_program: None,
@@ -752,6 +773,16 @@ impl Session {
         match &self.backend {
             Backend::Claude(_) | Backend::Codex(_) | Backend::Run(_) => {}
             Backend::Ollama(chat) => chat.set_folder(folder),
+        }
+    }
+
+    /// Tells such a provider the project's other folders as they are now
+    /// ([`Options::also`]). Claude Code and Codex are told as they are
+    /// started.
+    pub fn set_also(&self, also: &[PathBuf]) {
+        match &self.backend {
+            Backend::Claude(_) | Backend::Codex(_) | Backend::Run(_) => {}
+            Backend::Ollama(chat) => chat.set_also(also),
         }
     }
 

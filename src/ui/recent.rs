@@ -14,7 +14,7 @@ use crate::{
 };
 
 /// How tall the editor's row of tabs is: the list is drawn under it, so
-/// that the buttons at its end can still be clicked.
+/// that the button at its end can still be clicked.
 const TAB_ROW_HEIGHT: f32 = 30.;
 /// Where the list is in the space under the row of tabs.
 pub const RECENT_TOP: f32 = 32.;

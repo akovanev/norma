@@ -13,7 +13,7 @@ pub fn open_folder() {
     ui.screenshot("empty");
 
     // The sidebar has no button for it: a click where it was does nothing.
-    ui.click(SIDEBAR_LEFT + 130., 121.);
+    ui.click(SIDEBAR_LEFT + 130., 91.);
     assert!(ui.pickers_shown().is_empty());
     // "Open Folder" is reachable from the list drawn where the text would
     // be, the shortcut and the menu.

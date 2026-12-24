@@ -25,7 +25,7 @@
 //! A task's menu ends with New Subtask…; a subtask's has its statuses,
 //! Rename and Delete only. A subtask goes where its task goes: moved with
 //! it (never alone, nor dragged), deleted with it. The count on the
-//! switch is of tasks, not subtasks.
+//! rail's button is of tasks, not subtasks.
 //!
 //! How they are kept is in the model (`model::issues`): in the app's own
 //! folder, one folder of them for each `session::Key`. Reading, writing

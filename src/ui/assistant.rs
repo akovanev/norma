@@ -86,7 +86,6 @@ use super::{
     layout::PANEL_HEADER_HEIGHT,
     resize::follow,
     sidebar::DraggedFile,
-    sides::{Sides, side_buttons},
     theme::theme,
     zoom::{
         WheelSteps, ZoomedList, at_factor, conversation_factor, scaled, sheet_height, sheet_text,
@@ -623,10 +622,6 @@ pub struct AssistantPanel {
     /// Counts what was handed over to be kept, so that what was handed
     /// over last is what stays.
     saving_turn: u64,
-    /// The buttons that hide and show the parts of the window, drawn at
-    /// the end of the row of tabs while the editor, which has them
-    /// otherwise, is hidden.
-    side_buttons: Option<Sides>,
     /// The conversations kept for what is open, as far as they are known:
     /// drawn in the list of sessions, beside the panel.
     listed: Listing,
@@ -720,7 +715,6 @@ impl AssistantPanel {
             key: None,
             next_attached: 0,
             saving_turn: 0,
-            side_buttons: None,
             listed: Listing::Unknown,
             history_open: false,
             history_error: None,
@@ -1162,16 +1156,6 @@ impl AssistantPanel {
     /// Gives the message the keyboard.
     pub fn focus_message(&self, window: &mut Window, cx: &mut Context<Self>) {
         window.focus(&self.focus, cx);
-    }
-
-    /// Which buttons that hide and show the parts of the window are
-    /// drawn at the end of the row of tabs: those of the editor while it
-    /// is hidden, and none while it has them itself.
-    pub fn set_side_buttons(&mut self, sides: Option<Sides>, cx: &mut Context<Self>) {
-        if self.side_buttons != sides {
-            self.side_buttons = sides;
-            cx.notify();
-        }
     }
 
     /// Shows the panel if it is hidden, with the keyboard in the message;
@@ -2710,9 +2694,6 @@ impl AssistantPanel {
                             .child("+"),
                     ),
             )
-            // The editor's, while it is hidden: this row then ends where
-            // the editor's did.
-            .children(self.side_buttons.map(side_buttons))
     }
 
     /// The button that exports the conversation being shown: it opens

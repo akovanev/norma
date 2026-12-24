@@ -136,6 +136,10 @@ struct Shared {
     /// The folder the user works in: what the model is told of first,
     /// and what its tools look at.
     folder: Mutex<Option<PathBuf>>,
+    /// The other folders of the project ([`Options::also`]), which the
+    /// model is told of too and its tools look in: never those of a
+    /// task of a run, which works in its copy alone.
+    also: Mutex<Vec<PathBuf>>,
     /// What the user let the tools do without asking.
     leave: Leave,
     /// The tools may change files: a task of a run ([`Options::writes`]).
@@ -208,6 +212,10 @@ impl Chat {
                 address: address(options.host.as_deref()),
                 model: Mutex::new(options.model.unwrap_or_default()),
                 folder: Mutex::new(options.folder),
+                also: Mutex::new(match options.writes {
+                    true => Vec::new(),
+                    false => options.also,
+                }),
                 leave: options.leave,
                 writes: options.writes,
                 whole: options.whole,
@@ -279,6 +287,15 @@ impl Chat {
         *locked(&self.shared.folder) = folder.map(Path::to_path_buf);
     }
 
+    /// The next requests are told that the project has the folders
+    /// `also` beside the one the user works in, and their tools look
+    /// there too. Not a task of a run's.
+    pub(crate) fn set_also(&self, also: &[PathBuf]) {
+        if !self.shared.writes {
+            *locked(&self.shared.also) = also.to_vec();
+        }
+    }
+
     /// Lets the tool that asked by `request` run, or refuses it; allowed,
     /// and with `keep`, the tool may be used in the folder from now on.
     /// An answer to anything but what is asked now is nobody's.
@@ -300,8 +317,9 @@ impl Drop for Chat {
 
 /// What a model is told of the folder the user works in: its path, and
 /// what it can do there, so that it neither makes up what is in it nor
-/// says it can't look.
-fn system(folder: &Path, tools: bool, writes: bool, worker: bool) -> String {
+/// says it can't look; and of the project's other folders, `also`, each
+/// by its path in full, which is how its tools reach them.
+fn system(folder: &Path, also: &[PathBuf], tools: bool, writes: bool, worker: bool) -> String {
     let can = if tools && writes {
         "You can list its folders, read its files and search them, and \
          change its files (edit_file, write_file, create_file) with your \
@@ -318,8 +336,30 @@ fn system(folder: &Path, tools: bool, writes: bool, worker: bool) -> String {
          user writes to you."
     };
     let sparing = if tools && worker { SPARING } else { "" };
+    let others = if also.is_empty() {
+        String::new()
+    } else {
+        let named = also
+            .iter()
+            .map(|other| other.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        let (these, reach) = match also.len() {
+            1 => ("this folder", "Give a path in it in full"),
+            _ => ("these folders", "Give a path in one of them in full"),
+        };
+        let reach = if tools {
+            format!(
+                " {reach}; a search with no path looks through {} alone.",
+                folder.display()
+            )
+        } else {
+            String::new()
+        };
+        format!(" The project also has {these}: {named}.{reach}")
+    };
     format!(
-        "The user is working in the folder {} in Norma, a code editor. {can}{sparing}",
+        "The user is working in the folder {} in Norma, a code editor. {can}{others}{sparing}",
         folder.display()
     )
 }
@@ -362,6 +402,8 @@ fn converse(shared: &Shared, model: &str, number: u64) -> Result<(), String> {
         // The folder as it is now: what the model is told is where its
         // tools look.
         let folder = locked(&shared.folder).clone();
+        // And the project's other folders that are there now.
+        let also = super::existing(&locked(&shared.also).clone(), folder.as_deref());
         // Each answer is a block of its own, or the one after a tool
         // would take the place of the one before it.
         let block = match round {
@@ -373,7 +415,7 @@ fn converse(shared: &Shared, model: &str, number: u64) -> Result<(), String> {
         let asked = ask(
             shared,
             model,
-            folder.as_deref(),
+            folder.as_deref().map(|folder| (folder, also.as_slice())),
             // The last time, it can only answer.
             round + 1 < MOST_ROUNDS,
             &block,
@@ -400,7 +442,8 @@ fn converse(shared: &Shared, model: &str, number: u64) -> Result<(), String> {
         for call in &calls {
             let function = &call["function"];
             let name = function["name"].as_str().unwrap_or("");
-            let answer = use_tool(shared, folder.as_deref(), name, &function["arguments"]);
+            let arguments = &function["arguments"];
+            let answer = use_tool(shared, folder.as_deref(), &also, name, arguments);
             let mut message = json!({"role": "tool", "tool_name": name, "content": answer});
             if let Some(id) = call.get("id") {
                 message["tool_call_id"] = id.clone();
@@ -417,7 +460,13 @@ fn converse(shared: &Shared, model: &str, number: u64) -> Result<(), String> {
 /// One use of a tool, asked of the user first unless the tool was
 /// allowed in the folder before and this reaches nothing that may hold
 /// secrets: what the model is answered, whatever comes of it.
-fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Value) -> String {
+fn use_tool(
+    shared: &Shared,
+    folder: Option<&Path>,
+    also: &[PathBuf],
+    name: &str,
+    arguments: &Value,
+) -> String {
     let id = format!("ollama-use-{}", USES.fetch_add(1, Ordering::SeqCst) + 1);
     // Some models give the arguments as the text of an object.
     let read;
@@ -442,7 +491,7 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
     let Some(folder) = folder else {
         return failed("No folder is open.".to_string());
     };
-    let call = match files::prepare(folder, name, arguments, shared.writes) {
+    let call = match files::prepare_in(folder, also, name, arguments, shared.writes) {
         Ok(call) => call.reading(shared.most_read),
         Err(why) => return failed(why),
     };
@@ -517,7 +566,7 @@ fn use_tool(shared: &Shared, folder: Option<&Path>, name: &str, arguments: &Valu
 fn ask(
     shared: &Shared,
     model: &str,
-    folder: Option<&Path>,
+    place: Option<(&Path, &[PathBuf])>,
     may_use_tools: bool,
     block: &str,
     answer: &mut String,
@@ -525,20 +574,21 @@ fn ask(
 ) -> Result<(), String> {
     let address = &shared.address;
     let mut response = loop {
-        let tools = folder.is_some() && !locked(&shared.without_tools).contains(model);
+        let tools = place.is_some() && !locked(&shared.without_tools).contains(model);
         // Told to answer, it is not told that it can't look: it has.
         let enough = tools && !may_use_tools;
-        let messages: Vec<Value> = folder
+        let messages: Vec<Value> = place
             .iter()
             .map(
-                |folder| json!({"role": "system", "content": system(folder, tools, shared.writes, shared.whole)}),
+                |(folder, also)| json!({"role": "system", "content": system(folder, also, tools, shared.writes, shared.whole)}),
             )
             .chain(locked(&shared.said).iter().cloned())
             .chain(enough.then(|| json!({"role": "user", "content": ENOUGH})))
             .collect();
         let mut body = json!({"model": model, "messages": messages, "stream": true});
         if tools && may_use_tools {
-            body["tools"] = files::offered(shared.writes);
+            let several = place.is_some_and(|(_, also)| !also.is_empty());
+            body["tools"] = files::offered(shared.writes, several);
         }
         if shared.whole {
             // Refused with why, where Ollama would leave out the start
@@ -1140,10 +1190,112 @@ mod tests {
     }
 
     #[test]
+    fn the_model_is_told_every_folder_of_the_project() {
+        let folder = Path::new("/project");
+        let also = [PathBuf::from("/other/api"), PathBuf::from("/other/wéb")];
+        // With none, what it is told is as it always was.
+        let alone = system(folder, &[], true, false, false);
+        assert!(!alone.contains("also has"), "{alone}");
+        let words = system(folder, &also, true, false, false);
+        assert_eq!(
+            words,
+            format!(
+                "{alone} The project also has these folders: /other/api, /other/wéb. Give a \
+                 path in one of them in full; a search with no path looks through /project \
+                 alone."
+            )
+        );
+        let words = system(folder, &also[..1], true, false, true);
+        assert!(
+            words.contains(" The project also has this folder: /other/api. Give a path in it"),
+            "{words}"
+        );
+        assert!(words.ends_with("to reading whole files."), "{words}");
+        // One that can't look is told where they are, not how to look.
+        let words = system(folder, &also, false, false, false);
+        assert!(
+            words.ends_with("these folders: /other/api, /other/wéb."),
+            "{words}"
+        );
+    }
+
+    /// The tools look in the project's other folders as they are now:
+    /// one given later is reached from the next message on, asked about
+    /// as a use in the folder it is in.
+    #[test]
+    fn a_file_of_another_folder_of_the_project_is_read() {
+        let dir = files::tests::project("ollama-also");
+        let root = dir.join("project");
+        let other = dir.join("other");
+        std::fs::create_dir_all(&other).unwrap();
+        std::fs::write(other.join("notes.md"), "of the other\n").unwrap();
+        let notes = other.join("notes.md").to_string_lossy().into_owned();
+        let (session, woken) = in_folder(looker("read_file", json!({"path": notes})), &root);
+        // Not a folder of the project's yet: refused, and not asked about.
+        session.send("read it", &[]);
+        let (events, request) = until_asked(&session, &woken);
+        assert_eq!(request, None, "{events:?}");
+        let (_, answered) = last_said(&events);
+        assert_eq!(answered, format!("{notes} is outside the open folder."));
+
+        session.set_also(&[other.clone(), dir.join("gone")]);
+        session.send("read it", &[]);
+        let events = wait_for(&session, &woken, asked);
+        let [
+            Event::Asked {
+                request,
+                tool,
+                leave,
+            },
+        ] = &events[..]
+        else {
+            panic!("heard {events:?}");
+        };
+        assert_eq!((tool.name.as_str(), *leave), ("Read", Asks::Folder));
+        assert_eq!(tool.summary, notes);
+        session.answer(request, true);
+        let events = wait_for(&session, &woken, turn_ended);
+        assert_eq!(last_said(&events).1, "of the other\n");
+        // Taken away again, it is no longer reached.
+        session.set_also(&[]);
+        session.send("read it", &[]);
+        let (events, request) = until_asked(&session, &woken);
+        assert_eq!(request, None, "{events:?}");
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    /// A task of a run has its copy alone, whatever it is started with.
+    #[test]
+    fn a_task_of_a_run_looks_in_its_copy_alone() {
+        let dir = files::tests::project("ollama-also-writes");
+        let root = dir.join("project");
+        let notes = dir.join("secret.txt").to_string_lossy().into_owned();
+        let mut options = Options::new(Provider::Ollama);
+        options.host = Some(looker("read_file", json!({"path": notes})));
+        options.model = Some("qwen".to_string());
+        options.folder = Some(root);
+        options.also = vec![dir.clone()];
+        options.writes = true;
+        let (wake, woken) = mpsc::channel();
+        let session = Session::start(options, move || {
+            wake.send(()).ok();
+        });
+        session.set_also(std::slice::from_ref(&dir));
+        session.send("read it", &[]);
+        let (events, request) = until_asked(&session, &woken);
+        assert_eq!(request, None, "{events:?}");
+        assert_eq!(
+            last_said(&events).1,
+            format!("{notes} is outside the open folder.")
+        );
+        std::fs::remove_dir_all(dir).ok();
+    }
+
+    #[test]
     fn only_a_worker_with_tools_is_told_to_read_sparingly() {
         let folder = Path::new("/project");
         let sparing = |tools, writes, worker| {
-            system(folder, tools, writes, worker).contains("search_text with context")
+            system(folder, &[], tools, writes, worker).contains("search_text with context")
         };
         assert!(sparing(true, false, true));
         assert!(sparing(true, true, true));
@@ -1151,7 +1303,7 @@ mod tests {
         assert!(!sparing(true, true, false));
         assert!(!sparing(false, false, true));
         // The names it uses are the tools'.
-        let words = system(folder, true, false, true);
+        let words = system(folder, &[], true, false, true);
         assert!(
             words.contains("read_file with from_line and lines"),
             "{words}"

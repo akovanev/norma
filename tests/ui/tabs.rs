@@ -1,14 +1,11 @@
 //! Several files open at once, each in a tab, and changes saved by
 //! themselves.
 
+use crate::harness::EDITOR_LEFT;
 use crate::harness::EDITOR_RIGHT;
-use crate::harness::{EDITOR_LEFT, WINDOW_WIDTH};
 use std::fs;
 
-use norma::ui::{
-    editor::SaveProblem,
-    layout::{RowButton, row_button_x},
-};
+use norma::ui::{editor::SaveProblem, layout::RailButton};
 
 use crate::harness::{TEXT_LEFT, Ui, line_y, shortcut};
 
@@ -384,18 +381,17 @@ pub fn the_menu_of_a_tab() {
     );
     ui.screenshot("row");
 
-    // The last pane's row ends with the split button, a line, then the
-    // assistant's, the terminal's and the sidebar's.
-    let y = 28. + 15.;
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Split), y);
+    // A row ends with the preview button alone: a pane is split by the
+    // keys (or the menu of a tab), and the sidebar hidden and shown
+    // from the rail, by the button of the view it shows.
+    ui.key(shortcut('\\'));
     assert_eq!(ui.panes().len(), 3);
     ui.key(shortcut('w'));
     assert_eq!(ui.panes().len(), 2);
     let sidebar = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.sidebar_is_open());
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sidebar), y);
+    ui.click_rail(RailButton::Explorer);
     assert!(!sidebar(&mut ui));
-    // The row ends at the window's edge while the sidebar is hidden.
-    ui.click(row_button_x(WINDOW_WIDTH, RowButton::Sidebar), y);
+    ui.click_rail(RailButton::Explorer);
     assert!(sidebar(&mut ui));
 
     // Changes in notes.txt that are not saved yet.

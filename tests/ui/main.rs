@@ -32,6 +32,7 @@ mod preview_scroll;
 mod previewing;
 mod profile;
 mod providers;
+mod rail;
 mod readme;
 mod recent;
 mod reopening;
@@ -75,6 +76,10 @@ fn main() {
         (
             "tree: the New File and New Folder buttons",
             tree::new_buttons,
+        ),
+        (
+            "rail: the sidebar's views and the parts hidden and shown, at the right edge",
+            rail::buttons,
         ),
         (
             "viewing: text, binary and long files",

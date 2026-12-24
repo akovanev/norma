@@ -205,6 +205,8 @@ impl AssistantPanel {
             subagents: chat.subagents,
             review: chat.review,
             resume: chat.resume.clone(),
+            folder: None,
+            task: None,
             created: chat.created,
             updated: chat.updated,
             parts,

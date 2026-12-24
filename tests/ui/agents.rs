@@ -16,10 +16,11 @@ use crate::assistant::{
 use crate::harness::Ui;
 
 /// A window with room for every part: the sessions, 280 wide, then the
-/// assistant, half of what the sessions and the sidebar's 260 leave.
+/// assistant, up to the sidebar's 260 and the rail at the right edge
+/// (the editor is hidden with nothing open in it).
 const WINDOW: (f32, f32) = (1500., 700.);
 const SESSIONS_WIDTH: f32 = 280.;
-const PANEL_RIGHT: f32 = WINDOW.0 - 260.;
+const PANEL_RIGHT: f32 = WINDOW.0 - norma::ui::layout::RAIL_WIDTH - 260.;
 /// The button that counts the agents, while a turn is under way: left
 /// of Stop, which is some 60 wide, at the right end of the row under
 /// the message.

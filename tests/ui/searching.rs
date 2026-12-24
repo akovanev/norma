@@ -1,12 +1,12 @@
 //! Find in Files: text looked for in every file of the open folders, from
 //! the sidebar's third view.
 
-use crate::harness::{SHOW_EXPLORER, SIDEBAR_LEFT, WINDOW_WIDTH, shortcut};
+use crate::harness::{SHOW_EXPLORER, SIDEBAR_LEFT, SIDEBAR_RIGHT, rail, shortcut};
 use std::{fs, path::PathBuf};
 
 use norma::app::actions::{FindInFiles, GoBack, ToggleSidebar};
 use norma::ui::{
-    layout::{MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT, sidebar_switch_center},
+    layout::{MENU_BAR_CENTER_Y, RailButton},
     search_view::{
         SEARCH_DELAY, SEARCH_FIELD_HEIGHT, SEARCH_HEADER_PADDING, SEARCH_ROW_HEIGHT,
         SEARCH_STATUS_HEIGHT,
@@ -16,30 +16,21 @@ use norma::ui::{
 
 use crate::harness::Ui;
 
-/// Where to click the SEARCH button of the switch, after Explorer and Source Control
-/// (no number: the folder is not in a repository).
-const SHOW_SEARCH: (f32, f32) = (
-    SIDEBAR_LEFT + sidebar_switch_center(2),
-    MENU_BAR_CENTER_Y * 2. + SIDEBAR_SWITCH_HEIGHT / 2.,
-);
+/// Where to click the Search button of the rail, under Explorer and
+/// Source Control.
+const SHOW_SEARCH: (f32, f32) = rail(RailButton::Search);
 
 /// Where the toggles beside the field are: Aa, then W at the right end of
 /// the sidebar, inside its padding and the line along its edge.
-const TOGGLES_Y: f32 = MENU_BAR_CENTER_Y * 2.
-    + SIDEBAR_SWITCH_HEIGHT
-    + SEARCH_HEADER_PADDING
-    + SEARCH_FIELD_HEIGHT / 2.;
-const WHOLE_WORD: (f32, f32) = (WINDOW_WIDTH - SEARCH_HEADER_PADDING - 11., TOGGLES_Y);
+const TOGGLES_Y: f32 = MENU_BAR_CENTER_Y * 2. + SEARCH_HEADER_PADDING + SEARCH_FIELD_HEIGHT / 2.;
+const WHOLE_WORD: (f32, f32) = (SIDEBAR_RIGHT - SEARCH_HEADER_PADDING - 11., TOGGLES_Y);
 const MATCH_CASE: (f32, f32) = (WHOLE_WORD.0 - 22. - 4., TOGGLES_Y);
 
 /// The middle of the row at `index` of the results: under the menu bar,
-/// the switch, the field with its padding and the line that counts.
+/// the field with its padding and the line that counts.
 fn result_row(index: usize) -> (f32, f32) {
-    let top = MENU_BAR_CENTER_Y * 2.
-        + SIDEBAR_SWITCH_HEIGHT
-        + SEARCH_HEADER_PADDING
-        + SEARCH_FIELD_HEIGHT
-        + SEARCH_STATUS_HEIGHT;
+    let top =
+        MENU_BAR_CENTER_Y * 2. + SEARCH_HEADER_PADDING + SEARCH_FIELD_HEIGHT + SEARCH_STATUS_HEIGHT;
     (
         SIDEBAR_LEFT + 100.,
         top + SEARCH_ROW_HEIGHT * (index as f32 + 0.5),

@@ -1,7 +1,7 @@
 //! What git says of the open folders: colours in the tree, and the list of
 //! changes.
 
-use crate::harness::{SIDEBAR_LEFT, WINDOW_WIDTH};
+use crate::harness::{SIDEBAR_LEFT, SIDEBAR_RIGHT};
 use std::{fs, path::Path};
 
 use norma::{
@@ -14,14 +14,14 @@ use crate::harness::{SHOW_EXPLORER, SHOW_GIT, TEXT_LEFT, Ui, has_git, line_y, sh
 /// Vertical centre of the row at `index` of the list of changes: the name
 /// of the repository is 0, the message 1, the buttons 2.
 fn row_y(index: usize) -> f32 {
-    28. + 30. + 22. * index as f32 + 11.
+    28. + 22. * index as f32 + 11.
 }
 
 /// Where to click the button that commits, and the one that pushes.
-const COMMIT: (f32, f32) = (SIDEBAR_LEFT + 80., 28. + 30. + 22. * 2. + 11.);
-const PUSH: (f32, f32) = (SIDEBAR_LEFT + 215., 28. + 30. + 22. * 2. + 11.);
+const COMMIT: (f32, f32) = (SIDEBAR_LEFT + 80., 28. + 22. * 2. + 11.);
+const PUSH: (f32, f32) = (SIDEBAR_LEFT + 215., 28. + 22. * 2. + 11.);
 /// The button that pulls, between those two.
-const PULL: (f32, f32) = (SIDEBAR_LEFT + 140., 28. + 30. + 22. * 2. + 11.);
+const PULL: (f32, f32) = (SIDEBAR_LEFT + 140., 28. + 22. * 2. + 11.);
 /// The button at the right end of a heading of the list: Stage All, or
 /// Unstage All.
 fn heading_button(index: usize) -> (f32, f32) {
@@ -132,7 +132,7 @@ pub fn changes() {
 
     // The + at the end of a row stages its file, the − takes it back.
     ui.mouse_move_free(SIDEBAR_LEFT + 100., row_y(6));
-    ui.click(WINDOW_WIDTH - 8. - 12. - 4. - 8., row_y(6));
+    ui.click(SIDEBAR_RIGHT - 8. - 12. - 4. - 8., row_y(6));
     ui.wait_until("README.md to be staged", |ui| {
         ui.git_rows().contains(&"staged: 2".to_string())
     });
@@ -528,7 +528,7 @@ pub fn pulling() {
     ui.git(&other, &["push"]);
 
     ui.open_folders(&[&root]);
-    ui.click(SHOW_EXPLORER.0, SHOW_EXPLORER.1);
+    // The folders are what the sidebar shows as it starts.
     ui.click_row("notes.txt");
     ui.wait_until("the file to be read", |ui| {
         ui.file()

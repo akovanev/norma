@@ -22,6 +22,13 @@
 //! other request is refused with an error, so that Codex never waits on
 //! it. A dedicated reviewer starts with read-only permissions.
 //!
+//! The project's other folders ([`Options::also`]) are only told:
+//! `thread/start` and `thread/resume` take a folder (`cwd`) and no others
+//! (read from the schema of codex-cli 0.179.0; more roots to write in are
+//! part of the sandbox's policy, which is the user's), so each message
+//! names those that are there after what was said ([`folders_hint`]).
+//! Whether Codex may write there is its sandbox's to say.
+//!
 //! Its MCP servers are asked of one that only looks after them
 //! ([`Options::servers`]): a thread it keeps nowhere (`ephemeral`) is
 //! started in the folder, which is what starts the servers, and
@@ -191,6 +198,10 @@ struct Child {
 /// it is tried without a program.
 pub(crate) struct Talk {
     folder: Option<String>,
+    /// The project's other folders, named after each message: those of
+    /// [`Options::also`] as given, since a talk looks at no disk; whoever
+    /// runs it keeps to those that are there.
+    also: Vec<PathBuf>,
     /// The model chosen, asked for at the start of each turn.
     model: Option<String>,
     /// How hard it is to think, asked for at the start of each turn.
@@ -259,6 +270,7 @@ impl Talk {
                 .folder
                 .as_ref()
                 .map(|folder| folder.to_string_lossy().into_owned()),
+            also: options.also.clone(),
             model: options.model.clone(),
             effort: options.effort.clone(),
             resume: options.resume.clone(),
@@ -342,6 +354,8 @@ impl Talk {
             })
             .collect();
         if !words.is_empty() || input.is_empty() {
+            // The project's other folders, after what was said.
+            let words = claude_agents::with_hint(&words, &folders_hint(&self.also));
             input.push(json!({"type": "text", "text": words, "text_elements": []}));
         }
         let mut params = json!({"threadId": thread, "input": input});
@@ -1377,6 +1391,30 @@ pub fn find() -> Option<PathBuf> {
         .find(|program| program.is_file())
 }
 
+/// What Codex is told after a message of the project's other folders,
+/// `also`, each by its path in full: it is started in one folder and its
+/// protocol takes no others. Nothing for none. Whether it may write
+/// there is its own sandbox's to say, which Norma never sets.
+pub fn folders_hint(also: &[PathBuf]) -> String {
+    if also.is_empty() {
+        return String::new();
+    }
+    let named = also
+        .iter()
+        .map(|folder| format!("`{}`", folder.display()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let (these, them) = match also.len() {
+        1 => ("this folder", "it"),
+        _ => ("these folders", "them"),
+    };
+    format!(
+        "(From the editor, not the user: the project you work in also has {these}, beside \
+         the one you were started in: {named}. Reach {them} by the paths in full when the \
+         work needs it, and nothing outside the project's folders.)"
+    )
+}
+
 /// The config file of one role Codex is given (`agents.<name>.config_file`):
 /// the text of it, whoever writes it.
 pub fn role_toml(work: Work, model: Option<&str>, effort: Option<&str>) -> String {
@@ -1711,6 +1749,8 @@ fn run(options: &Options, shared: &Arc<Shared>, from: mpsc::Receiver<In>, to: mp
         to.send(In::Gone(why.trim().to_string())).ok();
     });
     let mut talk = Talk::new(options);
+    let folder = options.folder.as_deref();
+    talk.also = super::existing(&options.also, folder);
     let mut todo = talk.begin();
     loop {
         for done in todo.drain(..) {
@@ -1745,7 +1785,11 @@ fn run(options: &Options, shared: &Arc<Shared>, from: mpsc::Receiver<In>, to: mp
                 shared.inbox.push(Event::Ended { why });
                 return;
             }
-            In::Said { words, images } => talk.say(&words, &images),
+            In::Said { words, images } => {
+                // Those that are there now: one may have gone since.
+                talk.also = super::existing(&options.also, folder);
+                talk.say(&words, &images)
+            }
             In::Stop => talk.stop(),
             In::Model(model) => {
                 talk.set_model(&model);

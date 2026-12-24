@@ -6,20 +6,17 @@ use norma::ui::{
     editor::issue_view::{IssuePart, IssueRequest},
     issues_view::IssueFor,
     layout::{
-        MENU_BAR_CENTER_Y, SIDEBAR_SWITCH_HEIGHT, issue_fold_center_x, issue_mark_center_x,
-        issue_row_center_y, issues_add_center, issues_new_epic_center, issues_sort_center,
-        nested_issue_mark_center_x, sidebar_switch_center, subtask_mark_center_x,
+        RailButton, issue_fold_center_x, issue_mark_center_x, issue_row_center_y,
+        issues_add_center, issues_new_epic_center, issues_sort_center, nested_issue_mark_center_x,
+        subtask_mark_center_x,
     },
     sidebar::SidebarView,
 };
 
-use crate::harness::{EDITOR_LEFT, SIDEBAR_LEFT, Ui, WINDOW_WIDTH, has_git, shortcut};
+use crate::harness::{EDITOR_LEFT, SIDEBAR_LEFT, SIDEBAR_RIGHT, Ui, has_git, rail, shortcut};
 
-/// Where to click the fourth button of the switch, Issues.
-const SHOW_ISSUES: (f32, f32) = (
-    SIDEBAR_LEFT + sidebar_switch_center(3),
-    MENU_BAR_CENTER_Y * 2. + SIDEBAR_SWITCH_HEIGHT / 2.,
-);
+/// Where to click the fourth button of the rail, Tasks.
+const SHOW_ISSUES: (f32, f32) = rail(RailButton::Tasks);
 
 fn rows(ui: &mut Ui) -> Vec<String> {
     ui.sidebar(|sidebar, _, _| sidebar.issue_rows())
@@ -33,7 +30,7 @@ fn read(ui: &mut Ui) {
 }
 
 fn click_add(ui: &mut Ui) {
-    let (x, y) = issues_add_center(WINDOW_WIDTH, true);
+    let (x, y) = issues_add_center(SIDEBAR_RIGHT, true);
     ui.click(x, y);
 }
 
@@ -742,7 +739,7 @@ fn menu(ui: &mut Ui) -> Option<Vec<String>> {
 }
 
 fn new_epic(ui: &mut Ui, name: &str) {
-    let (x, y) = issues_new_epic_center(WINDOW_WIDTH, true);
+    let (x, y) = issues_new_epic_center(SIDEBAR_RIGHT, true);
     ui.click(x, y);
     assert_eq!(
         ui.sidebar(|sidebar, _, _| sidebar.issue_input().map(|input| input.purpose.clone())),
@@ -754,7 +751,7 @@ fn new_epic(ui: &mut Ui, name: &str) {
 
 /// Opens the menu of the order of the epics; where it was opened.
 fn open_sort(ui: &mut Ui) -> (f32, f32) {
-    let at = issues_sort_center(WINDOW_WIDTH, true);
+    let at = issues_sort_center(SIDEBAR_RIGHT, true);
     ui.click(at.0, at.1);
     at
 }
@@ -1275,7 +1272,7 @@ pub fn subtasks() {
         &mut ui,
         &["#3 [Not started] Wire it", "#4 [Not started] Test it"],
     );
-    // The count on the switch is of tasks, not of their subtasks.
+    // The count on the rail's button is of tasks, not of their subtasks.
     assert_eq!(ui.sidebar(|sidebar, _, _| sidebar.issue_count()), 2);
 
     // A subtask's menu: its statuses, Rename and Delete; it is not moved
@@ -1420,7 +1417,7 @@ pub fn subtasks() {
     // The chevron of the task folds its subtasks away, and lists them
     // again, without opening the task.
     ui.sidebar(|sidebar, _, cx| sidebar.reveal_issue(&parent, cx));
-    let fold = issue_fold_center_x(WINDOW_WIDTH);
+    let fold = issue_fold_center_x(SIDEBAR_RIGHT);
     ui.click(fold, row_y(1));
     assert_eq!(
         tree(&mut ui),

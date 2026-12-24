@@ -338,6 +338,8 @@ impl Kept {
                 subagents: false,
                 review: false,
                 resume: None,
+                folder: None,
+                task: None,
                 created: now,
                 updated: now,
                 parts: vec![Part::Mine {

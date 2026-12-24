@@ -40,7 +40,7 @@ pub fn preview_of_an_svg() {
             .is_some_and(|line| line.starts_with("<svg"))
     });
 
-    // The button left of the split button opens the preview to the right.
+    // The button at the end of the row of tabs opens the preview to the right.
     ui.click(row_button_x(EDITOR_RIGHT, RowButton::Preview), 28. + 15.);
     assert_eq!(ui.editor(|editor, _, _| editor.pane_count()), 2);
     assert_eq!(

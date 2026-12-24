@@ -18,8 +18,9 @@ use norma::ui::{
     assistant::AssistantPanel,
     editor::{AUTO_SAVE_DELAY, Content, Editor},
     git_view::GitRow,
-    layout,
+    layout::{self, RailButton},
     sidebar::Sidebar,
+    sides::RailEntry,
     terminal::TerminalPanel,
     tree_actions::TreeCommand,
     workspace::{Picker, Workspace},
@@ -45,13 +46,13 @@ impl Ui {
     /// ([`Ui::toggle_assistant`]). The app itself has nothing that hides
     /// the assistant.
     pub fn new(name: &'static str) -> Self {
-        Self::open(name, false, (WINDOW_WIDTH, 560.))
+        Self::open(name, false, (WINDOW_WIDTH, WINDOW_HEIGHT))
     }
 
     /// A window with nothing open, exactly as the app starts: the
     /// sessions and the assistant shown.
     pub fn as_started(name: &'static str) -> Self {
-        Self::open(name, true, (WINDOW_WIDTH, 560.))
+        Self::open(name, true, (WINDOW_WIDTH, WINDOW_HEIGHT))
     }
 
     /// The same in a window `width` by `height`: one with room for every
@@ -805,6 +806,20 @@ impl Ui {
         self.editor(move |editor, _, _| editor.is_dirty(&path))
     }
 
+    /// Clicks `button` of the rail at the window's right edge.
+    pub fn click_rail(&mut self, button: RailButton) {
+        let (x, y) = rail(button);
+        self.click(x, y);
+    }
+
+    /// `button` of the rail as it is drawn now: its icon, whether it is
+    /// lit, what its badge counts.
+    pub fn rail_entry(&mut self, button: RailButton) -> RailEntry {
+        let entries = self.workspace(|workspace, _, cx| workspace.rail(cx));
+        let entry = entries.into_iter().find(|entry| entry.button == button);
+        entry.expect("every button is on the rail")
+    }
+
     /// Calls a method of the editor.
     pub fn editor<R>(
         &mut self,
@@ -1001,14 +1016,19 @@ pub fn shortcut(key: char) -> &'static str {
     }
 }
 
-/// How wide the test's window is.
+/// How wide the test's window is, and how tall.
 pub const WINDOW_WIDTH: f32 = 900.;
+pub const WINDOW_HEIGHT: f32 = 560.;
+/// Right edge of the sidebar, and of the panel of terminals: where the
+/// rail at the window's right edge begins.
+pub const SIDEBAR_RIGHT: f32 = WINDOW_WIDTH - layout::RAIL_WIDTH;
+/// Left edge of the sidebar, which is left of the rail, as wide as it
+/// starts.
+pub const SIDEBAR_LEFT: f32 = SIDEBAR_RIGHT - layout::SIDEBAR_WIDTH;
 /// How wide the assistant is taken to have been dragged in a window of
-/// [`Ui::new`], once shown: all the room the text and the sidebar leave.
-pub const ASSISTANT_WIDTH: f32 = WINDOW_WIDTH - layout::SIDEBAR_WIDTH - 220.;
-/// Left edge of the sidebar, which is at the right of the window, as wide
-/// as it starts.
-pub const SIDEBAR_LEFT: f32 = WINDOW_WIDTH - layout::SIDEBAR_WIDTH;
+/// [`Ui::new`], once shown: all the room the text, the sidebar and the
+/// rail leave.
+pub const ASSISTANT_WIDTH: f32 = SIDEBAR_LEFT - 220.;
 /// Left and right edges of the editor with the assistant hidden, as
 /// `Ui::new` leaves it, and the sidebar as wide as it starts.
 pub const EDITOR_LEFT: f32 = 0.;
@@ -1030,10 +1050,17 @@ pub fn has_git() -> bool {
         .is_ok_and(|output| output.status.success())
 }
 
-/// Where to click in the row at the top of the sidebar to show the
-/// folders, and to show what git says.
-pub const SHOW_EXPLORER: (f32, f32) = (SIDEBAR_LEFT + layout::sidebar_switch_center(0), 28. + 15.);
-pub const SHOW_GIT: (f32, f32) = (SIDEBAR_LEFT + layout::sidebar_switch_center(1), 28. + 15.);
+/// The middle of `button` of the rail at the right edge of the test's
+/// window.
+pub const fn rail(button: RailButton) -> (f32, f32) {
+    layout::rail_button_center(button, (WINDOW_WIDTH, WINDOW_HEIGHT), true)
+}
+
+/// Where to click on the rail to show the folders, and to show what git
+/// says, in a sidebar that shows another view (a click on the view shown
+/// hides the sidebar).
+pub const SHOW_EXPLORER: (f32, f32) = rail(RailButton::Explorer);
+pub const SHOW_GIT: (f32, f32) = rail(RailButton::Git);
 
 pub fn line_y(index: usize) -> f32 {
     28. + 30. + 20. * index as f32 + 10.

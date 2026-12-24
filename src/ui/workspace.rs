@@ -23,13 +23,13 @@ use super::{
     alert,
     assistant::{AssistantEvent, AssistantPanel, TaskChoice},
     editor::{
-        Editor, LayoutMark, Sides,
+        Editor, LayoutMark,
         display::{set_font_size, set_zoom, zoom},
     },
     layout::{
         ASSISTANT_MIN_WIDTH, EDITOR_MIN_HEIGHT, EDITOR_MIN_WIDTH, MENU_BAR_HEIGHT, PALETTE_TOP,
-        PANEL_HEIGHT, PANEL_MIN_HEIGHT, SESSIONS_MIN_WIDTH, SESSIONS_WIDTH, SETTINGS_SIZE,
-        SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
+        PANEL_HEIGHT, PANEL_MIN_HEIGHT, RAIL_WIDTH, SESSIONS_MIN_WIDTH, SESSIONS_WIDTH,
+        SETTINGS_SIZE, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
     },
     palette::{Palette, PaletteEvent},
     recent::RecentList,
@@ -254,12 +254,9 @@ impl Workspace {
         .detach();
         let terminals = cx.new(TerminalPanel::new);
         // The panel takes room from the text when it has a terminal, and
-        // the button that hides and shows it says which it would do.
-        cx.observe(&terminals, |this, _, cx| {
-            this.tell_sides(cx);
-            cx.notify();
-        })
-        .detach();
+        // the rail's button that hides and shows it says which it would
+        // do.
+        cx.observe(&terminals, |_, _, cx| cx.notify()).detach();
         cx.subscribe_in(
             &terminals,
             window,
@@ -272,10 +269,8 @@ impl Workspace {
         )
         .detach();
         let assistant = cx.new(AssistantPanel::new);
-        // What it shows is drawn here too (the list of sessions), and
-        // its row of tabs has the buttons while the editor is hidden.
+        // What it shows is drawn here too (the list of sessions).
         cx.observe(&assistant, |this, assistant, cx| {
-            this.tell_sides(cx);
             this.tell_no_assistant(assistant.read(cx).no_provider(), cx);
             cx.notify();
         })
@@ -389,8 +384,6 @@ impl Workspace {
         // The zoom is remembered for each workspace, and starts at none.
         set_zoom(100);
         this.apply_font_size(cx);
-        // The buttons say what is shown from the start.
-        this.tell_sides(cx);
         this
     }
 
@@ -400,7 +393,6 @@ impl Workspace {
             .update(cx, |sidebar, cx| sidebar.show(view, cx));
         if !self.sidebar_open {
             self.sidebar_open = true;
-            self.tell_sides(cx);
             cx.notify();
         }
     }
@@ -423,7 +415,6 @@ impl Workspace {
                 self.focus_text(window, cx);
             }
         }
-        self.tell_sides(cx);
         cx.notify();
     }
 
@@ -436,7 +427,6 @@ impl Workspace {
     /// hidden. The keyboard is never in it.
     pub fn toggle_sessions(&mut self, cx: &mut Context<Self>) {
         self.sessions_open = !self.sessions_open;
-        self.tell_sides(cx);
         cx.notify();
     }
 
@@ -465,7 +455,6 @@ impl Workspace {
         if self.editor.read(cx).has_keyboard(window, cx) {
             self.focus_text(window, cx);
         }
-        self.tell_sides(cx);
         cx.notify();
     }
 
@@ -473,7 +462,6 @@ impl Workspace {
     fn show_editor(&mut self, cx: &mut Context<Self>) {
         if !self.editor_open {
             self.editor_open = true;
-            self.tell_sides(cx);
             cx.notify();
         }
     }
@@ -503,10 +491,6 @@ impl Workspace {
         }
     }
 
-    /// Tells the editor which of the parts of the window that can be
-    /// hidden are shown, for the buttons at the end of its last row of
-    /// tabs that hide and show them; and the assistant, which has those
-    /// buttons while the editor is hidden.
     /// The assistant says whether no provider of it is set up: the menus
     /// are made again, and the text's menu let open, only when that
     /// changes (the assistant is heard every second of a turn).
@@ -524,20 +508,6 @@ impl Workspace {
     /// it. For tests.
     pub fn no_assistant(&self) -> bool {
         self.no_assistant
-    }
-
-    fn tell_sides(&mut self, cx: &mut Context<Self>) {
-        let sides = Sides {
-            sessions: self.sessions_open,
-            editor: self.editor_open,
-            terminal: self.terminals.read(cx).is_open(),
-            sidebar: self.sidebar_open,
-        };
-        self.editor
-            .update(cx, |editor, cx| editor.set_sides(sides, cx));
-        let buttons = (!self.editor_open).then_some(sides);
-        self.assistant
-            .update(cx, |assistant, cx| assistant.set_side_buttons(buttons, cx));
     }
 
     // ---- Terminals ----
@@ -861,12 +831,13 @@ impl Workspace {
 
     /// How wide the parts are drawn in a window of this size: as they
     /// were dragged, but each no wider than leaves the assistant and the
-    /// text some room. The sidebar is given its room first, then the
-    /// sessions, then the assistant, which until it is dragged takes half
-    /// of what the sessions and the sidebar leave (the text the other
-    /// half).
+    /// text some room. The rail at the right edge is given its room
+    /// first, which it always has; then the sidebar, then the sessions,
+    /// then the assistant, which until it is dragged takes half of what
+    /// the sessions and the sidebar leave (the text the other half).
     fn widths(&self, window: &Window, cx: &App) -> Widths {
-        let window_width = f32::from(window.viewport_size().width);
+        // What the rail leaves: `window_width` is that from here on.
+        let window_width = (f32::from(window.viewport_size().width) - RAIL_WIDTH).max(0.);
         let text = if self.editor_open {
             EDITOR_MIN_WIDTH
         } else {
@@ -937,8 +908,11 @@ impl Workspace {
                 // may have kept short of the width.
                 let widths = this.widths(window, cx);
                 let offset = match dragged {
+                    // Its right edge is where the rail begins.
                     Dragged::Sidebar => {
-                        f32::from(window.viewport_size().width - event.position.x) - widths.sidebar
+                        f32::from(window.viewport_size().width - event.position.x)
+                            - RAIL_WIDTH
+                            - widths.sidebar
                     }
                     Dragged::Panel => {
                         f32::from(window.viewport_size().height - event.position.y)
@@ -960,7 +934,7 @@ impl Workspace {
         let widths = self.widths(window, cx);
         match self.dragged {
             Some((Dragged::Sidebar, offset)) => {
-                let from_right = f32::from(window.viewport_size().width - position.x);
+                let from_right = f32::from(window.viewport_size().width - position.x) - RAIL_WIDTH;
                 self.sidebar_width =
                     (from_right - offset).clamp(SIDEBAR_MIN_WIDTH, widths.most_sidebar);
             }
@@ -1989,7 +1963,10 @@ impl Render for Workspace {
                                         cx,
                                     ))
                             })),
-                    ),
+                    )
+                    // The rail is at the right edge, the whole height: the
+                    // terminals are not under it.
+                    .child(self.render_rail(cx)),
             )
             // Hears the mouse all over the window while a line is dragged.
             .children(

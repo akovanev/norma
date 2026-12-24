@@ -464,10 +464,11 @@ pub fn conversation_font_size() {
     ui.assistant(|assistant, _, cx| {
         assistant.hear(
             vec![
-                said("m1/0", "Saved **by itself**, a second after."),
+                // Short enough for one row at twice the size too.
+                said("m1/0", "Saved **by itself**, at once."),
                 said(
                     "m2/0",
-                    "## Saving\n\nSaved a second after the last one.\n\n\
+                    "## Saving\n\nSaved a second after.\n\n\
                      ```rust\nfn save() {}\n```\n",
                 ),
             ],

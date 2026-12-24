@@ -131,6 +131,49 @@ fn a_conversation_is_gone_on_with_by_its_thread() {
     );
 }
 
+/// Codex takes one folder, so the project's others are named after each
+/// message; the thread is started as it always was, with nothing set of
+/// the sandbox or the approvals.
+#[test]
+fn the_projects_other_folders_are_told_with_each_message() {
+    let mut options = options();
+    options.also = vec![PathBuf::from("/other/api"), PathBuf::from("/other/wéb")];
+    let mut talk = Talk::new(&options);
+    talk.begin();
+    let opened = written(&talk.heard(r#"{"id":"norma-initialize","result":{}}"#));
+    let start = opened
+        .iter()
+        .find(|line| line["method"] == "thread/start")
+        .unwrap();
+    assert_eq!(start["params"], json!({"cwd": "/work"}));
+    talk.heard(THREAD_STARTED);
+    let sent = written(&talk.say("hello", &[]));
+    let text = sent[0]["params"]["input"][0]["text"].as_str().unwrap();
+    assert_eq!(
+        text,
+        "hello\n\n(From the editor, not the user: the project you work in also has these \
+         folders, beside the one you were started in: `/other/api`, `/other/wéb`. Reach them \
+         by the paths in full when the work needs it, and nothing outside the project's \
+         folders.)"
+    );
+    let params = sent[0]["params"].as_object().unwrap();
+    assert!(!params.contains_key("sandboxPolicy") && !params.contains_key("approvalPolicy"));
+    assert!(!params.contains_key("cwd"));
+
+    // The stand-in of the UI test takes the word for a command.
+    for also in [&options.also[..1], &options.also[..]] {
+        let hint = folders_hint(also);
+        assert!(!hint.to_lowercase().contains("tool"), "{hint}");
+        assert!(hint.contains("`/other/api`"), "{hint}");
+    }
+    assert!(folders_hint(&options.also[..1]).contains("also has this folder,"));
+    // With none, a message is as it was typed.
+    assert_eq!(folders_hint(&[]), "");
+    let mut talk = ready();
+    let sent = written(&talk.say("hello", &[]));
+    assert_eq!(sent[0]["params"]["input"][0]["text"], "hello");
+}
+
 #[test]
 fn what_is_said_before_the_thread_waits_for_it() {
     let mut talk = Talk::new(&options());
@@ -591,14 +634,14 @@ fn a_codex_that_will_not_greet_ends_with_why() {
 fn the_other_tools_are_shown_and_answered() {
     let mut talk = ready();
     let used = said(talk.heard(
-        r#"{"method":"item/started","params":{"threadId":"t-1","turnId":"u","item":{"type":"mcpToolCall","id":"p-1","server":"docs","tool":"search","status":"inProgress","arguments":{"query":"gpui"}}}}"#,
+        r#"{"method":"item/started","params":{"threadId":"t-1","turnId":"u","item":{"type":"mcpToolCall","id":"p-1","server":"docs","tool":"search","status":"inProgress","arguments":{"query":"wrap"}}}}"#,
     ));
     let [Event::ToolUsed(tool)] = used.as_slice() else {
         panic!("{used:?}");
     };
     assert_eq!(
         (tool.name.as_str(), tool.summary.as_str()),
-        ("docs: search", "gpui")
+        ("docs: search", "wrap")
     );
     let done = said(talk.heard(
         r#"{"method":"item/completed","params":{"threadId":"t-1","turnId":"u","item":{"type":"mcpToolCall","id":"p-1","server":"docs","tool":"search","status":"completed","result":{"content":[{"type":"text","text":"found"}]},"error":null}}}"#,
@@ -612,9 +655,9 @@ fn the_other_tools_are_shown_and_answered() {
         }]
     );
     let search = said(talk.heard(
-        r#"{"method":"item/started","params":{"threadId":"t-1","turnId":"u","item":{"type":"webSearch","id":"w-1","query":"rust gpui"}}}"#,
+        r#"{"method":"item/started","params":{"threadId":"t-1","turnId":"u","item":{"type":"webSearch","id":"w-1","query":"rust wrap"}}}"#,
     ));
-    assert!(matches!(&search[..], [Event::ToolUsed(tool)] if tool.summary == "rust gpui"));
+    assert!(matches!(&search[..], [Event::ToolUsed(tool)] if tool.summary == "rust wrap"));
 }
 
 /// Every line of the tests above, and some odd ones.

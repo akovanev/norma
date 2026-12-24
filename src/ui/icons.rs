@@ -32,24 +32,21 @@ pub(crate) const SUBAGENT: &str = "icons/subagent.svg";
 /// Norma's own mark, the four stars of its constellation joined as the
 /// app's icon has them: before the row that opens the profile.
 pub(crate) const NORMA: &str = "icons/norma.svg";
-/// What shows the conversations kept, and what hides or shows the
-/// sidebar, the panel under the text and the assistant: the part of the
-/// window is filled in while it is shown, and only outlined (`_OFF`)
-/// while it is hidden.
 /// What writes a conversation out to a file.
 pub(crate) const EXPORT: &str = "icons/export.svg";
+/// What hides or shows the list of sessions, the editor and the panel
+/// under the text, at the rail's foot: the part of the window is filled
+/// in while it is shown, and only outlined (`_OFF`) while it is hidden.
 pub(crate) const PANEL_LEFT: &str = "icons/panel-left.svg";
 pub(crate) const PANEL_LEFT_OFF: &str = "icons/panel-left-off.svg";
 pub(crate) const PANEL_CENTER: &str = "icons/panel-center.svg";
 pub(crate) const PANEL_CENTER_OFF: &str = "icons/panel-center-off.svg";
 pub(crate) const PANEL_BOTTOM: &str = "icons/panel-bottom.svg";
 pub(crate) const PANEL_BOTTOM_OFF: &str = "icons/panel-bottom-off.svg";
-pub(crate) const PANEL_RIGHT: &str = "icons/panel-right.svg";
-pub(crate) const PANEL_RIGHT_OFF: &str = "icons/panel-right-off.svg";
 /// What opens a preview of the file beside it.
 pub(crate) const PREVIEW: &str = "icons/preview.svg";
 
-/// The sidebar's switch: one for each of its views.
+/// The views of the sidebar, a button of the rail each.
 pub(crate) const EXPLORER: &str = "icons/explorer.svg";
 pub(crate) const SOURCE_CONTROL: &str = "icons/source-control.svg";
 pub(crate) const SEARCH: &str = "icons/search.svg";
@@ -92,8 +89,6 @@ const ICONS: &[(&str, &[u8])] = icons![
     "panel-center-off",
     "panel-bottom",
     "panel-bottom-off",
-    "panel-right",
-    "panel-right-off",
     "preview",
     "rust",
     "python",
@@ -186,8 +181,8 @@ mod tests {
             .map(icon_path)
             .chain([FOLDER_OPEN, NEW_FILE, NEW_FOLDER])
             .chain([SPARKLE, SEND, STOP, COPY, CHEVRON_DOWN, CHEVRON_RIGHT])
-            .chain([EXPORT, PANEL_LEFT, PANEL_BOTTOM, PANEL_RIGHT])
-            .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF, PANEL_RIGHT_OFF])
+            .chain([EXPORT, PANEL_LEFT, PANEL_BOTTOM])
+            .chain([PANEL_LEFT_OFF, PANEL_BOTTOM_OFF])
             .chain([PANEL_CENTER, PANEL_CENTER_OFF])
             .chain([CHECK, CROSS, SUBAGENT, NORMA])
             .chain([EXPLORER, SOURCE_CONTROL, SEARCH, ISSUES, PLUS, NEW_EPIC]);

@@ -7,8 +7,10 @@
 //! folder beside the settings, never in the `.norma-workspace` file, which
 //! is only written when the user saves it.
 //!
-//! There is one small JSON file for each workspace file, and for each set
-//! of folders opened without one, named after a hash of what is open:
+//! There is one small JSON file for each [`Key`]: a project, the place
+//! with no project, or, as it was before there were projects, a workspace
+//! file or a set of folders opened without one. It is named after a hash
+//! of its key, and says its key (`"workspace"` here):
 //!
 //! ```json
 //! {
@@ -34,7 +36,9 @@
 //! ```
 //!
 //! With folders and no workspace file, `"folders": [...]` stands in place
-//! of `"workspace"`. Paths of tabs are written whole, as they were on
+//! of `"workspace"`; for a project, `"project": "<its id>"`; for the place
+//! with no project, `"no_project": true`. Paths of tabs are written
+//! whole, as they were on
 //! disk. A place in a file is a line and a byte in it, counted from 0, as
 //! `Buffer` counts them; `top` is the line at the top of the view. What
 //! is as it would be anyway is left out: so a file written before tabs
@@ -51,7 +55,7 @@ use std::{
 
 use serde_json::{Map, Value, json};
 
-use crate::{buffer::Position, file_ops, settings};
+use crate::{buffer::Position, file_ops, projects::ProjectId, settings};
 
 /// The most terminals that are brought back, whatever the file says.
 pub const MOST_TERMINALS: usize = 32;
@@ -64,22 +68,41 @@ pub const MOST_FOLDS: usize = 2000;
 /// The zoom of text that is not zoomed, in percent.
 const NO_ZOOM: u32 = 100;
 
-/// What a session is remembered for: a workspace file, or else the folders
-/// that are open.
+/// The words a key is written with in a file kept for it, one for each
+/// kind. None of them is a name of anything else in such a file.
+const WORKSPACE: &str = "workspace";
+const FOLDERS: &str = "folders";
+const PROJECT: &str = "project";
+const NO_PROJECT: &str = "no_project";
+
+/// What something is kept for: a project, or the place with no project;
+/// or, as it was before there were projects, a workspace file or else the
+/// folders that are open. What was kept under one of those is adopted by
+/// the project made of them (`projects::adopt`).
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Key {
-    workspace: Option<PathBuf>,
-    /// Sorted, each once: the same folders in another order are the same.
-    folders: Vec<PathBuf>,
+    kind: Kind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+enum Kind {
+    Workspace(PathBuf),
+    /// Sorted as paths are, each once: the same folders in another order
+    /// are the same. Not the order a project keeps its folders in.
+    Folders(Vec<PathBuf>),
+    /// Whatever folders the project has: attaching or removing one leaves
+    /// what is kept for it where it is.
+    Project(ProjectId),
+    NoProject,
 }
 
 impl Key {
-    /// The key for what is open, or `None` when nothing is.
+    /// The key for what is open, as it was before there were projects, or
+    /// `None` when nothing is.
     pub fn of(workspace_file: Option<&Path>, folders: &[PathBuf]) -> Option<Key> {
         if let Some(file) = workspace_file {
             return Some(Key {
-                workspace: Some(file.to_path_buf()),
-                folders: Vec::new(),
+                kind: Kind::Workspace(file.to_path_buf()),
             });
         }
         if folders.is_empty() {
@@ -89,24 +112,57 @@ impl Key {
         folders.sort();
         folders.dedup();
         Some(Key {
-            workspace: None,
-            folders,
+            kind: Kind::Folders(folders),
         })
+    }
+
+    /// The key of the project `id`.
+    pub fn project(id: &ProjectId) -> Key {
+        Key {
+            kind: Kind::Project(id.clone()),
+        }
+    }
+
+    /// The key of the place with no project.
+    pub fn no_project() -> Key {
+        Key {
+            kind: Kind::NoProject,
+        }
+    }
+
+    /// The project this key is for, if it is for one.
+    pub fn project_id(&self) -> Option<&ProjectId> {
+        match &self.kind {
+            Kind::Project(id) => Some(id),
+            _ => None,
+        }
+    }
+
+    /// Whether this is the key of the place with no project.
+    pub fn is_no_project(&self) -> bool {
+        self.kind == Kind::NoProject
     }
 
     /// The workspace file this key is for, if it is for one.
     pub(crate) fn workspace(&self) -> Option<&Path> {
-        self.workspace.as_deref()
+        match &self.kind {
+            Kind::Workspace(file) => Some(file),
+            _ => None,
+        }
     }
 
-    /// The folders this key is for (none for a workspace file's), sorted.
+    /// The folders this key is for (none for any other kind), sorted.
     pub(crate) fn folders(&self) -> &[PathBuf] {
-        &self.folders
+        match &self.kind {
+            Kind::Folders(folders) => folders,
+            _ => &[],
+        }
     }
 
     /// The name of the file this key's session is kept in. The same on
     /// every run and every system, which the standard hasher does not
-    /// promise to be.
+    /// promise to be. **Never to change for a kind that is there**: what
+    /// is kept is found by it.
     pub(crate) fn file_name(&self) -> String {
         // FNV-1a, 64 bits.
         let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
@@ -116,41 +172,64 @@ impl Key {
                 hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
             }
         };
-        match &self.workspace {
-            Some(file) => {
+        match &self.kind {
+            Kind::Workspace(file) => {
                 take(b"workspace");
                 take(file.to_string_lossy().as_bytes());
             }
-            None => {
+            Kind::Folders(folders) => {
                 take(b"folders");
-                for folder in &self.folders {
+                for folder in folders {
                     take(folder.to_string_lossy().as_bytes());
                 }
             }
+            Kind::Project(id) => {
+                take(b"project");
+                take(id.as_str().as_bytes());
+            }
+            Kind::NoProject => take(b"none"),
         }
         format!("{hash:016x}.json")
     }
 
-    /// The key as it is written in its file.
+    /// The key as it is written in its file, in place of whatever key was
+    /// written there.
     pub(crate) fn write(&self, into: &mut Map<String, Value>) {
+        for word in [WORKSPACE, FOLDERS, PROJECT, NO_PROJECT] {
+            into.remove(word);
+        }
         let text = |path: &PathBuf| Value::from(path.to_string_lossy().into_owned());
-        match &self.workspace {
-            Some(file) => into.insert("workspace".into(), text(file)),
-            None => into.insert(
-                "folders".into(),
-                Value::Array(self.folders.iter().map(text).collect()),
+        match &self.kind {
+            Kind::Workspace(file) => into.insert(WORKSPACE.into(), text(file)),
+            Kind::Folders(folders) => into.insert(
+                FOLDERS.into(),
+                Value::Array(folders.iter().map(text).collect()),
             ),
+            Kind::Project(id) => into.insert(PROJECT.into(), id.as_str().into()),
+            Kind::NoProject => into.insert(NO_PROJECT.into(), true.into()),
         };
     }
 
     /// Whether `file` says it was written for this key. Two keys can have
-    /// the same hash.
+    /// the same hash, and a file of one kind is never another kind's.
     pub(crate) fn wrote(&self, file: &Map<String, Value>) -> bool {
         let mut own = Map::new();
         self.write(&mut own);
+        let own_word = match &self.kind {
+            Kind::Workspace(_) => WORKSPACE,
+            Kind::Folders(_) => FOLDERS,
+            Kind::Project(_) => PROJECT,
+            Kind::NoProject => NO_PROJECT,
+        };
+        // A workspace's file was never asked to have no folders, and is
+        // not now: what was kept so far reads as it did.
+        let others = [WORKSPACE, FOLDERS, PROJECT, NO_PROJECT]
+            .into_iter()
+            .filter(|word| *word != own_word)
+            .filter(|word| !(own_word == WORKSPACE && *word == FOLDERS));
         own.iter()
             .all(|(name, value)| file.get(name) == Some(value))
-            && file.contains_key("workspace") == self.workspace.is_some()
+            && others.into_iter().all(|word| !file.contains_key(word))
     }
 }
 
@@ -516,6 +595,45 @@ impl Store {
         Ok(())
     }
 
+    /// Remembers for `to` what is remembered for `from`, if `to` has no
+    /// session of its own: none kept, and none written or forgotten by
+    /// this run. What is kept for `from` stays as it is. Whether it was
+    /// copied; one that can't be read is passed over.
+    pub fn copy_to(&self, from: &Key, to: &Key) -> io::Result<bool> {
+        if from == to {
+            return Ok(false);
+        }
+        let name = to.file_name();
+        let target = self.folder.join(&name);
+        // Held from the look to the write, so that nothing is written
+        // for `to` in between.
+        let mut written = self.written.lock().unwrap_or_else(PoisonError::into_inner);
+        if written.get(&name).is_some_and(|newest| *newest > 0) || target.exists() {
+            return Ok(false);
+        }
+        let Ok(json) = fs::read_to_string(self.folder.join(from.file_name())) else {
+            return Ok(false);
+        };
+        let Ok(Value::Object(file)) = serde_json::from_str::<Value>(&json) else {
+            return Ok(false);
+        };
+        if !from.wrote(&file) {
+            return Ok(false);
+        }
+        // As it is written, not as the disk is now: tabs of files that
+        // are gone are passed over when it is read, as they always are.
+        let session = Session::from_json(&file);
+        if session.is_empty() {
+            return Ok(false);
+        }
+        fs::create_dir_all(&self.folder)?;
+        let mut json = serde_json::to_string_pretty(&session.to_json(to))?;
+        json.push('\n');
+        file_ops::write_file(&target, json.as_bytes())?;
+        written.insert(name, 0);
+        Ok(true)
+    }
+
     /// What is remembered for `key`, if anything is. A terminal whose
     /// folder is no longer there comes back without one; a tab whose file
     /// is no longer there does not come back.
@@ -674,6 +792,296 @@ mod tests {
         )
         .unwrap();
         assert_eq!(store.load(&one), None);
+        fs::remove_dir_all(temp).ok();
+    }
+
+    /// What is kept is found by these names: a change of any of them
+    /// would leave everything kept so far behind. The values were worked
+    /// out before projects were added.
+    #[test]
+    fn the_names_of_the_files_kept_so_far_stay_as_they_were() {
+        let name = |workspace: Option<&str>, folders: &[&str]| {
+            let folders: Vec<PathBuf> = folders.iter().map(PathBuf::from).collect();
+            Key::of(workspace.map(Path::new), &folders)
+                .unwrap()
+                .file_name()
+        };
+        assert_eq!(name(None, &["/work/app"]), "7a7fca187bd4d9e2.json");
+        assert_eq!(
+            name(Some("/work/team.norma-workspace"), &[]),
+            "834ef438595ecd2f.json"
+        );
+        // Several folders are hashed in the order of their paths, capitals
+        // first, however they were given: not in the order of their names.
+        assert_eq!(
+            name(None, &["/work/docs", "/work/app", "/work/Zed", "/work/app"]),
+            "e208a3e94635ebe0.json"
+        );
+    }
+
+    /// A key of each kind: a workspace file, folders, a project, no
+    /// project.
+    fn a_key_of_each_kind() -> [Key; 4] {
+        [
+            Key::of(Some(Path::new("/work/team.norma-workspace")), &[]).unwrap(),
+            Key::of(None, &[PathBuf::from("/work/app")]).unwrap(),
+            Key::project(&ProjectId::from("18c5a2b3f00-1f-0")),
+            Key::no_project(),
+        ]
+    }
+
+    #[test]
+    fn a_project_and_no_project_have_keys_of_their_own() {
+        let id = ProjectId::from("18c5a2b3f00-1f-0");
+        let project = Key::project(&id);
+        assert_eq!(project.project_id(), Some(&id));
+        assert!(!project.is_no_project());
+        assert_eq!(project, Key::project(&id));
+        assert_ne!(project, Key::project(&ProjectId::from("18c5a2b3f00-1f-1")));
+        let none = Key::no_project();
+        assert_eq!(none.project_id(), None);
+        assert!(none.is_no_project());
+        assert_eq!(none, Key::no_project());
+        assert_ne!(none, project);
+        // The keys from before there were projects are neither, and a
+        // project's key is for no workspace file and no folders: whatever
+        // folders the project has, it is the same.
+        let [workspace, folders, ..] = a_key_of_each_kind();
+        for old in [&workspace, &folders] {
+            assert_eq!(old.project_id(), None);
+            assert!(!old.is_no_project());
+        }
+        assert_eq!(
+            workspace.workspace(),
+            Some(Path::new("/work/team.norma-workspace"))
+        );
+        assert_eq!(folders.folders(), [PathBuf::from("/work/app")]);
+        for new in [&project, &none] {
+            assert_eq!(new.workspace(), None);
+            assert!(new.folders().is_empty());
+        }
+        // The names of their files don't change from run to run either,
+        // and are no other key's.
+        assert_eq!(project.file_name(), "22f5ce5339291378.json");
+        assert_eq!(none.file_name(), "7394cd71d5fc4001.json");
+        let names: std::collections::HashSet<String> =
+            a_key_of_each_kind().iter().map(Key::file_name).collect();
+        assert_eq!(names.len(), 4);
+        // A project called as a folder or a kind is, is still a project.
+        for id in ["/work/app", "none", "folders", "workspace", ""] {
+            let key = Key::project(&ProjectId::from(id));
+            assert!(!names.contains(&key.file_name()), "{id}");
+            assert!(!folders.wrote(&written_by(&key)));
+            assert!(!none.wrote(&written_by(&key)));
+            assert!(key.wrote(&written_by(&key)));
+        }
+    }
+
+    fn written_by(key: &Key) -> Map<String, Value> {
+        let mut file = Map::new();
+        key.write(&mut file);
+        file
+    }
+
+    #[test]
+    fn a_key_reads_only_what_was_written_for_it() {
+        let keys = a_key_of_each_kind();
+        let written: Vec<Value> = keys
+            .iter()
+            .map(|key| Value::Object(written_by(key)))
+            .collect();
+        assert_eq!(
+            written,
+            [
+                json!({ "workspace": "/work/team.norma-workspace" }),
+                json!({ "folders": ["/work/app"] }),
+                json!({ "project": "18c5a2b3f00-1f-0" }),
+                json!({ "no_project": true }),
+            ]
+        );
+        // Each kind reads its own, and none reads another's.
+        for (wrote, file) in written.iter().enumerate() {
+            for (reads, key) in keys.iter().enumerate() {
+                assert_eq!(
+                    key.wrote(file.as_object().unwrap()),
+                    wrote == reads,
+                    "{key:?} and {file}"
+                );
+            }
+        }
+        // Nor another of its own kind, nor a file that says nothing.
+        let others = [
+            Key::of(Some(Path::new("/work/other.norma-workspace")), &[]).unwrap(),
+            Key::of(None, &[PathBuf::from("/work/app"), PathBuf::from("/b")]).unwrap(),
+            Key::project(&ProjectId::from("18c5a2b3f00-1f-1")),
+        ];
+        for (key, other) in keys.iter().zip(&others) {
+            assert!(!key.wrote(&written_by(other)));
+            assert!(!other.wrote(&written_by(key)));
+        }
+        for key in &keys {
+            assert!(!key.wrote(&Map::new()));
+        }
+        // A file that names two kinds is neither's, but a workspace's
+        // that lists folders too, which was always read.
+        let [workspace, folders, project, none] = &keys;
+        let both = json!({ "folders": ["/work/app"], "project": "18c5a2b3f00-1f-0" });
+        assert!(!folders.wrote(both.as_object().unwrap()));
+        assert!(!project.wrote(both.as_object().unwrap()));
+        let both = json!({ "project": "18c5a2b3f00-1f-0", "no_project": true });
+        assert!(!project.wrote(both.as_object().unwrap()));
+        assert!(!none.wrote(both.as_object().unwrap()));
+        let both = json!({
+            "workspace": "/work/team.norma-workspace",
+            "folders": ["/work/app"]
+        });
+        assert!(workspace.wrote(both.as_object().unwrap()));
+        assert!(!folders.wrote(both.as_object().unwrap()));
+        // Only what says it is no project is: not a word of another shape.
+        for wrong in [
+            json!({ "no_project": false }),
+            json!({ "no_project": "true" }),
+        ] {
+            assert!(!none.wrote(wrong.as_object().unwrap()));
+        }
+        assert!(!project.wrote(json!({ "project": 3 }).as_object().unwrap()));
+
+        // Written over what another key wrote, a key takes its place, and
+        // the rest of the file stays.
+        for key in &keys {
+            for before in &keys {
+                let mut file = written_by(before);
+                file.insert("title".into(), "kept".into());
+                key.write(&mut file);
+                assert!(key.wrote(&file), "{key:?} over {before:?}");
+                assert_eq!(before.wrote(&file), key == before);
+                assert_eq!(file.get("title"), Some(&Value::from("kept")));
+                assert_eq!(file.len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn each_kind_of_key_has_a_session_of_its_own() {
+        let temp = temp_folder("kinds");
+        let store = Store::new(temp.join("sessions"));
+        let keys = a_key_of_each_kind();
+        let named = |name: &str| Session {
+            terminals: vec![TerminalEntry {
+                number: 1,
+                name: Some(name.into()),
+                folder: None,
+            }],
+            shown: true,
+            ..Session::default()
+        };
+        let names = ["workspace", "folders", "project", "none"];
+        for (key, name) in keys.iter().zip(names) {
+            store.save(1, key, &named(name)).unwrap();
+        }
+        for (key, name) in keys.iter().zip(names) {
+            assert_eq!(store.load(key), Some(named(name)));
+        }
+        // A file of one kind under the name of another's is not read.
+        for key in &keys {
+            for other in &keys {
+                if key == other {
+                    continue;
+                }
+                let later = Store::new(temp.join(format!("moved-{}", key.file_name())));
+                fs::create_dir_all(&later.folder).unwrap();
+                fs::copy(
+                    store.folder.join(other.file_name()),
+                    later.folder.join(key.file_name()),
+                )
+                .unwrap();
+                assert_eq!(later.load(key), None, "{key:?} read {other:?}");
+            }
+        }
+        fs::remove_dir_all(temp).ok();
+    }
+
+    #[test]
+    fn a_session_is_copied_only_to_a_key_that_has_none() {
+        let temp = temp_folder("copy");
+        let store = Store::new(temp.join("sessions"));
+        let old = folders_key(&[&temp]);
+        let project = Key::project(&ProjectId::from("18c5a2b3f00-1f-0"));
+        // Nothing to copy, and nothing made on disk for it.
+        assert!(!store.copy_to(&old, &project).unwrap());
+        assert!(!temp.join("sessions").exists());
+
+        // Tabs of files that are gone are copied as they were written:
+        // they are passed over when the copy is read, as always.
+        let there = file(&temp, "there.rs", "fn main() {}\n");
+        let mut session = sample(&temp);
+        session.zoom = Some(120);
+        session.panes = vec![PaneEntry {
+            tabs: vec![tab(&temp.join("gone.rs")), tab(&there)],
+            active: 1,
+        }];
+        store.save(1, &old, &session).unwrap();
+        assert!(store.copy_to(&old, &project).unwrap());
+        let mut read = session.clone();
+        read.panes[0].tabs.remove(0);
+        read.panes[0].active = 0;
+        assert_eq!(store.load(&project), Some(read.clone()));
+        // Copied, not moved, and the copy says what it is kept for.
+        assert_eq!(store.load(&old), Some(read.clone()));
+        let text = |key: &Key| fs::read_to_string(store.folder.join(key.file_name())).unwrap();
+        let copy: Value = serde_json::from_str(&text(&project)).unwrap();
+        let mut expected: Value = serde_json::from_str(&text(&old)).unwrap();
+        project.write(expected.as_object_mut().unwrap());
+        assert_eq!(copy, expected);
+        assert_eq!(copy["project"], json!("18c5a2b3f00-1f-0"));
+        assert_eq!(copy.get("folders"), None);
+        assert_eq!(copy["panes"][0]["tabs"].as_array().unwrap().len(), 2);
+
+        // A second time, and once the project has its own, nothing is
+        // copied: what it has is never written over.
+        assert!(!store.copy_to(&old, &project).unwrap());
+        let own = Session {
+            zoom: Some(150),
+            ..Session::default()
+        };
+        store.save(2, &project, &own).unwrap();
+        assert!(!store.copy_to(&old, &project).unwrap());
+        assert_eq!(store.load(&project), Some(own.clone()));
+        // Nor by a later run, which has nothing in mind.
+        let later = Store::new(temp.join("sessions"));
+        assert!(!later.copy_to(&old, &project).unwrap());
+        assert_eq!(later.load(&project), Some(own));
+
+        // A session saved as nothing by this run stays nothing: what was
+        // closed in the project does not come back from before it.
+        let emptied = Key::project(&ProjectId::from("18c5a2b3f00-1f-1"));
+        store.save(3, &emptied, &Session::default()).unwrap();
+        assert!(!store.copy_to(&old, &emptied).unwrap());
+        assert_eq!(store.load(&emptied), None);
+        // A save that comes after a copy is the newer, whatever its turn.
+        let fresh = Key::project(&ProjectId::from("18c5a2b3f00-1f-2"));
+        assert!(store.copy_to(&old, &fresh).unwrap());
+        store.save(0, &fresh, &sample(&temp)).unwrap();
+        assert_eq!(store.load(&fresh), Some(sample(&temp)));
+
+        // A key is not copied to itself; what can't be read, or was kept
+        // for something else, is passed over.
+        assert!(!store.copy_to(&old, &old).unwrap());
+        let other = folders_key(&[&temp.join("other")]);
+        let target = Key::no_project();
+        for broken in [
+            "",
+            "not json",
+            "[]",
+            "{\"folders\": [\"/elsewhere\"], \"zoom\": 150}",
+        ] {
+            fs::write(store.folder.join(other.file_name()), broken).unwrap();
+            assert!(!store.copy_to(&other, &target).unwrap(), "{broken}");
+            assert_eq!(store.load(&target), None);
+        }
+        // To the place with no project as to any key.
+        assert!(store.copy_to(&old, &target).unwrap());
+        assert_eq!(store.load(&target), Some(read));
         fs::remove_dir_all(temp).ok();
     }
 

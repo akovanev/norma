@@ -21,13 +21,13 @@ use norma::ui::assistant::{
 };
 
 use norma::ui::assistant::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
-use norma::ui::layout::{RowButton, row_button_x};
+use norma::ui::layout::{RailButton, rail_button_center};
 
-use crate::harness::{ASSISTANT_WIDTH, EDITOR_RIGHT, SIDEBAR_LEFT, Ui, shortcut};
+use crate::harness::{ASSISTANT_WIDTH, EDITOR_RIGHT, SIDEBAR_LEFT, SIDEBAR_RIGHT, Ui, shortcut};
 
 /// The window, and the panel in it: as wide as the harness takes it to
 /// have been dragged, all that the text's 220 leave beside the
-/// sidebar's 260.
+/// sidebar's 260 and the rail's 44.
 const WINDOW: (f32, f32) = (900., 560.);
 const PANEL_WIDTH: f32 = ASSISTANT_WIDTH;
 const PANEL_LEFT: f32 = 0.;
@@ -814,16 +814,18 @@ pub fn layout() {
     // dragged from there.
     assert_eq!(width(&mut ui), Some(PANEL_WIDTH));
     ui.drag((PANEL_RIGHT - 1., 300.), (PANEL_RIGHT - 41., 300.));
-    assert_eq!(width(&mut ui), Some(380.));
-    // The text keeps some room (220 beside the sidebar's 260).
-    ui.drag((380. + 1., 300.), (600., 300.));
-    assert_eq!(width(&mut ui), Some(420.));
-    ui.drag((420. - 1., 300.), (50., 300.));
+    assert_eq!(width(&mut ui), Some(PANEL_WIDTH - 40.));
+    // The text keeps some room (220 beside the sidebar's 260 and the
+    // rail).
+    ui.drag((PANEL_RIGHT - 40. + 1., 300.), (600., 300.));
+    assert_eq!(width(&mut ui), Some(PANEL_WIDTH));
+    ui.drag((PANEL_RIGHT - 1., 300.), (50., 300.));
     assert_eq!(width(&mut ui), Some(280.));
-    // And so does the panel, when the sidebar is dragged wider.
+    // And so does the panel, when the sidebar is dragged wider: its
+    // line stops where the panel's 280 and the text's 220 end.
     ui.drag((SIDEBAR_LEFT - 1., 300.), (200., 300.));
-    assert_eq!(sidebar(&mut ui), 900. - 220. - 280.);
-    ui.drag((WINDOW.0 - 400. - 1., 300.), (SIDEBAR_LEFT - 1., 300.));
+    assert_eq!(sidebar(&mut ui), SIDEBAR_RIGHT - 220. - 280.);
+    ui.drag((280. + 220. - 1., 300.), (SIDEBAR_LEFT - 1., 300.));
     assert_eq!(sidebar(&mut ui), 260.);
     ui.drag((280. + 1., 300.), (PANEL_RIGHT + 1., 300.));
     assert_eq!(width(&mut ui), Some(PANEL_WIDTH));
@@ -1945,19 +1947,17 @@ pub fn hiding_sides() {
     let assistant = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.is_open());
     assert!(sidebar(&mut ui) && !assistant(&mut ui));
 
-    // The last button of the row of tabs hides it.
-    // The row ends where the sidebar begins, and at the window's edge
-    // while the sidebar is hidden.
-    let shown_button = (row_button_x(EDITOR_RIGHT, RowButton::Sidebar), 28. + 15.);
-    let hidden_button = (row_button_x(WINDOW.0, RowButton::Sidebar), 28. + 15.);
-    ui.click(shown_button.0, shown_button.1);
+    // The button of the rail that is lit, the view shown, hides it.
+    assert!(ui.rail_entry(RailButton::Explorer).lit);
+    ui.click_rail(RailButton::Explorer);
     assert!(!sidebar(&mut ui));
+    assert!(!ui.rail_entry(RailButton::Explorer).lit);
     // The text has the room, and the keyboard.
     ui.type_text("x");
     assert_eq!(ui.lines()[0], "x# Norma");
     ui.screenshot("no-sidebar");
-    // The same button, at the end of the longer row, shows it again.
-    ui.click(hidden_button.0, hidden_button.1);
+    // The same button, where it was, shows it again.
+    ui.click_rail(RailButton::Explorer);
     assert!(sidebar(&mut ui));
     // So do the keys, the menu, and showing the Explorer or Git.
     let toggle = if cfg!(target_os = "macos") {
@@ -1975,52 +1975,51 @@ pub fn hiding_sides() {
     assert!(sidebar(&mut ui));
     ui.action(norma::app::actions::ShowExplorer);
 
-    // The first button after the line shows the list of sessions, at
-    // the other side of the window, and hides it; the text is narrower
-    // for it, and keeps the keyboard.
+    // The first button at the rail's foot shows the list of sessions,
+    // at the other side of the window, and hides it; the text is
+    // narrower for it, and keeps the keyboard.
     let sessions = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.sessions_are_open());
     assert!(!sessions(&mut ui));
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(sessions(&mut ui));
-    assert!(ui.editor(|editor, _, _| editor.sides().sessions));
+    assert!(ui.rail_entry(RailButton::Sessions).lit);
     ui.screenshot("sessions");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(!sessions(&mut ui));
     ui.type_text("y");
     assert_eq!(ui.lines()[0], "xy# Norma");
 
-    // The button before the sidebar's shows and hides the panel under
-    // the text, with a first terminal in it.
+    // The last button of the rail shows and hides the panel under the
+    // text, with a first terminal in it.
     let terminal = |ui: &mut Ui| ui.terminals(|terminals, _, _| terminals.is_open());
     // A plain shell, never the one of whoever runs the test.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
     assert!(!terminal(&mut ui));
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(terminal(&mut ui));
     ui.screenshot("terminal");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(!terminal(&mut ui));
 
     // Both hidden: the text has the whole window.
     ui.action(ToggleSidebar);
     ui.screenshot("both-hidden");
-    // The buttons are there with no file open too: all three are
-    // hidden and shown from the empty row.
+    // The rail is there with no file open too: all three are hidden
+    // and shown from it.
     ui.close_tab(0);
     assert!(ui.tabs().is_empty());
     ui.screenshot("nothing-open");
-    ui.click(hidden_button.0, hidden_button.1);
+    ui.click_rail(RailButton::Explorer);
     assert!(sidebar(&mut ui));
-    ui.click(shown_button.0, shown_button.1);
+    ui.click_rail(RailButton::Explorer);
     assert!(!sidebar(&mut ui));
-    ui.click(row_button_x(WINDOW.0, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(sessions(&mut ui));
-    // The row still ends at the window's edge.
-    ui.click(row_button_x(WINDOW.0, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(!sessions(&mut ui));
-    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(terminal(&mut ui));
-    ui.click(row_button_x(WINDOW.0, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(!terminal(&mut ui));
     ui.click_row("README.md");
     ui.toggle_assistant();
@@ -2034,13 +2033,13 @@ pub fn hiding_sides() {
     ui.action(ToggleSidebar);
     ui.click_row("README.md");
 
-    // The editor is hidden by its button, the second after the line:
-    // the assistant takes its room, and the keyboard, and has the
-    // buttons at the end of its own row of tabs, which ends where the
-    // editor's did.
+    // The editor is hidden by its button, the second at the rail's
+    // foot: the assistant takes its room, and the keyboard.
     let editor = |ui: &mut Ui| ui.workspace(|workspace, _, _| workspace.editor_is_open());
+    // (The text has the keyboard: a row of the tree was clicked last.)
+    ui.click(PANEL_RIGHT + 36. + 30., crate::harness::line_y(3));
     let lines = ui.lines();
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Editor), 28. + 15.);
+    ui.click_rail(RailButton::Editor);
     assert!(!editor(&mut ui) && assistant(&mut ui));
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
     ui.type_text("to the assistant");
@@ -2067,19 +2066,19 @@ pub fn hiding_sides() {
     assert!(ui.assistant(|assistant, window, _| assistant.has_keyboard(window)));
     assert!(!editor(&mut ui));
     ui.action(norma::app::actions::ShowExplorer);
-    // The other buttons are there too.
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    // The other buttons do as before.
+    ui.click_rail(RailButton::Sessions);
     assert!(sessions(&mut ui));
     ui.screenshot("editor-hidden-sessions");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Sessions), 28. + 15.);
+    ui.click_rail(RailButton::Sessions);
     assert!(!sessions(&mut ui));
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(terminal(&mut ui));
     ui.screenshot("editor-hidden-terminal");
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Terminal), 28. + 15.);
+    ui.click_rail(RailButton::Terminal);
     assert!(!terminal(&mut ui));
     // The same button shows the editor again, as it was.
-    ui.click(row_button_x(EDITOR_RIGHT, RowButton::Editor), 28. + 15.);
+    ui.click_rail(RailButton::Editor);
     assert!(editor(&mut ui));
     assert_eq!(ui.tabs(), ["README.md"]);
     // So do the menu and the keys.
@@ -2117,12 +2116,15 @@ pub fn hiding_sides() {
 
 /// In a window with room for them, the parts are as wide as they start:
 /// the sessions, the assistant with half of what the sessions and the
-/// sidebar leave, the text with the other half, the sidebar; and the
-/// panel under the last three.
+/// sidebar leave, the text with the other half, the sidebar, and the rail
+/// at the right edge; and the panel under the three before the rail.
 pub fn parts() {
-    use norma::ui::layout::{SESSIONS_WIDTH, SIDEBAR_WIDTH};
-    let (width, height) = (1700., 900.);
-    let mut ui = Ui::as_started_in("assistant-parts", width, height);
+    use norma::ui::layout::{RAIL_WIDTH, SESSIONS_WIDTH, SIDEBAR_WIDTH};
+    let (window_width, height) = (1700., 900.);
+    // What the rail leaves the other parts.
+    let width = window_width - RAIL_WIDTH;
+    let rail = |button| rail_button_center(button, (window_width, height), true);
+    let mut ui = Ui::as_started_in("assistant-parts", window_width, height);
     assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     let root = ui.project();
     ui.open_folders(&[&root]);
@@ -2131,7 +2133,6 @@ pub fn parts() {
     ui.click(width - SIDEBAR_WIDTH + 60., row);
     let half = (width - SESSIONS_WIDTH - SIDEBAR_WIDTH) / 2.;
     let editor_left = SESSIONS_WIDTH + half;
-    let editor_right = width - SIDEBAR_WIDTH;
     ui.screenshot("all");
     // Not dragged yet.
     assert_eq!(
@@ -2160,14 +2161,16 @@ pub fn parts() {
     );
     // The panel starts where the sessions end.
     ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
-    ui.click(row_button_x(editor_right, RowButton::Terminal), 28. + 15.);
+    let terminal = rail(RailButton::Terminal);
+    ui.click(terminal.0, terminal.1);
     assert!(ui.terminals(|terminals, _, _| terminals.is_open()));
     ui.screenshot("terminal");
     // With the editor hidden the assistant has its room.
-    ui.click(row_button_x(editor_right, RowButton::Editor), 28. + 15.);
+    let editor = rail(RailButton::Editor);
+    ui.click(editor.0, editor.1);
     assert!(!ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     ui.screenshot("editor-hidden");
-    ui.click(row_button_x(editor_right, RowButton::Editor), 28. + 15.);
+    ui.click(editor.0, editor.1);
     assert!(ui.workspace(|workspace, _, _| workspace.editor_is_open()));
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.assistant_width()),
@@ -2409,7 +2412,7 @@ pub fn sessions() {
     ui.drag((300., 300.), (WINDOW.0 - 10., 300.));
     assert_eq!(
         ui.workspace(|workspace, _, _| workspace.sessions_width()),
-        WINDOW.0 - 280. - 220.
+        SIDEBAR_RIGHT - 280. - 220.
     );
     ui.action(ToggleSidebar);
     // The menu and the keys hide it and show it.

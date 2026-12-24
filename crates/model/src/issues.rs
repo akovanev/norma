@@ -635,10 +635,25 @@ impl Store {
 }
 
 /// Whether the issues of `from` are to be copied to `to` when what is
-/// open changes: when `to` is a workspace file (saved from what was open),
-/// or its folders hold every folder of `from`. Not when folders were only
-/// removed or replaced, nor from a workspace file to bare folders.
+/// open changes: when `to` is a project and `from` a workspace file or
+/// folders, as they were kept before there were projects (the project
+/// takes them over); when `to` is a workspace file (saved from what was
+/// open), or its folders hold every folder of `from`. Not when folders
+/// were only removed or replaced, nor from a workspace file to bare
+/// folders; and never from a project or from the place with no project to
+/// anything else, nor to that place. Two keys that are the same carry,
+/// and the copy then copies nothing.
 pub fn carries(from: &Key, to: &Key) -> bool {
+    if from == to {
+        return true;
+    }
+    let before_projects = |key: &Key| key.project_id().is_none() && !key.is_no_project();
+    if !before_projects(from) {
+        return false;
+    }
+    if !before_projects(to) {
+        return to.project_id().is_some();
+    }
     if to.workspace().is_some() {
         return true;
     }

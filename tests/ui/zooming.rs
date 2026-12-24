@@ -16,7 +16,7 @@ use norma::{
     },
 };
 
-use crate::harness::{EDITOR_LEFT, Ui, line_y};
+use crate::harness::{ASSISTANT_WIDTH, EDITOR_LEFT, Ui, line_y};
 
 /// The keys that zoom, where the main modifier is.
 fn keys(key: &str) -> &'static str {
@@ -388,7 +388,7 @@ pub fn assistant() {
     let selected = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.selected_said());
     let lines = ui.lines();
     // The start of the conversation in view.
-    ui.scroll(420. - 200., 200., 0., 5000.);
+    ui.scroll(ASSISTANT_WIDTH - 200., 200., 0., 5000.);
     let (_, _, first) = part(&mut ui, 0);
     let (_, _, second) = part(&mut ui, 1);
     ui.screenshot("100");
@@ -400,7 +400,7 @@ pub fn assistant() {
     }
     assert_eq!(zoom(&mut ui), 150);
     ui.cx.advance_clock(ZOOM_NOTE_TIME * 2);
-    ui.scroll(420. - 200., 200., 0., 5000.);
+    ui.scroll(ASSISTANT_WIDTH - 200., 200., 0., 5000.);
     let (left, top, zoomed_first) = part(&mut ui, 0);
     let (_, _, zoomed_second) = part(&mut ui, 1);
     assert!(about(zoomed_first, first, 1.5), "{first} → {zoomed_first}");
@@ -413,7 +413,7 @@ pub fn assistant() {
     // A drag along the first answer, where it is drawn now, still selects
     // all of it, and that is what is copied.
     let line = top + 1.5 * (12. + 9.);
-    ui.drag((left + 1.5 * 8., line), (420. - 8., line));
+    ui.drag((left + 1.5 * 8., line), (ASSISTANT_WIDTH - 8., line));
     assert_eq!(selected(&mut ui), "Saved by itself, a second after.");
     assert_eq!(
         ui.copy().as_deref(),
@@ -424,7 +424,7 @@ pub fn assistant() {
     ui.action(ResetZoom);
 
     // Cmd/Ctrl and the wheel over the conversation zoom.
-    let over = (420. - 200., 150.);
+    let over = (ASSISTANT_WIDTH - 200., 150.);
     ui.scroll_with(
         over.0,
         over.1,
@@ -517,7 +517,7 @@ pub fn assistant() {
         [("r1".to_string(), true)]
     );
     // The tabs and their buttons are not zoomed: + is where it was.
-    ui.click(420. - 8. - 11., 28. + 15.);
+    ui.click(ASSISTANT_WIDTH - 8. - 11., 28. + 15.);
     assert_eq!(ui.assistant(|assistant, _, _| assistant.count()), 2);
     ui.assistant(|assistant, window, cx| assistant.show(0, window, cx));
     ui.action(ResetZoom);
@@ -541,10 +541,10 @@ pub fn assistant() {
     ui.action(ResetZoom);
 
     // Scrolled to the middle, what is at the top stays there as it grows.
-    ui.scroll(420. - 200., 200., 0., 5000.);
+    ui.scroll(ASSISTANT_WIDTH - 200., 200., 0., 5000.);
     let (_, list_top, _) = part(&mut ui, 0);
     let list_top = list_top + 1.;
-    ui.scroll(420. - 200., 200., 0., -500.);
+    ui.scroll(ASSISTANT_WIDTH - 200., 200., 0., -500.);
     let at_top = |ui: &mut Ui| {
         let parts: Vec<_> = (0..parts)
             .map(|index| {
@@ -577,7 +577,7 @@ pub fn assistant_at_start() {
     // whose button says so; nothing was started for it, nor asked.
     assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
     assert!(ui.workspace(|workspace, _, _| workspace.sessions_are_open()));
-    assert!(ui.editor(|editor, _, _| editor.sides().sessions));
+    assert!(ui.rail_entry(layout::RailButton::Sessions).lit);
     assert!(!ui.assistant(|assistant, _, _| assistant.is_busy()));
     assert!(!ui.assistant(|assistant, _, _| assistant.models_are_settled()));
     assert!(
@@ -594,14 +594,11 @@ pub fn assistant_at_start() {
     ui.click_row("README.md");
     assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
     ui.screenshot("a-file");
-    // The first button after the line, at the end of the row of tabs,
-    // hides the sessions; nothing hides the assistant.
-    ui.click(
-        layout::row_button_x(EDITOR_RIGHT, layout::RowButton::Sessions),
-        28. + 15.,
-    );
+    // The first button at the rail's foot hides the sessions; nothing
+    // hides the assistant.
+    ui.click_rail(layout::RailButton::Sessions);
     assert!(!ui.workspace(|workspace, _, _| workspace.sessions_are_open()));
-    assert!(!ui.editor(|editor, _, _| editor.sides().sessions));
+    assert!(!ui.rail_entry(layout::RailButton::Sessions).lit);
     assert!(ui.assistant(|assistant, _, _| assistant.is_open()));
     ui.screenshot("sessions-hidden");
 }

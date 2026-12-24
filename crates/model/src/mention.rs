@@ -1,7 +1,9 @@
 //! Files given to the assistant with a message: a file typed after `@`
 //! (`@src/main.rs`), whether one is being typed where the caret is, which
 //! of the open folders' files it could be, best first, and the message
-//! with the one chosen put in; and files or lines attached to a message
+//! with the one chosen put in (from the conversation's folder on, or in
+//! full for a file of another folder of its project: [`written`],
+//! [`complete_file`]); and files or lines attached to a message
 //! (dragged from the tree, or taken from the editor), as the model is
 //! told of them.
 //!
@@ -9,7 +11,10 @@
 //! through its own tools, asking as it always does, so what may hold
 //! secrets is asked about as before.
 
-use std::{ops::Range, path::PathBuf};
+use std::{
+    ops::Range,
+    path::{Path, PathBuf},
+};
 
 use crate::{file_list::Listed, fuzzy};
 
@@ -69,6 +74,37 @@ pub fn complete(text: &str, at: Range<usize>, label: &str) -> (String, usize) {
     };
     let completed = format!("{}@{label}{space}{rest}", &text[..at.start]);
     (completed, at.start + 1 + label.len() + 1)
+}
+
+/// What is written after the `@` for `file`: its path from `folder` on,
+/// the conversation's own, with `/` between the parts; or in full for a
+/// file of another folder of the project (or with no folder), since a
+/// path that is not is taken to be from the conversation's. Its label is
+/// only how it is listed: with several folders open that starts with the
+/// folder's name, which is no path.
+pub fn written(file: &Listed, folder: Option<&Path>) -> String {
+    let inside = folder
+        .and_then(|folder| file.path.strip_prefix(folder).ok())
+        .filter(|inside| !inside.as_os_str().is_empty());
+    match inside {
+        Some(inside) => inside
+            .components()
+            .map(|part| part.as_os_str().to_string_lossy())
+            .collect::<Vec<_>>()
+            .join("/"),
+        None => file.path.to_string_lossy().into_owned(),
+    }
+}
+
+/// [`complete`] with the path of `file` as [`written`] says it: what is
+/// put in for a file chosen where several folders may be open.
+pub fn complete_file(
+    text: &str,
+    at: Range<usize>,
+    file: &Listed,
+    folder: Option<&Path>,
+) -> (String, usize) {
+    complete(text, at, &written(file, folder))
 }
 
 /// A file, a folder or some lines of a file given with a message.
@@ -206,6 +242,63 @@ mod tests {
             complete("@ma", 0..3, "src/main.rs"),
             ("@src/main.rs ".to_string(), 13)
         );
+    }
+
+    /// With several folders open a file is listed under its folder's
+    /// name, found by it or without it, and written by its path: from
+    /// the conversation's folder on, or in full.
+    #[test]
+    fn the_files_of_several_folders_are_matched_and_written() {
+        let dir = std::env::temp_dir().join(format!("norma-mention-{}", std::process::id()));
+        std::fs::remove_dir_all(&dir).ok();
+        let (own, other) = (dir.join("app"), dir.join("wéb"));
+        std::fs::create_dir_all(own.join("src")).unwrap();
+        std::fs::create_dir_all(other.join("src")).unwrap();
+        std::fs::write(own.join("src/main.rs"), "").unwrap();
+        std::fs::write(other.join("src/main.rs"), "").unwrap();
+        std::fs::write(other.join("index.html"), "").unwrap();
+
+        let files = crate::file_list::list(&[own.clone(), other.clone()]);
+        let labels = |typed: &str| -> Vec<&str> {
+            matching(&files, typed)
+                .into_iter()
+                .map(|file| file.label.as_str())
+                .collect()
+        };
+        assert_eq!(
+            labels(""),
+            ["app/src/main.rs", "wéb/index.html", "wéb/src/main.rs"]
+        );
+        assert_eq!(labels("main"), ["app/src/main.rs", "wéb/src/main.rs"]);
+        assert_eq!(labels("wéb/main"), ["wéb/src/main.rs"]);
+        assert_eq!(labels("index"), ["wéb/index.html"]);
+
+        // In the conversation's folder: from it on, whatever the label.
+        let (mine, theirs) = (&files[0], &files[2]);
+        assert_eq!(written(mine, Some(&own)), "src/main.rs");
+        assert_eq!(
+            complete_file("see @ma now", 4..7, mine, Some(&own)),
+            ("see @src/main.rs now".to_string(), 17)
+        );
+        // In another folder of the project, or with none: in full.
+        let full = other.join("src/main.rs").to_string_lossy().into_owned();
+        assert_eq!(written(theirs, Some(&own)), full);
+        assert_eq!(written(theirs, None), full);
+        let (done, caret) = complete_file("@ma", 0..3, theirs, Some(&own));
+        assert_eq!(done, format!("@{full} "));
+        assert_eq!(caret, done.len());
+        // The conversation's may be the second of them.
+        assert_eq!(written(theirs, Some(&other)), "src/main.rs");
+        assert_eq!(
+            written(mine, Some(&other)),
+            own.join("src/main.rs").to_string_lossy()
+        );
+
+        // One folder alone lists no folder's name, and writes the same.
+        let files = crate::file_list::list(std::slice::from_ref(&own));
+        assert_eq!(files[0].label, "src/main.rs");
+        assert_eq!(written(&files[0], Some(&own)), files[0].label);
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

@@ -1,5 +1,6 @@
-//! The left side of the window: the tree of open folders. What its context
-//! menu does is in `tree_actions`.
+//! The sidebar, left of the rail at the window's right edge: the tree of
+//! open folders, or another of its views, which the rail's buttons choose
+//! (`sides.rs`). What its context menu does is in `tree_actions`.
 
 use std::{
     io,
@@ -15,12 +16,9 @@ use gpui::{
 use super::{
     editor::Editor,
     git_view::{Git, state_color},
-    icons::{self, FOLDER_OPEN, NEW_FILE, NEW_FOLDER, icon, icon_path},
+    icons::{FOLDER_OPEN, NEW_FILE, NEW_FOLDER, icon, icon_path},
     issues_view::Issues,
-    layout::{
-        self, INDENT, SIDEBAR_HEADER_HEIGHT, SIDEBAR_SWITCH_BUTTON_WIDTH, SIDEBAR_SWITCH_HEIGHT,
-        TREE_BUTTON_SIZE, TREE_BUTTONS_RIGHT, row_height,
-    },
+    layout::{INDENT, SIDEBAR_HEADER_HEIGHT, TREE_BUTTON_SIZE, TREE_BUTTONS_RIGHT, row_height},
     search_view::Search,
     settings::explorer_text,
     theme::{icon_color, theme},
@@ -370,107 +368,12 @@ impl Sidebar {
         self.view
     }
 
-    /// Shows the folders or what git says of them.
+    /// Shows the folders, what git says of them, or another of the views.
     pub fn show(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.view = view;
         self.context_menu = None;
         self.issues.input = None;
         cx.notify();
-    }
-
-    /// The row at the top that switches between the views: one icon
-    /// each, `SIDEBAR_SWITCH_BUTTON_WIDTH` wide (a new view is a line in
-    /// `views`).
-    fn render_switch(&self, cx: &mut Context<Self>) -> Div {
-        let theme = theme();
-        let changed = self.git_count();
-        let views: [(&'static str, &'static str, &'static str, SidebarView, usize);
-            layout::SIDEBAR_VIEWS] = [
-            (
-                "show-explorer",
-                icons::EXPLORER,
-                "Explorer",
-                SidebarView::Explorer,
-                0,
-            ),
-            (
-                "show-git",
-                icons::SOURCE_CONTROL,
-                "Source Control",
-                SidebarView::Git,
-                changed,
-            ),
-            (
-                "show-search",
-                icons::SEARCH,
-                "Search",
-                SidebarView::Search,
-                0,
-            ),
-            (
-                "show-issues",
-                icons::ISSUES,
-                "Tasks",
-                SidebarView::Issues,
-                self.issue_count(),
-            ),
-        ];
-        let button = |(id, path, name, view, count): (
-            &'static str,
-            &'static str,
-            &'static str,
-            SidebarView,
-            usize,
-        )| {
-            let shown = self.view == view;
-            let color = if shown { theme.text } else { theme.text_muted };
-            div()
-                .id(id)
-                .group(id)
-                .w(px(SIDEBAR_SWITCH_BUTTON_WIDTH))
-                .h_full()
-                .flex_none()
-                .flex()
-                .items_center()
-                .justify_center()
-                .gap_1()
-                .cursor_pointer()
-                .border_b_2()
-                .map(|button| {
-                    if shown {
-                        button.border_color(theme.accent)
-                    } else {
-                        // The same height as with the line under it.
-                        button
-                            .border_color(theme.sidebar)
-                            .hover(|style| style.text_color(theme.text))
-                    }
-                })
-                .text_color(color)
-                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| this.show(view, cx)))
-                .tooltip(move |_, cx| cx.new(|_| SwitchHint(name)).into())
-                .child(
-                    icons::icon(path, color)
-                        .size(px(16.))
-                        .group_hover(id, |style| style.text_color(theme.text)),
-                )
-                .when(count > 0, |button| {
-                    button.child(
-                        div()
-                            .text_size(explorer_text(10.))
-                            .child(SharedString::from(count.to_string())),
-                    )
-                })
-        };
-        div()
-            .h(px(SIDEBAR_SWITCH_HEIGHT))
-            .flex_none()
-            .flex()
-            // A narrow sidebar cuts the last button off.
-            .overflow_hidden()
-            .border_b_1()
-            .border_color(theme.border)
-            .children(views.map(button))
     }
 
     fn render_tree(&self, cx: &mut Context<Self>) -> Div {
@@ -612,7 +515,7 @@ impl Render for DraggedPreview {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The count on the switch needs them.
+        // The count on the rail's button needs them.
         self.list_issues(cx);
         // The menu is drawn over the whole window, at the mouse.
         let menu = self
@@ -630,7 +533,6 @@ impl Render for Sidebar {
             // At the size chosen for the sidebar; its rows are as much
             // taller (`layout::row_height`).
             .text_size(explorer_text(13.))
-            .child(self.render_switch(cx))
             .child(match self.view {
                 SidebarView::Explorer => self.render_tree(cx),
                 SidebarView::Git => self.render_git(window, cx),
@@ -738,23 +640,4 @@ fn render_row(
                 .font_weight(FontWeight::NORMAL)
                 .child(mark)
         }))
-}
-
-/// What is said of a button of the switch while the mouse rests on it.
-struct SwitchHint(&'static str);
-
-impl Render for SwitchHint {
-    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        let theme = theme();
-        div()
-            .px_2()
-            .py_1()
-            .bg(theme.sidebar)
-            .border_1()
-            .border_color(theme.border)
-            .rounded_sm()
-            .text_color(theme.text)
-            .text_size(px(12.))
-            .child(self.0)
-    }
 }

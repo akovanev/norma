@@ -342,6 +342,53 @@ impl Projects {
         }
     }
 
+    /// Notes that the project is made of, or was saved as, the workspace
+    /// file `file` (or of none). Whether anything changed.
+    pub fn set_workspace_file(&mut self, id: &ProjectId, file: Option<PathBuf>) -> bool {
+        match self.find(id) {
+            Some(project) if project.workspace_file != file => {
+                project.workspace_file = file;
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// The project `folders` are opened as, noted as opened at `now`: the
+    /// one of exactly these folders ([`Projects::of_folders`]), or else a
+    /// new one named after the first of them ([`Projects::name_for`]).
+    /// `None` for no folders.
+    pub fn for_folders(&mut self, folders: &[PathBuf], now: u64) -> Option<ProjectId> {
+        let folders = in_order(folders);
+        let first = folders.first()?;
+        let id = match self.of_folders(&folders) {
+            Some(project) => project.id.clone(),
+            None => {
+                let name = self.name_for(first);
+                self.push(name, &folders, None, now, now)
+            }
+        };
+        self.opened(&id, now);
+        Some(id)
+    }
+
+    /// The project the workspace file `file`, which lists `folders`, is
+    /// opened as, noted as opened at `now`: the one made of it
+    /// ([`Projects::of_workspace_file`]), its folders made those the file
+    /// lists, or else a new one named after the file.
+    pub fn for_workspace_file(&mut self, file: &Path, folders: &[PathBuf], now: u64) -> ProjectId {
+        let id = match self.of_workspace_file(file) {
+            Some(project) => project.id.clone(),
+            None => {
+                let name = self.unique(&workspace_name(file));
+                self.push(name, folders, Some(file.to_path_buf()), now, now)
+            }
+        };
+        self.set_folders(&id, folders);
+        self.opened(&id, now);
+        id
+    }
+
     /// Notes that the project was opened at `now`, which puts it first.
     /// Whether it is there.
     pub fn opened(&mut self, id: &ProjectId, now: u64) -> bool {
@@ -596,6 +643,25 @@ pub fn adopt(
         adopted.session = sessions.copy_to(from, to)?;
     }
     Ok(adopted)
+}
+
+/// Whether a project needs [`adopt`] before what is kept for it is read:
+/// it has not taken over yet, and there is something it could have been
+/// kept under before (`Project::old_key`). The copy to make, if so.
+pub fn to_adopt(project: &Project) -> Option<(Key, Key)> {
+    if project.adopted {
+        return None;
+    }
+    Some((project.old_key()?, project.key()))
+}
+
+/// Now, in milliseconds since 1970, as projects note when they were made
+/// and opened.
+pub fn now_millis() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|since| u64::try_from(since.as_millis()).unwrap_or(u64::MAX))
+        .unwrap_or(0)
 }
 
 /// Makes, if it is not there, and gives back the folder `scratch` of

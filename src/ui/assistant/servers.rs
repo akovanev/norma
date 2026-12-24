@@ -1,6 +1,6 @@
-//! The MCP servers of a provider: MCP servers, a row of the list of
-//! sessions over Agents, and `/mcp` typed to Claude Code, open a sheet
-//! over the assistant, in place of the conversation: the provider chosen
+//! The MCP servers of a provider: MCP Servers, a section of Setup
+//! (`setup.rs`), and `/mcp` typed to Claude Code or Codex, show a sheet in
+//! Setup's popup: the provider chosen
 //! by a switch in its head (Claude Code, Codex where it may be asked,
 //! Ollama), a line of what that provider's servers are, its servers under
 //! where each is set up, with how each is doing, filtered by what is
@@ -51,7 +51,7 @@ use gpui::{
     uniform_list,
 };
 
-use super::{AssistantPanel, ChatId, Offers, SIDE_SWITCH_WIDTH};
+use super::{AssistantPanel, Offers, SIDE_SWITCH_WIDTH};
 use crate::{
     app::actions::{
         CloseFile, Copy, Cut, Find, FindNext, FindPrevious, GoToDefinition, GoToImplementations,
@@ -67,7 +67,6 @@ use crate::{
     },
     ui::{
         icons::{self, icon},
-        settings::{sessions_height, sessions_text},
         theme::theme,
         zoom::{sheet_height, sheet_text},
     },
@@ -77,10 +76,6 @@ use crate::{
 pub const SERVER_ROW_HEIGHT: f32 = 30.;
 /// How wide each button at the right of a server's row is.
 pub const SERVER_BUTTON_WIDTH: f32 = 76.;
-/// How tall the row of the list of sessions that opens the sheet is, at
-/// the default size of the sessions' text. It is over Agents, at the
-/// bottom of the list, under the line that parts them from the sessions.
-pub const SERVERS_ENTRY_HEIGHT: f32 = 28.;
 /// How often a server the user is signing in to is looked at again, and
 /// for how long.
 pub const SIGN_IN_POLL: Duration = Duration::from_secs(2);
@@ -108,11 +103,8 @@ const CODEX_ABOUT: &str = "From your Codex config, for every folder";
 const NO_FOLDER: &str = "Open a folder to connect or disconnect servers: Claude Code keeps \
      that for each folder.";
 
-/// The sheet, open over the assistant.
+/// The sheet, open in Setup's popup.
 pub(super) struct ServersSheet {
-    /// The conversation it was opened over: once another is shown, it is
-    /// put away.
-    pub(super) chat: ChatId,
     /// Whose servers it lists.
     provider: Provider,
     /// Its provider's program can be run here, to add and remove servers.
@@ -798,8 +790,7 @@ impl AssistantPanel {
     // ---- Opening, asking, closing ----
 
     pub(super) fn shown_servers(&self) -> Option<&ServersSheet> {
-        let shown = self.shown()?.id;
-        self.servers.as_ref().filter(|sheet| sheet.chat == shown)
+        self.servers.as_ref()
     }
 
     /// The providers the sheet's menu of them offers: those set up, in
@@ -827,9 +818,6 @@ impl AssistantPanel {
         if self.no_provider() {
             return;
         }
-        let Some(chat) = self.shown().map(|chat| chat.id) else {
-            return;
-        };
         let asked = provider.filter(|provider| self.servers_providers().contains(provider));
         // Claude Code's, unless it is not set up: then Codex's, where it
         // may be asked, else Ollama's, which runs none, and nothing is
@@ -845,12 +833,12 @@ impl AssistantPanel {
         };
         // What was missing may have been set up since.
         self.look_again(cx);
+        self.setup_last = super::SetupSection::Servers;
         self.menu = None;
         self.orchestration = None;
         self.profile = None;
         self.search = None;
         self.servers = Some(ServersSheet {
-            chat,
             provider,
             configures: false,
             form: None,
@@ -899,22 +887,6 @@ impl AssistantPanel {
             self.start_servers(cx);
         }
         cx.notify();
-    }
-
-    /// Puts the sheet away once the conversation it was opened over is
-    /// no longer shown (another tab, a new chat, a session opened).
-    pub(super) fn drop_stale_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let shown = self.shown().map(|chat| chat.id);
-        if self
-            .servers
-            .as_ref()
-            .is_some_and(|sheet| Some(sheet.chat) != shown)
-        {
-            self.servers = None;
-            if self.servers_focus.is_focused(window) {
-                window.focus(&self.focus, cx);
-            }
-        }
     }
 
     /// Puts the sheet away, which ends its Claude Code, and gives the
@@ -1729,42 +1701,7 @@ impl AssistantPanel {
 
     // ---- Drawing ----
 
-    /// The row of the list of sessions that opens the sheet, and puts it
-    /// away again: over Agents, at the bottom of the list.
-    pub(super) fn render_servers_entry(&self, cx: &mut Context<Self>) -> Stateful<Div> {
-        let theme = theme();
-        let open = self.shown_servers().is_some();
-        // With no provider set up there are no servers to look at.
-        let none = self.no_provider();
-        div()
-            .id("servers-entry")
-            .h(px(sessions_height(SERVERS_ENTRY_HEIGHT)))
-            .mx_2()
-            .px_2()
-            .flex()
-            .flex_none()
-            .items_center()
-            .rounded_md()
-            .text_size(sessions_text(11.))
-            .font_weight(gpui::FontWeight::BOLD)
-            .text_color(theme.text_muted)
-            .when(open, |row| row.bg(theme.selected))
-            .when(none, |row| row.opacity(0.5))
-            .when(!none, |row| {
-                row.cursor_pointer()
-                    .hover(|style| style.bg(theme.hover))
-                    .on_click(cx.listener(|this, _: &ClickEvent, window, cx| {
-                        if this.shown_servers().is_some() {
-                            this.close_servers(window, cx);
-                        } else {
-                            this.open_servers(cx);
-                        }
-                    }))
-            })
-            .child("MCP SERVERS")
-    }
-
-    /// The sheet, in place of the conversation and the message.
+    /// The sheet, at the right of Setup's popup.
     pub(super) fn render_servers(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Div {
         let theme = theme();
         let focus: FocusHandle = self.servers_focus.clone();

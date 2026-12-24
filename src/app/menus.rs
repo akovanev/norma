@@ -120,6 +120,10 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     for keys in [undo, redo, cut, copy, select_all] {
         bindings.push(KeyBinding::new(keys, NoAction, Some("PaletteInput")));
     }
+    // And in the name of a new project, where pasting goes into the name.
+    for keys in [undo, redo, cut, copy, select_all] {
+        bindings.push(KeyBinding::new(keys, NoAction, Some("NewProjectForm")));
+    }
     // And while typing the message of a commit, where pasting goes into
     // the message.
     for keys in [undo, redo, cut, copy, select_all] {

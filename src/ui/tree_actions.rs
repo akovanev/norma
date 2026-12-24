@@ -9,7 +9,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, KeyDownEvent, MouseDownEvent, Pixels,
-    Point, PromptLevel, SharedString, Window, anchored, deferred, div, prelude::*, px,
+    Point, PromptLevel, SharedString, Window, anchored, deferred, div, phi, prelude::*, px,
 };
 
 use super::{
@@ -69,6 +69,9 @@ pub enum TreeCommand {
     MoveToNoEpic,
     /// A subtask of the task, typed in the field over the list.
     NewSubtask,
+    /// A new chat linked to the task, last of the menu of a task or a
+    /// subtask.
+    ChatFromTask,
     // In the menu of an epic, with Rename.
     NewTaskInEpic,
     ArchiveEpic,
@@ -103,6 +106,7 @@ impl TreeCommand {
             Self::MoveToEpic(_) => "Move to epic",
             Self::MoveToNoEpic => "Move to no epic",
             Self::NewSubtask => "New Subtask…",
+            Self::ChatFromTask => "New Chat from Task",
             Self::NewTaskInEpic => "New Task…",
             Self::ArchiveEpic => "Archive",
             Self::UnarchiveEpic => "Unarchive",
@@ -714,8 +718,10 @@ impl Sidebar {
         let list = div()
             .min_w(px(220.))
             // A menu, at the size of the window's menus whatever size was
-            // chosen for the sidebar it is drawn from.
+            // chosen for the sidebar it is drawn from, and as tall a row
+            // wherever it is drawn (the left panel's lines are closer).
             .text_size(px(13.))
+            .line_height(phi())
             .py_1()
             .flex()
             .flex_col()

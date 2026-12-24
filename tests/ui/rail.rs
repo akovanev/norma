@@ -9,13 +9,14 @@ use norma::ui::{
     sidebar::SidebarView,
 };
 
-use crate::harness::{SIDEBAR_RIGHT, Ui, WINDOW_HEIGHT, WINDOW_WIDTH, has_git, rail};
+use crate::harness::{Ui, WINDOW_HEIGHT, WINDOW_WIDTH, has_git, rail};
 
-const VIEWS: [(RailButton, SidebarView); 4] = [
+/// The views of the sidebar; the tasks are in the left panel
+/// (`tests/ui/tasks_switch.rs`).
+const VIEWS: [(RailButton, SidebarView); 3] = [
     (RailButton::Explorer, SidebarView::Explorer),
     (RailButton::Git, SidebarView::Git),
     (RailButton::Search, SidebarView::Search),
-    (RailButton::Tasks, SidebarView::Issues),
 ];
 
 /// Shows the view of `button` in the sidebar, unless it is the one shown
@@ -45,7 +46,7 @@ pub fn buttons() {
     // under the menu bar, the three that hide and show at the bottom.
     assert_eq!(layout::RAIL_WIDTH, 44.);
     assert_eq!(rail(RailButton::Explorer), (WINDOW_WIDTH - 22., 28. + 22.));
-    assert_eq!(rail(RailButton::Tasks).1, 28. + 22. + 3. * 36.);
+    assert_eq!(rail(RailButton::Search).1, 28. + 22. + 2. * 36.);
     assert_eq!(
         rail(RailButton::Terminal),
         (WINDOW_WIDTH - 22., WINDOW_HEIGHT - 22.)
@@ -66,12 +67,8 @@ pub fn buttons() {
     }
     ui.screenshot("no-folder");
 
-    // A folder with two files changed since its commit, and a place of
-    // the scenario's own for its tasks.
-    let store = ui.temp.join("issues");
-    ui.workspace(|workspace, _, cx| workspace.use_issues(Some(store.clone()), cx));
+    // A folder with two files changed since its commit.
     let root = ui.project();
-    let docs = ui.docs();
     let git = has_git();
     if git {
         ui.git(&root, &["init"]);
@@ -128,36 +125,20 @@ pub fn buttons() {
             ui.rail_entry(RailButton::Git).count == 2
         });
     }
-    // Tasks counts those not over.
-    ui.click_rail(RailButton::Tasks);
-    ui.wait_until("the tasks to be read", |ui| {
-        ui.sidebar(|sidebar, _, _| sidebar.issues_known())
-    });
-    assert_eq!(ui.rail_entry(RailButton::Tasks).count, 0);
-    for title in ["First task", "Second task"] {
-        let (x, y) = layout::issues_add_center(SIDEBAR_RIGHT, true);
-        ui.click(x, y);
-        ui.type_text(title);
-        ui.key("enter");
-    }
-    assert_eq!(ui.rail_entry(RailButton::Tasks).count, 2);
     assert_eq!(ui.rail_entry(RailButton::Explorer).count, 0);
     assert_eq!(ui.rail_entry(RailButton::Search).count, 0);
     ui.screenshot("counts");
-    // The counts are there while the sidebar is hidden too, and the
-    // tasks of what is opened then are read for theirs.
-    ui.click_rail(RailButton::Tasks);
+    // The count is there while the sidebar is hidden too.
+    ui.click_rail(RailButton::Git);
+    ui.click_rail(RailButton::Git);
     assert!(!sidebar(&mut ui));
-    assert_eq!(ui.rail_entry(RailButton::Tasks).count, 2);
+    if git {
+        assert_eq!(ui.rail_entry(RailButton::Git).count, 2);
+    }
+    // Other folders opened leave it hidden.
+    let docs = ui.docs();
     ui.open_folders(&[&docs]);
-    ui.wait_until("the other folder's tasks to be read", |ui| {
-        ui.sidebar(|sidebar, _, _| sidebar.issues_known())
-    });
-    assert_eq!(ui.rail_entry(RailButton::Tasks).count, 0);
     ui.open_folders(&[&root]);
-    ui.wait_until("the tasks to be counted again", |ui| {
-        ui.rail_entry(RailButton::Tasks).count == 2
-    });
     assert!(!sidebar(&mut ui));
     ui.screenshot("hidden-sidebar");
     ui.click_rail(RailButton::Explorer);

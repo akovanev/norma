@@ -1561,7 +1561,7 @@ impl AssistantPanel {
 
 /// A path from the top of a repository on, as it is shown: with `/`.
 /// A button of the plan card, `strong` the one that stands out.
-fn card_button(name: &'static str, label: &'static str, strong: bool) -> Stateful<Div> {
+pub(crate) fn card_button(name: &'static str, label: &'static str, strong: bool) -> Stateful<Div> {
     let theme = theme();
     div()
         .id(name)

@@ -154,6 +154,8 @@ impl IssuePart {
 pub enum IssueRequest {
     /// Move the task with this id to its next status.
     Advance(String),
+    /// Start a new chat from the task with this id (Chat in the head).
+    Chat(String),
     /// Give the task `id` the description `text`; answered with
     /// [`Editor::issue_saved`].
     Describe { id: String, text: String },
@@ -1030,6 +1032,28 @@ impl Editor {
             .borrow_mut()
             .retain(|(pane, _), _| *pane != pane_id.0);
         let issue_id = issue.id.clone();
+        let chat_id = issue.id.clone();
+        // A new chat from the task, at the right of its title.
+        let chat = div()
+            .id(("issue-chat", pane_id.0))
+            .relative()
+            .h(px(20.))
+            .px_1p5()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap_1()
+            .rounded_sm()
+            .cursor_pointer()
+            .text_size(px(11.))
+            .text_color(theme.text_muted)
+            .hover(|style| style.bg(theme.hover).text_color(theme.text))
+            .on_click(cx.listener(move |_, _: &ClickEvent, _, cx| {
+                cx.emit(IssueRequest::Chat(chat_id.clone()));
+            }))
+            .child(crate::ui::icons::icon(crate::ui::icons::CHAT, theme.text_muted).size(px(12.)))
+            .child("Chat")
+            .child(self.issue_spot(pane_id, "chat"));
         let status = div()
             .id(("issue-status", pane_id.0))
             .relative()
@@ -1074,7 +1098,8 @@ impl Editor {
                     .truncate()
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(SharedString::from(issue.title.clone())),
-            );
+            )
+            .child(chat);
         // The epic it is in, after its status.
         let epic = self.epic_of(issue).map(|name| {
             div()

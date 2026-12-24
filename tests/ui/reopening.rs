@@ -44,10 +44,18 @@ pub fn tabs_come_back() {
     let kept =
         std::env::temp_dir().join(format!("norma-ui-reopened-sessions-{}", std::process::id()));
     fs::remove_dir_all(&kept).ok();
+    // The projects too, as `main.rs` keeps them: what is left open is
+    // kept for a project, which the next run has to know.
+    let app = kept.with_file_name(format!("norma-ui-reopened-app-{}", std::process::id()));
+    fs::remove_dir_all(&app).ok();
     let start = |kept: &Path| {
         let mut ui = Ui::new("reopening");
         let kept = kept.to_path_buf();
-        ui.workspace(move |workspace, _, _| workspace.use_sessions(Some(kept)));
+        let projects = app.join("projects.json");
+        ui.workspace(move |workspace, window, cx| {
+            workspace.use_sessions(Some(kept));
+            workspace.use_projects(Some(projects), window, cx);
+        });
         ui
     };
     let mut ui = start(&kept);
@@ -176,12 +184,15 @@ pub fn tabs_come_back() {
 
     // A session kept before tabs were remembered still brings back its
     // terminals, and no tabs.
-    let folder = format!("\"{}\"", root.to_string_lossy());
+    let id = ui
+        .workspace(|workspace, _, _| workspace.current_project().cloned())
+        .expect("the folder's project");
+    let project = format!("\"{id}\"");
     let file = fs::read_dir(&kept)
         .unwrap()
         .map(|entry| entry.unwrap().path())
-        .find(|file| fs::read_to_string(file).unwrap().contains(&folder))
-        .expect("the folder's session");
+        .find(|file| fs::read_to_string(file).unwrap().contains(&project))
+        .expect("the project's session");
     ui.open_folders(&[&docs]);
     // Once what was left has been written, and the other's read.
     ui.wait_until("the other folder's tab", |ui| {
@@ -190,7 +201,7 @@ pub fn tabs_come_back() {
     fs::write(
         &file,
         format!(
-            "{{\"folders\": [{folder}], \"shown\": false, \"active\": 0,
+            "{{\"project\": {project}, \"shown\": false, \"active\": 0,
               \"terminals\": [{{\"number\": 1, \"name\": \"old\"}}]}}"
         ),
     )
@@ -202,4 +213,5 @@ pub fn tabs_come_back() {
     assert_eq!(titles(&mut ui), [Vec::<String>::new()]);
     assert_eq!(zoom(&mut ui), 100);
     fs::remove_dir_all(&kept).ok();
+    fs::remove_dir_all(&app).ok();
 }

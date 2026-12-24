@@ -46,7 +46,8 @@ pub(crate) const PANEL_BOTTOM_OFF: &str = "icons/panel-bottom-off.svg";
 /// What opens a preview of the file beside it.
 pub(crate) const PREVIEW: &str = "icons/preview.svg";
 
-/// The views of the sidebar, a button of the rail each.
+/// The views of the sidebar, a button of the rail each; and the tasks,
+/// on their segment of the left panel's switch.
 pub(crate) const EXPLORER: &str = "icons/explorer.svg";
 pub(crate) const SOURCE_CONTROL: &str = "icons/source-control.svg";
 pub(crate) const SEARCH: &str = "icons/search.svg";
@@ -54,6 +55,9 @@ pub(crate) const ISSUES: &str = "icons/issues.svg";
 /// What makes a new issue, and a new epic.
 pub(crate) const PLUS: &str = "icons/plus.svg";
 pub(crate) const NEW_EPIC: &str = "icons/new-epic.svg";
+/// Beside the title of a task some chat was started from, and on the
+/// button in its tab's head that starts one.
+pub(crate) const CHAT: &str = "icons/chat.svg";
 
 macro_rules! icons {
     ($($name:literal),* $(,)?) => {
@@ -111,6 +115,7 @@ const ICONS: &[(&str, &[u8])] = icons![
     "issues",
     "plus",
     "new-epic",
+    "chat",
 ];
 
 /// Where the UI framework finds the icons. Given to the application when

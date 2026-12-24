@@ -16,10 +16,7 @@ use norma::{
         agent::{Provider, account::Signed, presence::Presence},
         orchestration::{Which, Work},
     },
-    ui::assistant::{
-        AGENTS_BOTTOM, AGENTS_HEADING_HEIGHT, ENTRY_LINE_HEIGHT, MenuRow,
-        ORCHESTRATION_ENTRY_HEIGHT, SERVERS_ENTRY_HEIGHT, SheetSide,
-    },
+    ui::assistant::{MenuRow, SetupSection, SheetSide, setup_section_center},
 };
 
 #[cfg(unix)]
@@ -28,6 +25,7 @@ use crate::{
     codex::CODEX,
     harness::Ui,
     orchestration::{CLAUDE, menu as place_menu, place as place_of, rows},
+    setup::{self, WINDOW},
 };
 
 /// The headings of the menu of models, and Orchestrator, top to bottom.
@@ -62,22 +60,6 @@ fn close_models(ui: &mut Ui) {
 #[cfg(unix)]
 fn set(ui: &mut Ui, provider: Provider, presence: Presence) {
     ui.assistant(move |assistant, _, cx| assistant.set_presence(provider, presence, cx));
-}
-
-/// The rows of the list of sessions at its bottom, in a window 560 tall:
-/// MCP SERVERS over a line and ORCHESTRATION, over the line and Agents.
-#[cfg(unix)]
-fn entry_y(servers: bool) -> f32 {
-    let orchestration =
-        560. - AGENTS_BOTTOM - AGENTS_HEADING_HEIGHT - 9. - ORCHESTRATION_ENTRY_HEIGHT / 2.;
-    if servers {
-        orchestration
-            - ORCHESTRATION_ENTRY_HEIGHT / 2.
-            - ENTRY_LINE_HEIGHT
-            - SERVERS_ENTRY_HEIGHT / 2.
-    } else {
-        orchestration
-    }
 }
 
 /// Whether Chat → Add to Chat is greyed out.
@@ -243,8 +225,9 @@ pub fn one_not_set_up_is_not_offered() {
 }
 
 /// With no provider set up the panel says what to install, and nothing
-/// that needs one does anything: Send, the menu of models, MCP SERVERS,
-/// ORCHESTRATION, Add to Chat. Finding in what was said still opens.
+/// that needs one does anything: Send, the menu of models, Setup's MCP
+/// Servers and Orchestration, Add to Chat. Finding in what was said still
+/// opens, and so does Setup's Profile.
 #[cfg(unix)]
 pub fn none_set_up() {
     let mut ui = Ui::new("providers-none");
@@ -276,17 +259,26 @@ pub fn none_set_up() {
     ui.click(model.0, model.1);
     assert!(ui.assistant(|assistant, _, _| assistant.menu()).is_none());
 
-    // MCP SERVERS and ORCHESTRATION open nothing.
+    // Setup opens on Profile; MCP Servers and Orchestration show nothing.
     ui.action(ToggleSessions);
     ui.screenshot("none-sessions");
-    ui.click(60., entry_y(true));
-    ui.click(60., entry_y(false));
-    ui.action(ToggleSessions);
+    let (x, y) = setup::row(WINDOW.1);
+    ui.click(x, y);
+    assert_eq!(setup::section(&mut ui), Some(SetupSection::Profile));
+    for section in [SetupSection::Servers, SetupSection::Orchestration] {
+        let (x, y) = setup_section_center(section, WINDOW);
+        ui.click(x, y);
+    }
+    assert_eq!(setup::section(&mut ui), Some(SetupSection::Profile));
     assert!(
         ui.assistant(|assistant, _, _| assistant.servers_provider())
             .is_none()
     );
     assert!(rows(&mut ui).is_none());
+    ui.screenshot("none-setup");
+    ui.key("escape");
+    assert_eq!(setup::section(&mut ui), None);
+    ui.action(ToggleSessions);
 
     // Add to Chat gives nothing, from the menu's action or the keys.
     ui.action(AddToChat);

@@ -132,6 +132,12 @@ impl FileTree {
         &self.roots
     }
 
+    /// The id of the root folder `path`, if it is one.
+    pub fn root_of(&self, path: &Path) -> Option<RootId> {
+        let index = self.roots.iter().position(|root| root == path)?;
+        self.root_ids.get(index).copied()
+    }
+
     pub fn rows(&self) -> &[Row] {
         &self.rows
     }

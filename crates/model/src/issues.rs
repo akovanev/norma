@@ -28,12 +28,14 @@ use crate::{
     settings,
 };
 
+mod context;
 pub mod draft;
 mod epics;
 #[cfg(test)]
 mod tests;
 mod thread;
 
+pub use context::{Brief, carries_task, with_task};
 pub use draft::Draft;
 pub use epics::{Epic, EpicSort, Group, SortBy, grouped, sort_epics};
 pub use thread::{Entry, EntryKind, Thread};

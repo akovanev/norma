@@ -9,7 +9,7 @@ use norma::model::{
     claude_agents,
 };
 
-use crate::assistant::{MODEL, is_busy, ollama, transcript};
+use crate::assistant::{MODEL, is_busy, ollama, place, transcript};
 use crate::harness::Ui;
 
 /// Stands in for a Claude Code that writes each message it is sent into
@@ -75,7 +75,7 @@ fn json_files(folder: &Path) -> Vec<std::path::PathBuf> {
 /// model's that turns it on.
 fn click_switch(ui: &mut Ui) {
     for step in 0..60 {
-        let at = (MODEL.0 + 30. + 6. * step as f32, MODEL.1);
+        let at = place(ui, (MODEL.0 + 30. + 6. * step as f32, MODEL.1));
         ui.click(at.0, at.1);
         if on(ui) == Some(true) {
             return;

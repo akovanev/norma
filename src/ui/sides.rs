@@ -1,6 +1,6 @@
 //! The rail at the window's right edge, the whole height under the menu
 //! bar, always there: at its top a button for each view of the sidebar
-//! (Explorer, Source Control, Search, Tasks), at its foot those that hide
+//! (Explorer, Source Control, Search), at its foot those that hide
 //! and show the list of sessions, the editor and the panel of terminals.
 //! The workspace draws it, from what [`Workspace::rail`] says.
 
@@ -26,7 +26,7 @@ pub struct RailEntry {
     /// One at the foot: its part is shown.
     pub lit: bool,
     /// What its badge counts, none when 0: the changed files of Source
-    /// Control, the tasks not over of Tasks.
+    /// Control.
     pub count: usize,
     /// What is said of it while the mouse rests on it.
     pub hint: String,
@@ -38,7 +38,6 @@ fn view_of(button: RailButton) -> Option<SidebarView> {
         RailButton::Explorer => Some(SidebarView::Explorer),
         RailButton::Git => Some(SidebarView::Git),
         RailButton::Search => Some(SidebarView::Search),
-        RailButton::Tasks => Some(SidebarView::Issues),
         RailButton::Sessions | RailButton::Editor | RailButton::Terminal => None,
     }
 }
@@ -73,12 +72,6 @@ impl Workspace {
                 sidebar.git_count(),
             ),
             view(RailButton::Search, icons::SEARCH, "Search", 0),
-            view(
-                RailButton::Tasks,
-                icons::ISSUES,
-                "Tasks",
-                sidebar.issue_count(),
-            ),
             toggle(
                 RailButton::Sessions,
                 self.sessions_are_open(),
@@ -128,10 +121,6 @@ impl Workspace {
     /// views at its top and the three that hide and show at its foot,
     /// where `layout::rail_button_center` says they are.
     pub(crate) fn render_rail(&mut self, cx: &mut Context<Self>) -> Div {
-        // The count of Tasks needs them, and the sidebar, which reads
-        // them as it is drawn, may be hidden.
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.list_issues(cx));
         let theme = theme();
         let entries = self.rail(cx);
         let (views, toggles): (Vec<_>, Vec<_>) = entries
@@ -192,7 +181,6 @@ fn rail_button(entry: &RailEntry, view: bool) -> Stateful<Div> {
         RailButton::Explorer => "show-explorer",
         RailButton::Git => "show-git",
         RailButton::Search => "show-search",
-        RailButton::Tasks => "show-issues",
         RailButton::Sessions => "toggle-sessions",
         RailButton::Editor => "toggle-editor",
         RailButton::Terminal => "toggle-terminal",
@@ -279,7 +267,7 @@ fn hint(shown: bool, part: &str, mac: &str, other: &str) -> String {
 }
 
 /// What is said of a button while the mouse rests on it.
-struct Hint(SharedString);
+pub(crate) struct Hint(pub(crate) SharedString);
 
 impl Render for Hint {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {

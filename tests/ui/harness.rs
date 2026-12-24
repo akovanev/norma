@@ -36,6 +36,9 @@ pub struct Ui {
     pub temp: PathBuf,
     /// Prefix of the screenshots this scenario saves.
     name: &'static str,
+    /// Where the list of tasks in the left panel began in the last frame
+    /// (`Workspace::tasks_top`), for [`Ui::task_row_y`].
+    tasks_top: f32,
 }
 
 impl Ui {
@@ -87,7 +90,7 @@ impl Ui {
                         workspace
                             .assistant()
                             .update(cx, |assistant, cx| assistant.hide(window, cx));
-                        workspace.toggle_sessions(cx);
+                        workspace.toggle_sessions(window, cx);
                         // As wide as it was drawn when those scenarios
                         // were written; `assistant::parts` sees the width
                         // it starts at.
@@ -114,6 +117,7 @@ impl Ui {
             target: window.into(),
             temp,
             name,
+            tasks_top: 0.,
         }
     }
 
@@ -217,7 +221,47 @@ impl Ui {
             assert_ne!(self.target, self.window.into(), "the main window is gone");
             self.aim_at_main();
             self.draw();
+            return;
         }
+        if let Ok(top) = self.cx.update_window(self.window.into(), |_, window, cx| {
+            let workspace = window.root::<Workspace>().unwrap().unwrap();
+            workspace.read(cx).tasks_top()
+        }) {
+            self.tasks_top = top;
+        }
+    }
+
+    /// Where the list of tasks in the left panel begins, as last drawn.
+    pub fn tasks_top(&self) -> f32 {
+        self.tasks_top
+    }
+
+    /// Vertical centre of the row of tasks at `index`, unscrolled, as last
+    /// drawn: under the head of the left panel, which is taller while a
+    /// project's chips are there.
+    pub fn task_row_y(&self, index: usize) -> f32 {
+        layout::issue_row_center_y(index, self.tasks_top)
+    }
+
+    /// Shows the tasks in the left panel: the sessions shown, if hidden,
+    /// and Tasks clicked on the switch; and hides the sidebar at the
+    /// right, so the editor is about as wide as it was when the tasks were
+    /// a view of the sidebar.
+    pub fn show_tasks(&mut self) {
+        if !self.workspace(|workspace, _, _| workspace.sessions_are_open()) {
+            self.workspace(|workspace, window, cx| workspace.toggle_sessions(window, cx));
+        }
+        if self.workspace(|workspace, _, _| workspace.sidebar_is_open()) {
+            self.workspace(|workspace, window, cx| workspace.toggle_sidebar(window, cx));
+        }
+        let (x, y) = self
+            .workspace(|workspace, _, _| workspace.project_spot("list-tasks"))
+            .expect("the switch is drawn");
+        self.click(x, y);
+        assert_eq!(
+            self.workspace(|workspace, _, _| workspace.left_list()),
+            norma::ui::tasks_pane::LeftList::Tasks
+        );
     }
 
     /// From now on the mouse, the keys and the screenshots are for the
@@ -1029,6 +1073,11 @@ pub const SIDEBAR_LEFT: f32 = SIDEBAR_RIGHT - layout::SIDEBAR_WIDTH;
 /// [`Ui::new`], once shown: all the room the text, the sidebar and the
 /// rail leave.
 pub const ASSISTANT_WIDTH: f32 = SIDEBAR_LEFT - 220.;
+/// Left and right edges of the list of tasks in the left panel, as wide
+/// as the sessions start: from the window's left edge to the line at the
+/// panel's right.
+pub const TASKS_LEFT: f32 = 0.;
+pub const TASKS_RIGHT: f32 = layout::SESSIONS_WIDTH - 1.;
 /// Left and right edges of the editor with the assistant hidden, as
 /// `Ui::new` leaves it, and the sidebar as wide as it starts.
 pub const EDITOR_LEFT: f32 = 0.;

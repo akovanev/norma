@@ -1,6 +1,8 @@
 //! The sidebar, left of the rail at the window's right edge: the tree of
 //! open folders, or another of its views, which the rail's buttons choose
-//! (`sides.rs`). What its context menu does is in `tree_actions`.
+//! (`sides.rs`). What its context menu does is in `tree_actions`. It also
+//! keeps the tasks (`issues_view`), which the workspace draws in the left
+//! panel, under the switch `Chats | Tasks` (`tasks_pane.rs`).
 
 use std::{
     io,
@@ -39,6 +41,9 @@ pub enum SidebarEvent {
     /// The keyboard is given back to the text (Escape in Find in Files):
     /// the workspace knows which text is in view.
     KeyboardLeft,
+    /// A new chat is to be started from the task with this id (its menu,
+    /// or Chat in its tab's head).
+    ChatFromTask(String),
 }
 
 /// What the sidebar can show.
@@ -50,8 +55,6 @@ pub enum SidebarView {
     Git,
     /// Text looked for in every file of the open folders.
     Search,
-    /// The issues of what is open.
-    Issues,
 }
 
 pub struct Sidebar {
@@ -142,6 +145,35 @@ impl Sidebar {
 
     pub fn close_context_menu(&mut self, cx: &mut Context<Self>) {
         if self.context_menu.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    /// Closes the context menu if it is one of the sidebar's own views
+    /// (not of the tasks, which are drawn in the left panel).
+    pub fn close_tree_menu(&mut self, cx: &mut Context<Self>) {
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| !menu.is_of_issues())
+        {
+            self.context_menu = None;
+            cx.notify();
+        }
+    }
+
+    /// Closes what of the tasks is open over the left panel: a menu of
+    /// theirs and the field of a title. When the panel stops showing them.
+    pub fn close_tasks_menu(&mut self, cx: &mut Context<Self>) {
+        if self
+            .context_menu
+            .as_ref()
+            .is_some_and(|menu| menu.is_of_issues())
+        {
+            self.context_menu = None;
+            cx.notify();
+        }
+        if self.issues.input.take().is_some() {
             cx.notify();
         }
     }
@@ -371,8 +403,8 @@ impl Sidebar {
     /// Shows the folders, what git says of them, or another of the views.
     pub fn show(&mut self, view: SidebarView, cx: &mut Context<Self>) {
         self.view = view;
-        self.context_menu = None;
-        self.issues.input = None;
+        // A menu of the tasks is the left panel's, which stays.
+        self.close_tree_menu(cx);
         cx.notify();
     }
 
@@ -515,12 +547,12 @@ impl Render for DraggedPreview {
 
 impl Render for Sidebar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        // The count on the rail's button needs them.
-        self.list_issues(cx);
-        // The menu is drawn over the whole window, at the mouse.
+        // The menu is drawn over the whole window, at the mouse. One of
+        // the tasks is drawn with them, in the left panel (`tasks_pane`).
         let menu = self
             .context_menu
             .as_ref()
+            .filter(|menu| !menu.is_of_issues())
             .map(|menu| self.render_context_menu(menu, cx));
         let theme = theme();
         div()
@@ -537,7 +569,6 @@ impl Render for Sidebar {
                 SidebarView::Explorer => self.render_tree(cx),
                 SidebarView::Git => self.render_git(window, cx),
                 SidebarView::Search => self.render_search(window, cx),
-                SidebarView::Issues => self.render_issues(window, cx),
             })
             .children(menu)
     }

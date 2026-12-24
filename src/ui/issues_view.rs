@@ -1,6 +1,8 @@
-//! The sidebar's fourth view: the tasks of what is open (the workspace
-//! file, or the set of folders), listed those with something left to do
-//! first. They are issues in the code (`model::issues`, `Issue`), tasks on
+//! The tasks of what is open (the project, or No project), listed those
+//! with something left to do first. Kept by the sidebar's entity, they are
+//! drawn by the workspace in the left panel, under the switch `Chats |
+//! Tasks` (`tasks_pane.rs`), with the sidebar's listeners, at the size of
+//! the sessions' text (`sessions_text`, `sessions_height`). They are issues in the code (`model::issues`, `Issue`), tasks on
 //! screen. A new one is typed in a field over the list; a click on the mark
 //! at the left of a row moves it to its next status; a right click opens
 //! the sidebar's context menu with the statuses, Move to, Rename and
@@ -25,7 +27,7 @@
 //! A task's menu ends with New Subtask…; a subtask's has its statuses,
 //! Rename and Delete only. A subtask goes where its task goes: moved with
 //! it (never alone, nor dragged), deleted with it. The count on the
-//! rail's button is of tasks, not subtasks.
+//! switch's Tasks is of tasks, not subtasks.
 //!
 //! How they are kept is in the model (`model::issues`): in the app's own
 //! folder, one folder of them for each `session::Key`. Reading, writing
@@ -62,14 +64,14 @@ use gpui::{
 };
 
 use super::{
-    icons::{CHEVRON_DOWN, CHEVRON_RIGHT, NEW_EPIC, PLUS, SOURCE_CONTROL, icon},
+    icons::{CHAT, CHEVRON_DOWN, CHEVRON_RIGHT, NEW_EPIC, PLUS, SOURCE_CONTROL, icon},
     layout::{
         ISSUE_FOLD_RIGHT, ISSUE_INDENT, ISSUE_MARK_LEFT, ISSUE_MARK_WIDTH, ISSUES_SORT_GAP,
-        ISSUES_SORT_WIDTH, SIDEBAR_HEADER_HEIGHT, TREE_BUTTON_SIZE, TREE_BUTTONS_RIGHT,
+        ISSUES_SORT_WIDTH, TASKS_HEADER_HEIGHT, TREE_BUTTON_SIZE, TREE_BUTTONS_RIGHT,
         issue_row_height,
     },
-    settings::{explorer_height, explorer_text},
-    sidebar::{DraggedPreview, Sidebar},
+    settings::{sessions_height, sessions_text},
+    sidebar::{DraggedPreview, Sidebar, SidebarEvent},
     theme::theme,
     tree_actions::{ContextMenu, TreeCommand},
 };
@@ -207,6 +209,12 @@ pub(crate) struct Issues {
     opened: HashSet<String>,
     /// The rows of the list, as `lay_out` last made them.
     rows: Vec<IssueRow>,
+    /// Counts the times the rows were made again: what the workspace tells
+    /// the assistant of the tasks is told again when it moves.
+    revision: u64,
+    /// The tasks some chat is linked to, by id, as the workspace last said:
+    /// each has a mark in its row.
+    with_chats: HashSet<String>,
     /// The title being typed, if any.
     pub(crate) input: Option<IssueInput>,
     pub(crate) focus: FocusHandle,
@@ -243,6 +251,8 @@ impl Issues {
             shut: HashSet::new(),
             opened: HashSet::new(),
             rows: Vec::new(),
+            revision: 0,
+            with_chats: HashSet::new(),
             input: None,
             focus,
             error: None,
@@ -293,6 +303,7 @@ impl Issues {
     /// Makes the rows again from the issues, the epics, their order,
     /// whether the archived are shown and which epics are shut.
     fn lay_out(&mut self) {
+        self.revision += 1;
         let groups = issues::grouped(&self.list, &self.epics, self.sort, self.show_archived);
         let any_epic = groups.iter().any(|group| group.epic.is_some());
         let mut rows = Vec::new();
@@ -415,6 +426,12 @@ impl Sidebar {
         issues.known = issues.store.is_none();
         self.forget_threads();
         cx.notify();
+    }
+
+    /// Where the issues are kept, if anywhere: for a project that takes
+    /// over what was kept before there were projects.
+    pub(crate) fn issues_store(&self) -> Option<Arc<issues::Store>> {
+        self.issues.store.clone()
     }
 
     /// What is open is `key` now. Entered afresh (after `leave_issues`),
@@ -657,6 +674,9 @@ impl Sidebar {
                             issue.status.label(),
                             issue.title
                         );
+                        if issues.with_chats.contains(id) {
+                            line.push_str(" (chats)");
+                        }
                         if self.on_branch_of(issue) {
                             line.push_str(" (on branch)");
                         }
@@ -670,11 +690,16 @@ impl Sidebar {
                 },
                 IssueRow::Subtask { id, nested } => match issues.get(id) {
                     Some(issue) => format!(
-                        "{}  #{} [{}] {}{}",
+                        "{}  #{} [{}] {}{}{}",
                         if *nested { "  " } else { "" },
                         issue.number,
                         issue.status.label(),
                         issue.title,
+                        if issues.with_chats.contains(id) {
+                            " (chats)"
+                        } else {
+                            ""
+                        },
                         if self.on_branch_of(issue) {
                             " (on branch)"
                         } else {
@@ -1219,6 +1244,7 @@ impl Sidebar {
         let (id, part, text, kept) = match request {
             IssueRequest::Advance(id) => return self.advance_issue(id, cx),
             IssueRequest::Open(id) => return self.reveal_issue(id, cx),
+            IssueRequest::Chat(id) => return self.chat_from_task(id, cx),
             IssueRequest::Closed(id) => return self.thread_closed(id, cx),
             IssueRequest::DeleteEntry { id, entry } => return self.delete_entry(id, entry, cx),
             IssueRequest::UseBranch(id) => return self.use_current_branch(id, cx),
@@ -1339,6 +1365,47 @@ impl Sidebar {
         }
         self.open_issue(id, cx);
         cx.notify();
+    }
+
+    /// A new chat is to be started from the task `id`: the workspace
+    /// hands it to the assistant.
+    fn chat_from_task(&mut self, id: &str, cx: &mut Context<Self>) {
+        if self.issues.get(id).is_some() {
+            cx.emit(SidebarEvent::ChatFromTask(id.to_string()));
+        }
+    }
+
+    /// What the assistant is told of the tasks, by id, while they are
+    /// known; `None` while they are not.
+    pub fn task_briefs(&self) -> Option<HashMap<String, issues::Brief>> {
+        let issues = &self.issues;
+        (issues.known && issues.key.is_some()).then(|| {
+            issues
+                .list
+                .iter()
+                .map(|issue| (issue.id.clone(), issues::Brief::of(issue)))
+                .collect()
+        })
+    }
+
+    /// Whether [`Self::task_briefs`] gives them.
+    pub fn task_briefs_known(&self) -> bool {
+        self.issues.known && self.issues.key.is_some()
+    }
+
+    /// Counts the times the tasks were laid out again, which moves
+    /// whenever they change.
+    pub fn issues_revision(&self) -> u64 {
+        self.issues.revision
+    }
+
+    /// The tasks some chat is linked to, as the assistant says them: drawn
+    /// again only when that changed.
+    pub fn set_tasks_with_chats(&mut self, tasks: HashSet<String>, cx: &mut Context<Self>) {
+        if self.issues.with_chats != tasks {
+            self.issues.with_chats = tasks;
+            cx.notify();
+        }
     }
 
     /// Puts `issue` in the list in place of the one with its id, or as a
@@ -1501,7 +1568,14 @@ impl Sidebar {
                 .iter()
                 .map(|status| Some(TreeCommand::IssueStatus(*status)))
                 .collect();
-            items.extend([None, Some(TreeCommand::Rename), Some(TreeCommand::Delete)]);
+            // New Chat from Task last, so the items above stay put.
+            items.extend([
+                None,
+                Some(TreeCommand::Rename),
+                Some(TreeCommand::Delete),
+                None,
+                Some(TreeCommand::ChatFromTask),
+            ]);
             self.issues.selected = Some(id.to_string());
             self.issues.selected_epic = None;
             self.context_menu = Some(ContextMenu {
@@ -1535,13 +1609,15 @@ impl Sidebar {
                 items.push(Some(TreeCommand::MoveToNoEpic));
             }
         }
-        // New Subtask last, so that the items above stay where they were.
+        // New Subtask and New Chat from Task last, so that the items above
+        // stay where they were.
         items.extend([
             None,
             Some(TreeCommand::Rename),
             Some(TreeCommand::Delete),
             None,
             Some(TreeCommand::NewSubtask),
+            Some(TreeCommand::ChatFromTask),
         ]);
         self.context_menu = Some(ContextMenu {
             position,
@@ -1649,6 +1725,7 @@ impl Sidebar {
             {
                 self.ask_for_title(IssueFor::NewSubtask(id), "", window, cx)
             }
+            TreeCommand::ChatFromTask => self.chat_from_task(&id, cx),
             _ => {}
         }
     }
@@ -1735,16 +1812,17 @@ impl Sidebar {
             }))
             .child(SharedString::from(sort_label))
             .child(icon(CHEVRON_DOWN, theme.text_muted));
+        // The switch over it says Tasks: this row has only its buttons.
         let header = div()
-            .h(px(SIDEBAR_HEADER_HEIGHT))
+            .h(px(TASKS_HEADER_HEIGHT))
             .flex_none()
             .pl_3()
             .pr(px(TREE_BUTTONS_RIGHT))
             .flex()
             .items_center()
-            .text_size(explorer_text(11.))
+            .text_size(sessions_text(11.))
             .text_color(theme.text_muted)
-            .child(div().flex_1().min_w_0().truncate().child("TASKS"))
+            .child(div().flex_1())
             // Where `layout::issues_sort_center`, `issues_new_epic_center`
             // and `issues_add_center` say they are.
             .child(sort)
@@ -1766,7 +1844,7 @@ impl Sidebar {
                 div()
                     .px_3()
                     .pb_1()
-                    .text_size(explorer_text(11.))
+                    .text_size(sessions_text(11.))
                     .text_color(theme.error)
                     .child(SharedString::from(error.clone()))
             }));
@@ -1908,7 +1986,7 @@ impl Sidebar {
             .children((total > 0).then(|| {
                 div()
                     .flex_none()
-                    .text_size(explorer_text(11.))
+                    .text_size(sessions_text(11.))
                     .text_color(theme.text_muted)
                     .child(SharedString::from(format!("{over}/{total}")))
             }))
@@ -2001,7 +2079,7 @@ impl Sidebar {
                         }))
                         .child(
                             div()
-                                .text_size(explorer_text(11.))
+                                .text_size(sessions_text(11.))
                                 .text_color(theme.text_muted)
                                 .child(SharedString::from(format!("{over}/{total}"))),
                         )
@@ -2081,6 +2159,10 @@ impl Sidebar {
                     .truncate()
                     .child(SharedString::from(issue.title.clone())),
             )
+            // A task some chat was started from.
+            .when(self.issues.with_chats.contains(&issue.id), |row| {
+                row.child(icon(CHAT, theme.text_muted).size(px(12.)))
+            })
             // The task whose branch is checked out: the one being worked
             // on.
             .when(self.on_branch_of(issue), |row| {
@@ -2138,7 +2220,7 @@ impl Sidebar {
             .child(
                 div()
                     .truncate()
-                    .text_size(explorer_text(11.))
+                    .text_size(sessions_text(11.))
                     .text_color(theme.text_muted)
                     .child(label),
             )
@@ -2169,7 +2251,7 @@ impl Sidebar {
                         this.issues.input = None;
                         cx.notify();
                     }))
-                    .h(px(explorer_height(24.)))
+                    .h(px(sessions_height(24.)))
                     .px_1()
                     .flex()
                     .items_center()
@@ -2188,7 +2270,7 @@ impl Sidebar {
                         div()
                             .flex_none()
                             .w(px(1.))
-                            .h(px(explorer_height(14.)))
+                            .h(px(sessions_height(14.)))
                             .bg(theme.text)
                     }))
                     .child(
@@ -2200,7 +2282,7 @@ impl Sidebar {
             )
             .child(
                 div()
-                    .text_size(explorer_text(11.))
+                    .text_size(sessions_text(11.))
                     .text_color(theme.text_muted)
                     .child("Enter to confirm, Esc to cancel"),
             )

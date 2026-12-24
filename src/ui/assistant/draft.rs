@@ -150,7 +150,7 @@ impl AssistantPanel {
             return Some("Nothing was said yet to draft a task from.".to_string());
         }
         if self.key.is_none() {
-            return Some("Open a folder first: tasks are kept for what is open.".to_string());
+            return Some("The tasks are not known yet: try again in a moment.".to_string());
         }
         if chat
             .draft

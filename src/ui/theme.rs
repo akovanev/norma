@@ -6,7 +6,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use gpui::{Hsla, rgb};
+use gpui::{Hsla, hsla, rgb};
 
 use crate::model::{file_icon::FileIcon, openapi::Method, syntax::TokenKind};
 
@@ -58,6 +58,8 @@ pub(crate) struct Theme {
     /// two texts are compared.
     pub diff_added: Hsla,
     pub diff_removed: Hsla,
+    /// Over the window under a popup (Setup): the parts under it dimmed.
+    pub cover: Hsla,
     /// The methods of an API's operations, in a preview of its spec: GET,
     /// POST, PUT, DELETE, PATCH, and the others (`method_color`).
     methods: [u32; 6],
@@ -119,6 +121,7 @@ static DARK: LazyLock<Theme> = LazyLock::new(|| Theme {
     lines_deleted: rgb(0xf85149).into(),
     diff_added: rgb(0x26392b).into(),
     diff_removed: rgb(0x4b1f1f).into(),
+    cover: hsla(0., 0., 0., 0.45),
     methods: [0x61affe, 0x49cc90, 0xfca130, 0xf93e3e, 0x50e3c2, 0xb38bf5],
     ansi: [
         0x000000, 0xcd3131, 0x0dbc79, 0xe5e510, 0x2472c8, 0xbc3fbc, 0x11a8cd, 0xe5e5e5, 0x666666,
@@ -176,6 +179,7 @@ static LIGHT: LazyLock<Theme> = LazyLock::new(|| Theme {
     lines_deleted: rgb(0xd1242f).into(),
     diff_added: rgb(0xdcefd9).into(),
     diff_removed: rgb(0xfad7d4).into(),
+    cover: hsla(0., 0., 0., 0.25),
     methods: [0x0b62c4, 0x13804b, 0xa85c00, 0xc4262e, 0x0d7a6f, 0x7a3fc4],
     // Darker than the usual ones where those would not show on white.
     ansi: [

@@ -318,6 +318,89 @@ fn a_project_is_found_by_its_folders_and_by_its_workspace_file() {
 }
 
 #[test]
+fn folders_opened_are_the_project_of_those_folders_or_a_new_one() {
+    let mut projects = Projects::default();
+    assert_eq!(projects.for_folders(&[], 1), None);
+    assert!(projects.is_empty());
+    let app = projects
+        .for_folders(&paths(&["/work/app", "/work/docs"]), 10)
+        .unwrap();
+    let project = projects.get(&app).unwrap();
+    assert_eq!(project.name, "app");
+    assert_eq!(project.folders, paths(&["/work/app", "/work/docs"]));
+    assert_eq!((project.created, project.opened), (10, 10));
+    assert!(!project.adopted);
+    // The same folders in another order are the same project, opened
+    // again.
+    let again = projects
+        .for_folders(&paths(&["/work/docs", "/work/app", "/work/docs"]), 20)
+        .unwrap();
+    assert_eq!(again, app);
+    assert_eq!(projects.all().len(), 1);
+    assert_eq!(projects.get(&app).unwrap().opened, 20);
+    // A part of them is another project, named apart.
+    let alone = projects.for_folders(&paths(&["/x/app"]), 30).unwrap();
+    assert_ne!(alone, app);
+    assert_eq!(projects.get(&alone).unwrap().name, "app 2");
+    assert_eq!(projects.all()[0].id, alone);
+    // A folder attached later is found with the project's own.
+    assert!(projects.attach(&alone, "/x/lib"));
+    assert_eq!(
+        projects.for_folders(&paths(&["/x/lib", "/x/app"]), 40),
+        Some(alone)
+    );
+}
+
+#[test]
+fn a_workspace_file_opened_is_its_project_with_the_folders_it_lists() {
+    let mut projects = Projects::default();
+    let file = PathBuf::from("/work/team.norma-workspace");
+    let team = projects.for_workspace_file(&file, &paths(&["/work/b", "/work/a"]), 10);
+    let project = projects.get(&team).unwrap();
+    assert_eq!(project.name, "team");
+    assert_eq!(project.workspace_file.as_deref(), Some(file.as_path()));
+    assert_eq!(project.folders, paths(&["/work/a", "/work/b"]));
+    // Opened again, the file says what its folders are now.
+    let again = projects.for_workspace_file(&file, &paths(&["/work/c"]), 20);
+    assert_eq!(again, team);
+    let project = projects.get(&team).unwrap();
+    assert_eq!(project.folders, paths(&["/work/c"]));
+    assert_eq!(project.opened, 20);
+    // Another file of the same name is another project.
+    let other = projects.for_workspace_file(Path::new("/x/team.norma-workspace"), &[], 30);
+    assert_eq!(projects.get(&other).unwrap().name, "team 2");
+    // A project saved as a file is found by it.
+    let app = projects.for_folders(&paths(&["/work/app"]), 40).unwrap();
+    let saved = PathBuf::from("/work/app.norma-workspace");
+    assert!(projects.set_workspace_file(&app, Some(saved.clone())));
+    assert!(!projects.set_workspace_file(&app, Some(saved.clone())));
+    assert_eq!(
+        projects.for_workspace_file(&saved, &paths(&["/work/app"]), 50),
+        app
+    );
+}
+
+#[test]
+fn only_a_project_that_has_not_taken_over_adopts() {
+    let mut projects = Projects::default();
+    let app = projects.for_folders(&paths(&["/work/app"]), 10).unwrap();
+    let project = projects.get(&app).unwrap().clone();
+    assert_eq!(
+        to_adopt(&project),
+        Some((
+            Key::of(None, &paths(&["/work/app"])).unwrap(),
+            Key::project(&app)
+        ))
+    );
+    projects.set_adopted(&app, true);
+    assert_eq!(to_adopt(projects.get(&app).unwrap()), None);
+    // With neither folders nor a file there was nothing before.
+    let empty = projects.add("empty", &[], None, 20).unwrap();
+    assert_eq!(to_adopt(projects.get(&empty).unwrap()), None);
+    assert!(now_millis() > 1_700_000_000_000);
+}
+
+#[test]
 fn a_new_project_is_named_after_its_folder() {
     let mut projects = Projects::default();
     assert_eq!(projects.name_for("/work/norma"), "norma");

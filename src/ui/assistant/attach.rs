@@ -1,10 +1,13 @@
 //! Files given to the assistant with a message.
 //!
 //! - A file typed after `@` (`@src/ma`): a menu over the message, as the
-//!   commands' is, of the open folder's files it could be, best first
-//!   (`model::mention`). Up and Down choose, Tab and Enter put `@path` in
-//!   the message, Escape puts it away until the message changes. The path
-//!   stays in the text, as Claude Code reads it in its own prompt.
+//!   commands' is, of the files of all the project's folders it could
+//!   be, best first (`model::mention`), labelled from their folder's name
+//!   when there are several. Up and Down choose, Tab and Enter put `@path`
+//!   in the message (`mention::complete_file`: from the conversation's
+//!   folder on when the file is in it, else in full, never the label),
+//!   Escape puts it away until the message changes. The path stays in the
+//!   text, as Claude Code reads it in its own prompt.
 //! - Files, folders and lines attached (dragged from the tree, or taken
 //!   from the editor): chips over the message, each with a mark that
 //!   takes it away, sent as a list after what was typed
@@ -15,7 +18,7 @@
 //!
 //! The menu is read from the message and its caret as it is drawn, never
 //! kept open or shut. The files are listed on a background thread once
-//! for the folder, and matched on one at each change of what is typed,
+//! for the project's folders, and matched on one at each change of what is typed,
 //! the newest winning.
 
 use std::{ops::Range, path::PathBuf, sync::Arc};
@@ -40,8 +43,8 @@ pub const MENTION_ROWS: usize = 8;
 /// What the panel keeps of the menu of files.
 #[derive(Default)]
 pub(super) struct Mentions {
-    /// The folder the files were listed for, and them, once read.
-    folder: Option<PathBuf>,
+    /// The folders the files were listed for, and them, once read.
+    folders: Vec<PathBuf>,
     listed: Option<Arc<Vec<Listed>>>,
     listing: Option<Task<()>>,
     /// What was typed the files found are for, and them.
@@ -71,7 +74,7 @@ impl AssistantPanel {
     /// The name being typed after `@` in the message of `chat`, and where,
     /// while the menu of files may be open there.
     fn mention_typed<'a>(&self, chat: &'a Chat) -> Option<(&'a str, Range<usize>)> {
-        if chat.agent_of.is_some() || self.folder.is_none() {
+        if chat.agent_of.is_some() || self.project_folders().is_empty() {
             return None;
         }
         let message = &chat.message;
@@ -143,18 +146,17 @@ impl AssistantPanel {
         else {
             return;
         };
-        if self.mentions.folder != self.folder {
+        let folders = self.project_folders();
+        if self.mentions.folders != folders {
             self.mentions = Mentions {
-                folder: self.folder.clone(),
+                folders: folders.clone(),
                 scroll: self.mentions.scroll.clone(),
                 ..Mentions::default()
             };
         }
         let Some(listed) = self.mentions.listed.clone() else {
-            if self.mentions.listing.is_none()
-                && let Some(folder) = self.folder.clone()
-            {
-                let reading = cx.background_spawn(async move { file_list::list(&[folder]) });
+            if self.mentions.listing.is_none() && !folders.is_empty() {
+                let reading = cx.background_spawn(async move { file_list::list(&folders) });
                 self.mentions.listing = Some(cx.spawn(async move |this, cx| {
                     let files = reading.await;
                     this.update(cx, |this, cx| {
@@ -234,7 +236,11 @@ impl AssistantPanel {
         let Some(file) = found.get(row.unwrap_or(chosen)) else {
             return;
         };
-        let (text, caret) = mention::complete(chat.message.text(), at, &file.label);
+        let folder = self.folder_of(chat);
+        let (text, caret) =
+            mention::complete_file(chat.message.text(), at, file, folder.as_deref());
+        // What is written is from that folder on, so it is the chat's.
+        self.pin_folder();
         self.edit(cx, |message| {
             // Through `replace`, so that Undo takes it back.
             let all = 0..message.text().len();
@@ -384,7 +390,12 @@ impl AssistantPanel {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> bool {
-        let Some(chat) = self.shown_mut().filter(|chat| chat.agent_of.is_none()) else {
+        if self.shown().is_none_or(|chat| chat.agent_of.is_some()) {
+            return false;
+        }
+        // Its label is from the chat's folder on, so that is the chat's.
+        self.pin_folder();
+        let Some(chat) = self.shown_mut() else {
             return false;
         };
         chat.refused = None;
@@ -408,8 +419,9 @@ impl AssistantPanel {
         self.attach_file(attachment, window, cx);
     }
 
-    /// What `path` is attached as: named from the open folder on, with
-    /// `/`, or in full when it is outside it.
+    /// What `path` is attached as: named from the folder the
+    /// conversation shown works in on, with `/`, or in full when it is
+    /// outside it.
     pub fn attachment_of(
         &self,
         path: PathBuf,
@@ -417,19 +429,11 @@ impl AssistantPanel {
         lines: Option<(usize, usize)>,
         name: Option<String>,
     ) -> Attachment {
-        let label = self
-            .folder
-            .as_ref()
-            .and_then(|root| path.strip_prefix(root).ok())
-            .filter(|inside| !inside.as_os_str().is_empty())
-            .map(|inside| {
-                inside
-                    .components()
-                    .map(|part| part.as_os_str().to_string_lossy())
-                    .collect::<Vec<_>>()
-                    .join("/")
-            })
-            .unwrap_or_else(|| path.to_string_lossy().into_owned());
+        let root = self
+            .shown()
+            .and_then(|chat| self.folder_of(chat))
+            .or_else(|| self.folder.clone());
+        let label = label_of(&path, root.as_deref());
         Attachment {
             path,
             label,
@@ -505,4 +509,19 @@ impl AssistantPanel {
                 .into_any_element(),
         )
     }
+}
+
+/// How `path` is named to the model: from `root` on, with `/`, or in full
+/// when it is outside it.
+pub(super) fn label_of(path: &std::path::Path, root: Option<&std::path::Path>) -> String {
+    root.and_then(|root| path.strip_prefix(root).ok())
+        .filter(|inside| !inside.as_os_str().is_empty())
+        .map(|inside| {
+            inside
+                .components()
+                .map(|part| part.as_os_str().to_string_lossy())
+                .collect::<Vec<_>>()
+                .join("/")
+        })
+        .unwrap_or_else(|| path.to_string_lossy().into_owned())
 }

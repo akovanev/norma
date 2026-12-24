@@ -40,7 +40,7 @@ pub fn conversation_factor() -> f32 {
     font_size() / DEFAULT_FONT_SIZE as f32
 }
 
-/// A text of the sheets (ORCHESTRATION, MCP SERVERS, PROFILE) and of the
+/// A text of the sheets (Setup's MCP Servers, Orchestration, Profile) and of the
 /// welcome that is `size` pixels at the default size of the code font and
 /// 100%: the size of the conversation's own text (the code font's, zoomed)
 /// plus how far `size` is from the default 13, so the main text (13) is the

@@ -11,11 +11,13 @@
 
 mod agents;
 mod attach;
+mod closing;
 mod commands;
 pub(crate) mod composer;
 mod draft;
 mod effort;
 pub mod export;
+mod folder;
 mod history;
 mod markdown;
 mod orchestration;
@@ -27,9 +29,13 @@ mod said_menu;
 mod search;
 pub(crate) mod selection;
 mod servers;
+mod setup;
 mod subagents;
 mod tab_menu;
+mod task_link;
 mod usage;
+
+pub(crate) use plan::card_button;
 
 use std::{
     cell::RefCell,
@@ -51,27 +57,30 @@ use gpui::{
 
 pub use self::agents::{
     AGENT_ROW_HEIGHT, AGENTS_BOTTOM, AGENTS_BOTTOM_PADDING, AGENTS_HEADING_HEIGHT,
-    ENTRY_LINE_HEIGHT,
 };
 pub use self::commands::COMMAND_ROWS;
+pub use self::folder::FOLDER_ROW_HEIGHT;
 pub use self::history::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
 pub use self::orchestration::{
     AGENTS_TOGGLE_WIDTH, AT_ONCE_BUTTON_WIDTH, AT_ONCE_COUNT_WIDTH, AT_ONCE_HEADING_HEIGHT,
     AT_ONCE_ROW_HEIGHT, CLAUDE_AGENT_ROW_HEIGHT, MINUTES_WIDTH, ORCHESTRATION_COLUMNS_HEIGHT,
-    ORCHESTRATION_ENTRY_HEIGHT, ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT,
-    RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH, SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH,
-    WORK_ROW_HEIGHT,
+    ORCHESTRATION_HEAD_HEIGHT, ORCHESTRATION_INTRO_HEIGHT, RESET_ROW_HEIGHT, SIDE_SWITCH_WIDTH,
+    SheetSide, WORK_BUTTON_GAP, WORK_BUTTON_WIDTH, WORK_ROW_HEIGHT,
 };
 pub use self::profile::{
-    PROFILE_ENTRY_HEIGHT, PROFILE_HEAD_HEIGHT, PROFILE_INTRO_HEIGHT, PROFILE_LINE_HEIGHT,
-    PROFILE_ROW_HEIGHT, ProfileRow, Standing,
+    PROFILE_HEAD_HEIGHT, PROFILE_INTRO_HEIGHT, PROFILE_ROW_HEIGHT, ProfileRow, Standing,
 };
 pub use self::said_menu::TaskChoice;
 pub use self::servers::{
-    SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ABOUT_HEIGHT, SERVERS_ENTRY_HEIGHT,
-    SERVERS_SAID_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
+    SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ABOUT_HEIGHT, SERVERS_SAID_HEIGHT,
+    SIGN_IN_POLL, SIGN_IN_TIMEOUT,
+};
+pub use self::setup::{
+    SETUP_ENTRY_HEIGHT, SETUP_LINE_HEIGHT, SETUP_SECTION_HEIGHT, SetupSection, setup_content,
+    setup_section_center,
 };
 pub use self::tab_menu::TabCommand;
+pub use self::task_link::TASK_REMOVED;
 use self::{
     commands::Suggesting,
     composer::{Input, Layout},
@@ -204,6 +213,9 @@ pub enum AssistantEvent {
         author: String,
         draft: crate::model::issues::Draft,
     },
+    /// The task with this id, which a chat is linked to, is to be shown
+    /// in its tab (`task_link.rs`).
+    ShowTask(String),
 }
 
 /// What the orchestrator is called where a model is named: Norma's own,
@@ -369,6 +381,13 @@ struct Chat {
     codex_hint: String,
     /// Hears from the session's threads that there is news.
     _woken: Option<Task<()>>,
+    /// The folder of the project it works in, once chosen or once its
+    /// provider was started (`folder.rs`); until then the default one.
+    folder: Option<PathBuf>,
+    /// The folder its provider was started in, while it runs.
+    started_in: Option<PathBuf>,
+    /// The task it was started from, while it is linked (`task_link.rs`).
+    task: Option<task_link::TaskLink>,
     /// What the conversation can be gone on with if its program ends.
     resume: Option<String>,
     /// Its provider was started to go on with `resume`, and has not said
@@ -463,6 +482,8 @@ enum MenuKind {
     Models,
     /// How hard the model is to think (`effort.rs`).
     Effort,
+    /// The folder of the project it works in (`folder.rs`).
+    Folder,
     /// The agents at work in the conversation it was opened in
     /// (`agents.rs`).
     Agents,
@@ -500,8 +521,24 @@ pub struct AssistantPanel {
     /// The panel is shown. Hiding it keeps the conversations going.
     open: bool,
     next_id: u64,
-    /// The folder the providers work in.
+    /// The project's own folder for what is not a conversation's (the
+    /// sheets, `/status`, Allow all): its first folder by name, or No
+    /// project's scratch folder. A conversation works in its own
+    /// (`folder.rs`).
     folder: Option<PathBuf>,
+    /// The project's folders, by name; none in No project.
+    folders: Vec<PathBuf>,
+    /// The file shown in the editor, as the workspace last said: a new
+    /// conversation works in the folder of the project it is in.
+    shown_file: Option<PathBuf>,
+    /// Where the chip of the conversation's folder and the rows of its
+    /// menu were painted last (`folder.rs`), for the test.
+    folder_spots: folder::FolderSpots,
+    /// What the tasks are, by id, as the workspace last said while they
+    /// were known, and where the chip of a chat's task was painted last
+    /// (`task_link.rs`).
+    task_briefs: Option<HashMap<String, crate::model::issues::Brief>>,
+    task_spots: task_link::TaskSpots,
     /// The providers as they are installed may be started. Only `main.rs`
     /// says so: a test never starts the user's own Claude Code.
     installed: bool,
@@ -548,7 +585,7 @@ pub struct AssistantPanel {
     export_menu: Option<export::ExportMenu>,
     /// Keyboard focus of the field a message is typed in.
     focus: FocusHandle,
-    /// The sheet of MCP servers, open over the assistant (`servers.rs`),
+    /// The sheet of MCP servers, open in Setup's popup (`servers.rs`, `setup.rs`),
     /// with the Claude Code it asks, and the keyboard focus of its filter.
     servers: Option<servers::ServersSheet>,
     servers_focus: FocusHandle,
@@ -558,17 +595,19 @@ pub struct AssistantPanel {
     search: Option<search::SearchSheet>,
     search_focus: FocusHandle,
     pending_reveal: Option<search::Reveal>,
-    /// The sheet of the orchestrator's setup, open over the assistant
+    /// The sheet of the orchestrator's setup, open in Setup's popup
     /// (`orchestration.rs`), the keyboard focus it takes, and the setup
     /// with where it is kept.
     orchestration: Option<orchestration::OrchestrationSheet>,
     orchestration_focus: FocusHandle,
-    /// The profile, open over the assistant (`profile.rs`), the keyboard
+    /// The profile, open in Setup's popup (`profile.rs`), the keyboard
     /// focus it takes, and whether the user is signed in to each
     /// provider that has an account, as far as is known: asked of their
     /// programs only where `installed`, or said by a test. Not known is
     /// taken as signed in.
     profile: Option<profile::ProfileSheet>,
+    /// The section of Setup shown last, which its row opens on.
+    setup_last: SetupSection,
     profile_focus: FocusHandle,
     accounts: crate::model::agent::account::Accounts,
     /// The programs are being asked whether they are signed in.
@@ -599,6 +638,10 @@ pub struct AssistantPanel {
     said_spots: said_menu::SaidSpots,
     /// Where the buttons of a plan's card were painted (`plan.rs`).
     plan_buttons: plan::PlanButtons,
+    /// The question asked before tabs of working chats close, and where
+    /// its buttons and the tabs' × were painted (`closing.rs`).
+    closing: Option<closing::Closing>,
+    closing_spots: closing::Spots,
     /// Where the buttons of a draft's card were painted (`draft.rs`), and
     /// how many drafts were asked for, which names each.
     draft_buttons: draft::DraftButtons,
@@ -663,6 +706,11 @@ impl AssistantPanel {
             open: true,
             next_id: 0,
             folder: None,
+            folders: Vec::new(),
+            shown_file: None,
+            folder_spots: folder::FolderSpots::default(),
+            task_briefs: None,
+            task_spots: task_link::TaskSpots::default(),
             installed: false,
             presences: Presences::default(),
             claude_program: None,
@@ -692,6 +740,7 @@ impl AssistantPanel {
             orchestration: None,
             orchestration_focus: cx.focus_handle(),
             profile: None,
+            setup_last: SetupSection::Servers,
             profile_focus: cx.focus_handle(),
             accounts: Default::default(),
             asking_accounts: false,
@@ -705,6 +754,8 @@ impl AssistantPanel {
             task_choices: None,
             said_spots: Default::default(),
             plan_buttons: plan::PlanButtons::default(),
+            closing: None,
+            closing_spots: closing::Spots::default(),
             draft_buttons: draft::DraftButtons::default(),
             next_draft: 0,
             plan_edit_buttons: plan::EditButtons::default(),
@@ -758,6 +809,9 @@ impl AssistantPanel {
             session: None,
             codex_hint: String::new(),
             _woken: None,
+            folder: None,
+            started_in: None,
+            task: None,
             resume: None,
             resuming: false,
             last_said: None,
@@ -1309,7 +1363,7 @@ impl AssistantPanel {
     /// shown in the agent's tab if it has one.
     fn heard_from_agent(&mut self, index: usize, tool: String, event: Event) {
         let parent = self.chats[index].id;
-        let folder = self.folder.clone();
+        let folder = self.folder_of(&self.chats[index]);
         let tab = self.chats.iter_mut().find(|tab| {
             tab.agent_of
                 .as_ref()
@@ -1339,7 +1393,14 @@ impl AssistantPanel {
     /// Why the conversation at `index` can't be gone on with, if it can't.
     fn why_not(&self, index: usize) -> Option<String> {
         let chat = &self.chats[index];
-        if chat.provider.needs_folder() && self.folder.is_none() {
+        // A run works in copies of a project's repository: No project,
+        // whose folder is a scratch one, has none.
+        if chat.provider == Provider::Orchestrator
+            && self.key.as_ref().is_some_and(|key| key.is_no_project())
+        {
+            return Some("The orchestrator works in a project: open a folder first.".to_string());
+        }
+        if chat.provider.needs_folder() && self.folder_of(chat).is_none() {
             return Some(format!(
                 "Open a folder first: {} works in it.",
                 chat.provider.name()
@@ -1427,8 +1488,14 @@ impl AssistantPanel {
                 None => "Picture".into(),
             });
         }
-        // What is attached is told after what was typed, and said so.
+        // What is attached is told after what was typed, and said so; and
+        // before it, the task the chat was started from, once.
         let files = std::mem::take(&mut chat.files);
+        let text = match self.take_task_block(index) {
+            Some(brief) => crate::model::issues::with_task(&text, &brief),
+            None => text,
+        };
+        let chat = &mut self.chats[index];
         let text = crate::model::mention::with_attached(&text, &files);
         // The pictures go to the provider whole; what stays to be shown
         // is the small copy of each.
@@ -1495,11 +1562,23 @@ impl AssistantPanel {
     /// Starts the provider of the conversation at `index`, and hears
     /// from it. Or says why it is not started.
     fn start(&mut self, index: usize, cx: &mut Context<Self>) -> Result<(), &'static str> {
+        // It works in its own folder of the project from now on: the one
+        // chosen, or the default one as it is now, which it keeps.
+        let folder = self.folder_of(&self.chats[index]);
+        if !self.folders.is_empty() {
+            self.chats[index].folder = folder.clone();
+        }
         let chat = &self.chats[index];
         let mut options = Options::new(chat.provider);
         options.model = chat.model.as_ref().map(|model| model.id.clone());
         options.effort = chat.effort.clone();
-        options.folder = self.folder.clone();
+        options.folder = folder.clone();
+        // And may reach the project's other folders, never another's
+        // (each provider leaves out those that are not there). A run's
+        // workers are given none.
+        if chat.provider != Provider::Orchestrator {
+            options.also = self.folders.clone();
+        }
         options.resume = chat.resume.clone();
         options.program = match chat.provider {
             Provider::Codex => self.codex_program.clone(),
@@ -1564,6 +1643,7 @@ impl AssistantPanel {
             chat.resume.is_some() && matches!(chat.provider, Provider::Claude | Provider::Codex);
         chat.session = Some(session);
         chat._woken = Some(woken);
+        chat.started_in = folder;
         // What the providers offer, for routing the run's tasks when it is
         // run: asked now, as the plan is being made.
         if self.chats[index].provider == Provider::Orchestrator {
@@ -1663,7 +1743,7 @@ impl AssistantPanel {
             self.heard_from_agent(index, tool, *event);
             return false;
         }
-        let folder = self.folder.clone();
+        let folder = self.folder_of(&self.chats[index]);
         let chat = &mut self.chats[index];
         // The end of a turn that is over already is the end of nothing,
         // for the agents either.
@@ -1970,7 +2050,10 @@ impl AssistantPanel {
         let Some(folder) = self.folder.clone() else {
             return;
         };
-        self.leave.allow_all(&folder);
+        // Every folder of the project, whichever a conversation works in.
+        for one in self.project_folders() {
+            self.leave.allow_all(&one);
+        }
         // That one is among those answered here.
         for chat in &mut self.chats {
             let waiting: Vec<(usize, String)> = chat
@@ -2009,8 +2092,8 @@ impl AssistantPanel {
 
     /// Tools ask again in the folder, as before Allow all.
     pub fn stop_allowing_all(&mut self, cx: &mut Context<Self>) {
-        if let Some(folder) = &self.folder {
-            self.leave.stop_allowing_all(folder);
+        for folder in self.project_folders() {
+            self.leave.stop_allowing_all(&folder);
         }
         cx.notify();
     }
@@ -2608,14 +2691,12 @@ impl AssistantPanel {
             let shown = index == self.active;
             let id = chat.id;
             let group = SharedString::from(format!("chat-tab-{}", id.0));
-            let close = close_button(("close-chat", id.0).into(), shown, group.clone()).on_click(
-                cx.listener(move |this, _: &ClickEvent, _, cx| {
+            let close = close_button(("close-chat", id.0).into(), shown, group.clone())
+                .on_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                     cx.stop_propagation();
-                    if let Some(index) = this.index_of(id) {
-                        this.close(index, cx);
-                    }
-                }),
-            );
+                    this.request_close(vec![id], event.position(), cx);
+                }))
+                .child(self.close_spot(id));
             tab(("chat-tab", id.0).into(), shown, group)
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     if let Some(index) = this.index_of(id) {
@@ -2676,6 +2757,7 @@ impl AssistantPanel {
             )
             // Drawn over the window, taking no room in the row.
             .children(self.render_export_menu(cx))
+            .children(self.render_closing(cx))
             .child(
                 div()
                     .flex_none()
@@ -2747,7 +2829,7 @@ impl AssistantPanel {
         }
         let about = match chat.provider {
             Provider::Claude => {
-                "Claude Code works in the open folder: it reads and changes files and runs \
+                "Claude Code works in the chat's folder: it reads and changes files and runs \
                  commands, and asks first where your settings say so."
             }
             Provider::Ollama => {
@@ -2755,12 +2837,12 @@ impl AssistantPanel {
                  open folder."
             }
             Provider::Codex => {
-                "Codex works in the open folder: it reads and changes files and runs \
+                "Codex works in the chat's folder: it reads and changes files and runs \
                  commands, and asks first where your settings say so."
             }
             Provider::Orchestrator => {
                 "Norma's orchestrator: what you ask is planned, then done in tasks by the \
-                 models set under ORCHESTRATION, each in a copy of the folder."
+                 models set in Setup → Orchestration, each in a copy of the folder."
             }
         };
         welcome
@@ -3703,6 +3785,9 @@ impl AssistantPanel {
             .children(over)
             .children(deactivated)
             .child(field)
+            // The folder it works in, and the task it was started from,
+            // under the box.
+            .children(self.render_chips(chat, cx))
             .children(below)
     }
 
@@ -3971,11 +4056,8 @@ impl Render for AssistantPanel {
         self.spots.borrow_mut().clear();
         self.refresh_commands(cx);
         self.refresh_mentions(cx);
-        self.drop_stale_servers(window, cx);
         self.drop_stale_search();
         self.apply_pending_reveal();
-        self.drop_stale_orchestration(window, cx);
-        self.drop_stale_profile(window, cx);
         self.drop_stale_agent_menu();
         let panel = div()
             .size_full()
@@ -4004,27 +4086,13 @@ impl Render for AssistantPanel {
             match &menu.kind {
                 MenuKind::Models => self.render_menu(menu, most, cx),
                 MenuKind::Effort => self.render_effort_menu(menu, most, cx),
+                MenuKind::Folder => self.render_folder_menu(menu, most, cx),
                 MenuKind::Agents => self.render_agents_menu(menu, most, cx),
                 MenuKind::Agent(agent) => self.render_agent_menu(menu, agent, cx),
                 MenuKind::Tab => self.render_tab_menu(menu, cx),
                 MenuKind::Said(said) => self.render_said_menu(menu, said, cx),
             }
         });
-        // The sheet of MCP servers is over the conversation, in place of
-        // what was said and of the message.
-        if self.shown_servers().is_some() {
-            return panel.child(self.render_servers(window, cx)).children(menu);
-        }
-        // So is the setup of the orchestrator.
-        if self.shown_orchestration().is_some() {
-            return panel
-                .child(self.render_orchestration(window, cx))
-                .children(menu);
-        }
-        // And the profile.
-        if self.shown_profile().is_some() {
-            return panel.child(self.render_profile(window, cx)).children(menu);
-        }
         let Some(chat) = self.shown() else {
             return panel;
         };

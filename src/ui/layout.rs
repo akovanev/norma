@@ -3,8 +3,9 @@
 /// How wide the sidebar is until it is dragged wider or narrower.
 pub const SIDEBAR_WIDTH: f32 = 260.;
 /// The rail at the window's right edge, the whole height under the menu
-/// bar: the buttons of the sidebar's views at its top, and at its foot
-/// those that hide and show the sessions, the editor and the terminal.
+/// bar: the buttons of the sidebar's views (Explorer, Source Control,
+/// Search) at its top, and at its foot those that hide and show the
+/// sessions, the editor and the terminal.
 pub const RAIL_WIDTH: f32 = 44.;
 /// A button of the rail, a square, and the room between two of them.
 pub const RAIL_BUTTON_SIZE: f32 = 32.;
@@ -15,7 +16,7 @@ pub(crate) const RAIL_BUTTON_GAP: f32 = 4.;
 pub(crate) const RAIL_PADDING: f32 = 6.;
 /// The narrowest the sidebar is dragged to, and the line at its left.
 /// (Once the room of the four buttons of the switch it had at its top,
-/// which are on the rail now.)
+/// whose views are on the rail and in the left panel now.)
 pub(crate) const SIDEBAR_MIN_WIDTH: f32 = 161.;
 pub(crate) const SIDEBAR_HEADER_HEIGHT: f32 = 30.;
 /// The buttons at the right end of the row above the tree (New File, New
@@ -39,6 +40,14 @@ pub const PANEL_HEADER_HEIGHT: f32 = 30.;
 /// it is dragged.
 pub const SESSIONS_WIDTH: f32 = 280.;
 pub(crate) const SESSIONS_MIN_WIDTH: f32 = 140.;
+/// How tall the row of a project's folders is, under the switcher of
+/// projects at the head of the sessions (as tall as the rows of tabs):
+/// there only while a project is open, so the sessions under it are that
+/// much lower then (`switcher.rs`).
+pub const PROJECT_CHIPS_HEIGHT: f32 = 30.;
+/// How tall the switch `Chats | Tasks` is, under the switcher and the
+/// chips at the head of the left panel: which list is under it.
+pub const LIST_SWITCH_HEIGHT: f32 = 32.;
 pub(crate) const ASSISTANT_MIN_WIDTH: f32 = 280.;
 /// How tall a row of the tree, of Git and of Search is at the default size
 /// of the sidebar's text; [`row_height`] is how tall it is drawn.
@@ -86,7 +95,6 @@ pub enum RailButton {
     Explorer,
     Git,
     Search,
-    Tasks,
     /// The parts that are hidden and shown, at its foot.
     Sessions,
     Editor,
@@ -110,7 +118,6 @@ pub const fn rail_button_center(
         RailButton::Explorer => (true, 0.),
         RailButton::Git => (true, 1.),
         RailButton::Search => (true, 2.),
-        RailButton::Tasks => (true, 3.),
         RailButton::Sessions => (false, 2.),
         RailButton::Editor => (false, 1.),
         RailButton::Terminal => (false, 0.),
@@ -200,38 +207,42 @@ pub fn tree_button_center(index: usize, sidebar_right: f32, in_window_menu: bool
 }
 
 /// How tall a row of the list of issues is at the default size of the
-/// sidebar's text; [`issue_row_height`] is how tall it is drawn.
+/// sessions' text; [`issue_row_height`] is how tall it is drawn. The
+/// tasks are in the left panel, under the switch `Chats | Tasks`, so they
+/// are at the size chosen for the sessions.
 pub const ISSUE_ROW_HEIGHT: f32 = ROW_HEIGHT;
+/// The row of the order of the epics, New epic and + over the tasks.
+pub const TASKS_HEADER_HEIGHT: f32 = 30.;
 /// The status mark at the left of a row of issues: the room before it,
 /// and how wide the part that is clicked is.
 pub(crate) const ISSUE_MARK_LEFT: f32 = 6.;
 pub(crate) const ISSUE_MARK_WIDTH: f32 = 20.;
 
 /// How tall a row of the list of issues is drawn, at the size of the
-/// sidebar's text chosen: [`ISSUE_ROW_HEIGHT`] at the default.
+/// sessions' text chosen: [`ISSUE_ROW_HEIGHT`] at the default.
 pub fn issue_row_height() -> f32 {
-    super::settings::explorer_height(ISSUE_ROW_HEIGHT)
+    super::settings::sessions_height(ISSUE_ROW_HEIGHT)
 }
 
 /// Vertical centre of the row of issues at `index`, before any scrolling
-/// and while no title is being typed over the list. For tests that click
-/// on rows.
-pub fn issue_row_center_y(index: usize, in_window_menu: bool) -> f32 {
-    let menu_bar = if in_window_menu { MENU_BAR_HEIGHT } else { 0. };
-    menu_bar + SIDEBAR_HEADER_HEIGHT + issue_row_height() * (index as f32 + 0.5)
+/// and while no title is being typed over the list, in a list of tasks
+/// whose top (the top of the row of its buttons, under the switch) is at
+/// `top`. For tests that click on rows.
+pub fn issue_row_center_y(index: usize, top: f32) -> f32 {
+    top + TASKS_HEADER_HEIGHT + issue_row_height() * (index as f32 + 0.5)
 }
 
-/// The middle of the status mark of a row of issues, from the sidebar's
-/// left edge (inside the line at its left). For tests that click on it.
+/// The middle of the status mark of a row of issues, from the left
+/// panel's left edge. For tests that click on it.
 pub const fn issue_mark_center_x() -> f32 {
-    1. + ISSUE_MARK_LEFT + ISSUE_MARK_WIDTH / 2.
+    ISSUE_MARK_LEFT + ISSUE_MARK_WIDTH / 2.
 }
 
 /// How much further in a task is under an epic (or under "No epic").
 pub(crate) const ISSUE_INDENT: f32 = INDENT;
 
-/// The middle of the status mark of a task under an epic, from the
-/// sidebar's left edge. For tests that click on it.
+/// The middle of the status mark of a task under an epic, from the left
+/// panel's left edge. For tests that click on it.
 pub const fn nested_issue_mark_center_x() -> f32 {
     issue_mark_center_x() + ISSUE_INDENT
 }
@@ -241,30 +252,37 @@ pub const fn nested_issue_mark_center_x() -> f32 {
 pub(crate) const ISSUE_FOLD_RIGHT: f32 = 8.;
 
 /// The middle of the chevron at the right end of the row of a task with
-/// subtasks, in a sidebar whose right edge is at `sidebar_right`. For tests
-/// that click on it.
-pub const fn issue_fold_center_x(sidebar_right: f32) -> f32 {
-    sidebar_right - ISSUE_FOLD_RIGHT - ISSUE_MARK_WIDTH / 2.
+/// subtasks, in a list whose right edge (inside the left panel's line)
+/// is at `right`. For tests that click on it.
+pub const fn issue_fold_center_x(right: f32) -> f32 {
+    right - ISSUE_FOLD_RIGHT - ISSUE_MARK_WIDTH / 2.
 }
 
 /// The middle of the status mark of a subtask under a task in a list of
-/// tasks alone (with `nested`, under an epic's task), from the sidebar's
-/// left edge. For tests that click on it.
+/// tasks alone (with `nested`, under an epic's task), from the left
+/// panel's left edge. For tests that click on it.
 pub const fn subtask_mark_center_x(nested: bool) -> f32 {
     issue_mark_center_x() + ISSUE_INDENT * if nested { 2. } else { 1. }
 }
 
-/// The middle of the + (New issue) at the right of the header of Issues,
-/// in a sidebar whose right edge is at `sidebar_right`: where the last
-/// button above the tree is. For tests that click on it.
-pub fn issues_add_center(sidebar_right: f32, in_window_menu: bool) -> (f32, f32) {
-    tree_button_center(1, sidebar_right, in_window_menu)
+/// The middle of the button at `index` from the left of the two at the
+/// right end of the row over the tasks (0 is New epic, 1 is +), in a list
+/// whose right edge is at `right` and top at `top`.
+fn tasks_button_center(index: usize, right: f32, top: f32) -> (f32, f32) {
+    let from_right = TREE_BUTTONS_RIGHT + TREE_BUTTON_SIZE * (1.5 - index as f32);
+    (right - from_right, top + TASKS_HEADER_HEIGHT / 2.)
 }
 
-/// The middle of New epic, left of the + in the header of Issues: where
-/// the first button above the tree is. For tests that click on it.
-pub fn issues_new_epic_center(sidebar_right: f32, in_window_menu: bool) -> (f32, f32) {
-    tree_button_center(0, sidebar_right, in_window_menu)
+/// The middle of the + (New task) at the right of the row over the
+/// tasks, in a list whose right edge is at `right` and top at `top`. For
+/// tests that click on it.
+pub fn issues_add_center(right: f32, top: f32) -> (f32, f32) {
+    tasks_button_center(1, right, top)
+}
+
+/// The middle of New epic, left of the +. For tests that click on it.
+pub fn issues_new_epic_center(right: f32, top: f32) -> (f32, f32) {
+    tasks_button_center(0, right, top)
 }
 
 /// How wide the button that orders the epics is, left of New epic, and
@@ -272,11 +290,11 @@ pub fn issues_new_epic_center(sidebar_right: f32, in_window_menu: bool) -> (f32,
 pub(crate) const ISSUES_SORT_WIDTH: f32 = 64.;
 pub(crate) const ISSUES_SORT_GAP: f32 = 4.;
 
-/// The middle of the button that orders the epics, in the header of
-/// Issues. For tests that click on it.
-pub fn issues_sort_center(sidebar_right: f32, in_window_menu: bool) -> (f32, f32) {
-    let (_, y) = tree_button_center(0, sidebar_right, in_window_menu);
-    let right = sidebar_right - TREE_BUTTONS_RIGHT - 2. * TREE_BUTTON_SIZE - ISSUES_SORT_GAP;
+/// The middle of the button that orders the epics, left of New epic. For
+/// tests that click on it.
+pub fn issues_sort_center(right: f32, top: f32) -> (f32, f32) {
+    let (_, y) = tasks_button_center(0, right, top);
+    let right = right - TREE_BUTTONS_RIGHT - 2. * TREE_BUTTON_SIZE - ISSUES_SORT_GAP;
     (right - ISSUES_SORT_WIDTH / 2., y)
 }
 

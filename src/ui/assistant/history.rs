@@ -11,8 +11,8 @@
 use std::{path::PathBuf, sync::Arc};
 
 use gpui::{
-    ClickEvent, Context, Div, FontWeight, PromptLevel, SharedString, Window, div, prelude::*, px,
-    relative,
+    AnyElement, ClickEvent, Context, Div, FontWeight, PromptLevel, SharedString, Window, div,
+    prelude::*, px, relative,
 };
 
 use super::{
@@ -26,7 +26,6 @@ use crate::{
     },
     ui::{
         icons::{self, icon},
-        layout::PANEL_HEADER_HEIGHT,
         settings::{sessions_height, sessions_text},
         theme::theme,
     },
@@ -77,40 +76,46 @@ impl AssistantPanel {
         self.listed = Listing::Unknown;
     }
 
-    /// The providers work in `folder` from now on, and what is said is
-    /// kept for `key`. The conversations that are open go on, kept for
-    /// what is open now (a folder was added, the workspace was saved).
-    pub fn set_place(&mut self, folder: Option<PathBuf>, key: Option<Key>, cx: &mut Context<Self>) {
-        if self.folder != folder {
-            // The sheet of MCP servers asks a Claude Code in the folder
-            // that was open.
-            self.servers = None;
-            let now = cx.background_executor().now();
-            // A provider that works in a folder works in the one it was
-            // started in: it is ended, and the next message starts it in
-            // this one.
-            for chat in &mut self.chats {
-                if chat.provider.needs_folder() && chat.session.is_some() {
-                    chat.session = None;
-                    chat._woken = None;
-                    chat.resuming = false;
-                    chat.agents.clear();
-                    chat.settle(None);
-                    chat.finish_tools();
-                    if chat.busy {
-                        chat.end(now);
-                        chat.stopping = false;
-                        chat.note("Stopped: the folder it worked in is no longer open.", true);
-                        chat.turn_changed();
-                    }
-                } else if let Some(session) = &chat.session {
-                    // One that does not is only told where the user is.
-                    session.set_folder(folder.as_deref());
+    /// Where the conversations are kept, if anywhere: for a project that
+    /// takes over what was kept before there were projects.
+    pub(crate) fn chats_store(&self) -> Option<Arc<chats::Store>> {
+        self.store.clone()
+    }
+
+    /// What is open now: `folder` is the project's own (its first by
+    /// name, or No project's scratch folder), `folders` all of the
+    /// project's (none in No project), and what is said is kept for
+    /// `key`. The conversations that are open go on, kept for what is
+    /// open now (a folder was added or removed, the workspace was saved),
+    /// each in its own folder while that is still the project's.
+    pub fn set_place(
+        &mut self,
+        folder: Option<PathBuf>,
+        folders: Vec<PathBuf>,
+        key: Option<Key>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.folder != folder || self.folders != folders {
+            if self.folder != folder {
+                // The sheet of MCP servers asks a Claude Code in the
+                // folder that was open.
+                self.servers = None;
+            }
+            // Allow all is for the project's folders as they are: those
+            // taken out no longer, those added too.
+            let allowing = self.allows_all();
+            for old in self.project_folders() {
+                self.leave.stop_allowing_all(&old);
+            }
+            self.folder = folder;
+            self.folders = folders;
+            if allowing {
+                for new in self.project_folders() {
+                    self.leave.allow_all(&new);
                 }
             }
-            self.keep_ticking(cx);
+            self.follow_folders(cx);
         }
-        self.folder = folder;
         if self.key != key {
             self.key = key;
             self.listed = Listing::Unknown;
@@ -205,8 +210,8 @@ impl AssistantPanel {
             subagents: chat.subagents,
             review: chat.review,
             resume: chat.resume.clone(),
-            folder: None,
-            task: None,
+            folder: chat.folder.clone(),
+            task: chat.task.as_ref().map(|link| link.id.clone()),
             created: chat.created,
             updated: chat.updated,
             parts,
@@ -368,6 +373,10 @@ impl AssistantPanel {
         chat.review = kept.review;
         chat.resume = kept.resume;
         chat.created = kept.created;
+        // Where it worked: a conversation kept before it was said began
+        // in the project's first folder, where its provider keeps it.
+        let moved = self.kept_folder(&mut chat, kept.folder);
+        let folder = self.folder_of(&chat);
         chat.updated = kept.updated;
         for part in kept.parts {
             let part = match part {
@@ -387,7 +396,7 @@ impl AssistantPanel {
                     answer,
                     state,
                 } => Part::Tool(ToolCard {
-                    summary: summary_of(&tool, self.folder.as_deref()).into(),
+                    summary: summary_of(&tool, folder.as_deref()).into(),
                     detail: clipped(&tool.detail).into(),
                     asked: None,
                     asks: crate::model::agent::Asks::Once,
@@ -403,6 +412,17 @@ impl AssistantPanel {
             };
             chat.push(part);
         }
+        if let Some(moved) = moved {
+            chat.note(&moved, false);
+        }
+        // Still linked to the task it was started from; told it already
+        // if a message carried its block.
+        let told = chat.told_a_task();
+        chat.task = kept.task.map(|id| super::task_link::TaskLink {
+            id,
+            brief: None,
+            told,
+        });
         let untouched = self.shown().is_some_and(|shown| {
             !shown.is_begun()
                 && shown.message.is_empty()
@@ -603,8 +623,18 @@ impl AssistantPanel {
     /// background thread, when it is drawn and not known: at first, and
     /// after something else was opened. Under them all, at the bottom
     /// and under a line, the row that opens the MCP servers
-    /// (`servers.rs`) and the agents at work (`agents.rs`).
-    pub fn render_sessions(&mut self, cx: &mut Context<Self>) -> Div {
+    /// (`servers.rs`) and the agents at work (`agents.rs`). Over them all
+    /// is `head`, the workspace's switcher of projects (`switcher.rs`) and
+    /// its switch `Chats | Tasks`. With `body`, the tasks the switch shows,
+    /// that is drawn in place of the sessions, between the head and what
+    /// is at the bottom, which stays (`tasks_pane.rs`).
+    pub fn render_sessions(
+        &mut self,
+        head: AnyElement,
+        body: Option<AnyElement>,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        // Read for the tasks too: their marks say which have chats kept.
         if self.listed == Listing::Unknown {
             self.read_history(cx);
         }
@@ -621,33 +651,17 @@ impl AssistantPanel {
                 .text_color(theme.text_muted)
                 .child(text)
         };
+        // Kept nowhere, the open ones are all there is to list.
+        let unkept;
         let listed = match &self.listed {
+            _ if self.store.is_none() => {
+                unkept = self.with_open(Vec::new());
+                Some(&unkept)
+            }
             Listing::Known(listed) => Some(listed),
             Listing::Unknown | Listing::Reading => None,
         };
         let is_open = |id: &str| self.chats.iter().any(|open| open.saved_id == id);
-        let open_count =
-            listed.map(|listed| listed.iter().filter(|chat| is_open(&chat.id)).count());
-        // As tall as the rows of tabs beside it, whatever size was chosen
-        // for the text (which is kept small enough for it to hold).
-        let heading = div()
-            .h(px(PANEL_HEADER_HEIGHT))
-            .flex_none()
-            .px_4()
-            .flex()
-            .items_center()
-            .justify_between()
-            .border_b_1()
-            .border_color(theme.border)
-            .text_size(sessions_text(11.))
-            .font_weight(FontWeight::BOLD)
-            .text_color(theme.text_muted)
-            .child("SESSIONS")
-            .children(
-                open_count
-                    .filter(|count| *count > 0)
-                    .map(|count| count.to_string()),
-            );
         let list = div()
             .size_full()
             .flex()
@@ -659,7 +673,12 @@ impl AssistantPanel {
             // At the size chosen for the sessions; their rows are as much
             // taller (`session_row_height`).
             .text_size(sessions_text(13.))
-            .child(heading);
+            .child(head);
+        if let Some(body) = body {
+            return list
+                .child(div().flex_1().min_h_0().flex().flex_col().child(body))
+                .child(agents);
+        }
         let list = list.children(self.history_error.as_ref().map(|error| {
             div()
                 .px_4()
@@ -668,17 +687,9 @@ impl AssistantPanel {
                 .text_color(theme.error)
                 .child(error.clone())
         }));
-        if self.store.is_none() {
-            return list
-                .child(alone(note("Chats are not kept here.")))
-                .child(agents);
-        }
-        if self.key.is_none() {
-            return list
-                .child(alone(note("Open a folder: its chats are kept with it.")))
-                .child(agents);
-        }
-        let Some(listed) = listed else {
+        // With no key yet (a project taking over what was kept before),
+        // the list is as good as being read.
+        let Some(listed) = listed.filter(|_| self.store.is_none() || self.key.is_some()) else {
             return list.child(alone(note("Reading…"))).child(agents);
         };
         let shown = self.shown().map(|chat| chat.saved_id.as_str());

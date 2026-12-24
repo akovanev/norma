@@ -32,17 +32,22 @@ use super::{
         SETTINGS_SIZE, SIDEBAR_MIN_WIDTH, SIDEBAR_WIDTH,
     },
     palette::{Palette, PaletteEvent},
+    projects::ProjectList,
     recent::RecentList,
     resize::{Edge, follow, grip},
     settings::{SettingsPanel, SizeOf, set_list_font_sizes},
     sidebar::{Sidebar, SidebarEvent, SidebarView},
+    switcher::{Leave, Switcher},
+    tasks_pane::LeftList,
     terminal::{TerminalEvent, TerminalPanel},
     theme::{is_dark, set_dark, theme},
 };
 use crate::app::menus::{MenuState, menus};
 use crate::model::{
-    issues::{Entry, EntryKind},
+    chats,
+    issues::{self, Entry, EntryKind},
     paths::{display_name, workspace_name},
+    projects::{self, ProjectId},
     session::{self, Session},
     settings::{self, Settings, ThemeChoice},
     watch::{DiskChange, DiskWatcher},
@@ -60,6 +65,38 @@ pub enum Picker {
     AddFolders,
     OpenWorkspace,
     SaveWorkspace,
+    /// The folders of a new project (`switcher.rs`).
+    ProjectFolders,
+}
+
+/// What a project takes over, once, of what was kept for its folders or
+/// its workspace file before there were projects (`projects::adopt`),
+/// with the stores it is kept in.
+pub(crate) struct Adoption {
+    pub(crate) id: ProjectId,
+    pub(crate) from: session::Key,
+    pub(crate) to: session::Key,
+    pub(crate) sessions: Option<Arc<session::Store>>,
+    pub(crate) chats: Option<Arc<chats::Store>>,
+    pub(crate) issues: Option<Arc<issues::Store>>,
+}
+
+impl Adoption {
+    /// Whether anything is kept anywhere to take over.
+    pub(crate) fn has_stores(&self) -> bool {
+        self.sessions.is_some() || self.chats.is_some() || self.issues.is_some()
+    }
+
+    /// Copies, never moves or writes over. Blocking.
+    fn run(&self) -> io::Result<projects::Adopted> {
+        projects::adopt(
+            &self.from,
+            &self.to,
+            self.sessions.as_deref(),
+            self.chats.as_deref(),
+            self.issues.as_deref(),
+        )
+    }
 }
 
 /// The lines of the window that can be dragged.
@@ -121,7 +158,7 @@ pub struct Workspace {
     /// and the sidebar leave ([`Workspace::widths`]).
     assistant_width: Option<f32>,
     /// The list of sessions is shown, at the left of the window.
-    sessions_open: bool,
+    pub(crate) sessions_open: bool,
     /// How wide it is, when it is shown.
     sessions_width: f32,
     /// The editor is shown. Hiding it keeps what is open in it.
@@ -160,7 +197,7 @@ pub struct Workspace {
     /// Where what was open in each workspace (its terminals, its tabs, its
     /// zoom) is remembered between runs, once [`Workspace::use_sessions`]
     /// has been called.
-    sessions: Option<Arc<session::Store>>,
+    pub(crate) sessions: Option<Arc<session::Store>>,
     /// Counts what was handed over to be remembered, so that what was
     /// handed over last is what stays.
     session_turn: u64,
@@ -182,6 +219,28 @@ pub struct Workspace {
     pub(crate) symbol_search: u64,
     /// What was opened lately (`recent.rs`).
     pub(crate) recent: RecentList,
+    /// The projects (`projects.rs`).
+    pub(crate) projects: ProjectList,
+    /// The project open now; `None` is No project, which a window starts
+    /// in.
+    pub(crate) project: Option<ProjectId>,
+    /// The project open now is taking over what was kept before there
+    /// were projects: the assistant and the tasks are told no key until
+    /// it is done.
+    pub(crate) adopting: bool,
+    /// A project, or No project, has been entered (`enter_place`). Until
+    /// then nothing is remembered for No project, which a window starts
+    /// in, or what was kept for it would be replaced before it was read.
+    pub(crate) entered: bool,
+    /// The switcher of projects, its menu, New project… and the question
+    /// asked before leaving chats at work (`switcher.rs`).
+    pub(crate) switcher: Switcher,
+    /// Which list the left panel shows under its switch: the chats or the
+    /// tasks (`tasks_pane.rs`). Not remembered; Chats as a window opens.
+    pub(crate) left_list: LeftList,
+    /// What of the tasks the assistant was last told (`sync_task_links`):
+    /// the revision of their rows and whether they were known.
+    told_tasks: Option<(u64, bool)>,
 }
 
 impl Workspace {
@@ -226,6 +285,11 @@ impl Workspace {
             // A file opened from anywhere (the tree, a search, a link
             // in an answer) is seen: the editor is shown if it is
             // hidden.
+            // A new conversation works in the folder of the file shown.
+            let shown = editor.read(cx).file().map(|file| file.path.clone());
+            this.assistant.update(cx, |assistant, cx| {
+                assistant.set_shown_file(shown.as_deref(), cx)
+            });
             let asked = editor.read(cx).asked();
             if asked != this.editor_asked {
                 this.editor_asked = asked;
@@ -236,12 +300,18 @@ impl Workspace {
         let sidebar = cx.new(|cx| Sidebar::new(editor.clone(), cx));
         // The sidebar's menu needs the rest of the window covered while it
         // is open, which is drawn here.
-        cx.observe(&sidebar, |_, _, cx| cx.notify()).detach();
+        cx.observe(&sidebar, |this, _, cx| {
+            this.sync_task_links(cx);
+            cx.notify()
+        })
+        .detach();
         cx.subscribe_in(
             &sidebar,
             window,
             |this, _, event: &SidebarEvent, window, cx| match event {
                 SidebarEvent::FoldersChanged => {
+                    // A folder removed in the tree is the project's no more.
+                    this.folders_are_the_projects(cx);
                     window.set_window_title(&this.title(cx));
                     this.watch_folders(cx);
                     this.update_empty_editor(window, cx);
@@ -249,6 +319,7 @@ impl Workspace {
                     this.save_session(false, cx);
                 }
                 SidebarEvent::KeyboardLeft => this.focus_text(window, cx),
+                SidebarEvent::ChatFromTask(id) => this.chat_from_task(id.clone(), window, cx),
             },
         )
         .detach();
@@ -272,6 +343,7 @@ impl Workspace {
         // What it shows is drawn here too (the list of sessions).
         cx.observe(&assistant, |this, assistant, cx| {
             this.tell_no_assistant(assistant.read(cx).no_provider(), cx);
+            this.sync_task_links(cx);
             cx.notify();
         })
         .detach();
@@ -307,6 +379,9 @@ impl Workspace {
                     author,
                     draft,
                 } => this.add_draft_to_task(issue, chat, author, draft, cx),
+                AssistantEvent::ShowTask(id) => this
+                    .sidebar
+                    .update(cx, |sidebar, cx| sidebar.reveal_issue(id, cx)),
                 AssistantEvent::DeleteAgent(path) => {
                     this.confirm_delete_agent(path.clone(), window, cx)
                 }
@@ -379,11 +454,20 @@ impl Workspace {
             palette,
             symbol_search: 0,
             recent: RecentList::default(),
+            projects: ProjectList::default(),
+            project: None,
+            adopting: false,
+            entered: false,
+            switcher: Switcher::new(cx.focus_handle()),
+            left_list: LeftList::Chats,
+            told_tasks: None,
         };
         this.apply_theme(cx);
         // The zoom is remembered for each workspace, and starts at none.
         set_zoom(100);
         this.apply_font_size(cx);
+        // A window starts in No project.
+        this.tell_place(cx);
         this
     }
 
@@ -407,10 +491,14 @@ impl Workspace {
     pub fn toggle_sidebar(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sidebar_open = !self.sidebar_open;
         if !self.sidebar_open {
+            // A menu of the tasks is the left panel's, which stays.
             self.sidebar
-                .update(cx, |sidebar, cx| sidebar.close_context_menu(cx));
+                .update(cx, |sidebar, cx| sidebar.close_tree_menu(cx));
+            // The field of a task's title is in the left panel, which
+            // stays.
             let elsewhere = self.terminals.read(cx).has_keyboard(window)
-                || self.assistant.read(cx).has_keyboard(window);
+                || self.assistant.read(cx).has_keyboard(window)
+                || self.tasks_have_keyboard(window, cx);
             if !elsewhere {
                 self.focus_text(window, cx);
             }
@@ -418,15 +506,21 @@ impl Workspace {
         cx.notify();
     }
 
-    /// Whether the list of sessions is shown.
+    /// Whether the list of sessions is shown. The keyboard is in it only
+    /// while the field of a task's title is open there (`tasks_pane.rs`).
     pub fn sessions_are_open(&self) -> bool {
         self.sessions_open
     }
 
     /// Hides the list of sessions if it is shown, and shows it if it is
-    /// hidden. The keyboard is never in it.
-    pub fn toggle_sessions(&mut self, cx: &mut Context<Self>) {
+    /// hidden. Hidden, the field of a task's title goes, and the keyboard
+    /// it had goes back to the text.
+    pub fn toggle_sessions(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.sessions_open = !self.sessions_open;
+        if !self.sessions_open {
+            // The tasks go with the panel, and what was open over them.
+            self.put_tasks_away(window, cx);
+        }
         cx.notify();
     }
 
@@ -638,10 +732,10 @@ impl Workspace {
         self.sessions = folder.map(|folder| Arc::new(session::Store::new(folder)));
     }
 
-    /// What is remembered is remembered for: the workspace file, or else
-    /// the folders that are open.
-    fn session_key(&self, cx: &App) -> Option<session::Key> {
-        session::Key::of(self.workspace_file.as_deref(), &self.folders(cx))
+    /// What is remembered is remembered for: the project open, or No
+    /// project.
+    fn session_key(&self, _: &App) -> Option<session::Key> {
+        Some(self.key())
     }
 
     /// The terminals and the panel they are in, the panes of the editor
@@ -668,7 +762,7 @@ impl Workspace {
         none_counts: bool,
         cx: &App,
     ) -> Option<(Arc<session::Store>, u64, session::Key, Session)> {
-        if self.restoring {
+        if self.restoring || !self.entered {
             return None;
         }
         let store = self.sessions.clone()?;
@@ -706,7 +800,10 @@ impl Workspace {
     /// What is open is about to be left for something else: gives what
     /// to remember of it (its terminals, tabs and zoom), and ends the
     /// terminals.
-    fn leave_session(&mut self, cx: &mut Context<Self>) -> Option<(u64, session::Key, Session)> {
+    pub(crate) fn leave_session(
+        &mut self,
+        cx: &mut Context<Self>,
+    ) -> Option<(u64, session::Key, Session)> {
         // The conversations with the assistant are kept, and end.
         self.assistant
             .update(cx, |assistant, cx| assistant.leave(cx));
@@ -735,31 +832,43 @@ impl Workspace {
     /// when what is open now was last open. A file of what was left that
     /// is still being saved (and closed) is waited for first, so that its
     /// closing does not take a tab brought back for the same file.
-    fn enter_session(
+    ///
+    /// A project that takes over what was kept before there were projects
+    /// (`adoption`) does it first, on the same background task, before
+    /// anything is read for it; then the assistant and the tasks are told
+    /// its key.
+    pub(crate) fn enter_session(
         &mut self,
         left: Option<(u64, session::Key, Session)>,
+        adoption: Option<Adoption>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some(store) = self.sessions.clone() else {
+        let store = self.sessions.clone();
+        if store.is_none() && adoption.is_none() {
             return;
-        };
+        }
+        let remembers = store.is_some();
         // Nothing of what was opened is remembered until what was
         // remembered of it has been brought back.
-        self.restoring = true;
+        if remembers {
+            self.restoring = true;
+        }
         self.session_opened += 1;
         let opened = self.session_opened;
         let key = self.session_key(cx);
         let editor = self.editor.clone();
         cx.spawn_in(window, async move |this, cx| {
-            let remembered = cx
+            let (adopted, remembered) = cx
                 .background_spawn(async move {
                     // In this order: it may be the same that is opened
                     // again.
-                    if let Some((turn, key, session)) = left {
+                    if let (Some(store), Some((turn, key, session))) = (&store, left) {
                         store.save(turn, &key, &session).ok();
                     }
-                    key.and_then(|key| store.load(&key))
+                    let adopted = adoption.map(|adoption| (adoption.id.clone(), adoption.run()));
+                    let remembered = store.and_then(|store| key.and_then(|key| store.load(&key)));
+                    (adopted, remembered)
                 })
                 .await;
             while editor.read_with(cx, |editor, _| editor.is_writing()) {
@@ -768,8 +877,22 @@ impl Workspace {
                     .await;
             }
             this.update_in(cx, |this, window, cx| {
+                // Taken over is taken over, whatever was opened since; one
+                // that failed is tried again the next time.
+                if let Some((id, Ok(_))) = &adopted
+                    && this.projects.list.set_adopted(id, true)
+                {
+                    this.save_projects(cx);
+                }
                 // Unless something else again was opened meanwhile.
                 if this.session_opened != opened {
+                    return;
+                }
+                if adopted.is_some() {
+                    this.adopting = false;
+                    this.tell_place(cx);
+                }
+                if !remembers {
                     return;
                 }
                 this.restoring = false;
@@ -1213,15 +1336,10 @@ impl Workspace {
         let first = folders.first().cloned();
         self.terminals
             .update(cx, |terminals, _| terminals.set_folder(first.clone()));
-        // And the assistant works in it, and keeps what is said for what
-        // is open.
-        let key = self.session_key(cx);
-        self.assistant.update(cx, |assistant, cx| {
-            assistant.set_place(first, key.clone(), cx)
-        });
-        // And the issues are those of what is open.
-        self.sidebar
-            .update(cx, |sidebar, cx| sidebar.set_issues_key(key, cx));
+        // And the assistant works in it (in No project, in the scratch
+        // folder), and keeps what is said for the project; and the issues
+        // are the project's.
+        self.tell_place(cx);
         let Some(watcher) = self.watcher.clone() else {
             return;
         };
@@ -1247,6 +1365,34 @@ impl Workspace {
             .update(cx, |sidebar, cx| sidebar.disk_changed(change, cx));
         self.editor
             .update(cx, |editor, cx| editor.disk_changed(change, cx));
+    }
+
+    /// Tells the assistant what the tasks are, when they changed or became
+    /// known or not, for the chips of chats started from one; and the
+    /// sidebar which tasks have chats, for their marks. Each side is drawn
+    /// again only when what it is told changed, so the two observers that
+    /// call this do not wake each other for ever.
+    fn sync_task_links(&mut self, cx: &mut Context<Self>) {
+        let sidebar = self.sidebar.read(cx);
+        let told = (sidebar.issues_revision(), sidebar.task_briefs_known());
+        if self.told_tasks != Some(told) {
+            self.told_tasks = Some(told);
+            let briefs = sidebar.task_briefs();
+            self.assistant
+                .update(cx, |assistant, cx| assistant.set_task_briefs(briefs, cx));
+        }
+        let with_chats = self.assistant.read(cx).tasks_with_chats();
+        self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.set_tasks_with_chats(with_chats, cx)
+        });
+    }
+
+    /// Starts a new chat in the assistant, linked to the task `id`.
+    fn chat_from_task(&mut self, id: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.told_tasks = None;
+        self.sync_task_links(cx);
+        self.assistant
+            .update(cx, |assistant, cx| assistant.chat_from_task(id, window, cx));
     }
 
     /// Tells the assistant which tasks what was said can be added to: the
@@ -1369,7 +1515,12 @@ impl Workspace {
             .iter()
             .find(|path| workspace_file::is_workspace_file(path));
         if let Some(file) = workspace {
-            self.open_workspace_or_explain(file.clone(), window, cx);
+            let opened = self.open_workspace_or_explain(file.clone(), window, cx);
+            // One that can't be read leaves the window in No project, as
+            // it would be given nothing.
+            if !opened && !self.entered {
+                self.switch_project(None, window, cx);
+            }
         } else {
             // Which of them are folders is asked of the disk, so not on
             // this thread.
@@ -1379,12 +1530,15 @@ impl Workspace {
                         paths.into_iter().filter(|path| path.is_dir()).collect()
                     })
                     .await;
-                if !folders.is_empty() {
-                    this.update_in(cx, |this, window, cx| {
+                this.update_in(cx, |this, window, cx| {
+                    if !folders.is_empty() {
                         this.open_folders(folders, window, cx)
-                    })
-                    .ok();
-                }
+                    } else if !this.entered {
+                        // Given nothing that opens, as given nothing.
+                        this.switch_project(None, window, cx)
+                    }
+                })
+                .ok();
             })
             .detach();
         }
@@ -1483,7 +1637,7 @@ impl Workspace {
 
     /// Shows the system picker for folders, or for one file, and passes what
     /// was chosen to `then`.
-    fn prompt_for_paths(
+    pub(crate) fn prompt_for_paths(
         &mut self,
         picker: Picker,
         window: &mut Window,
@@ -1507,53 +1661,71 @@ impl Workspace {
         .detach();
     }
 
-    /// Opens `folders` in place of what is open now.
+    /// Opens `folders` in place of what is open now, as their project:
+    /// the one of exactly these folders, or a new one named after the
+    /// first (`Projects::for_folders`). Once the projects are known.
     pub fn open_folders(
         &mut self,
         folders: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let left = self.leave_session(cx);
-        self.close_folders(window, cx);
-        self.add_folders(folders, window, cx);
-        self.enter_session(left, window, cx);
+        self.when_projects_known(
+            move |this, window, cx| this.open_project_of(folders, false, window, cx),
+            window,
+            cx,
+        );
     }
 
-    /// Adds `folders` to the ones that are open. A folder that is open
-    /// already is not added twice.
+    /// Finds or makes the project of `folders` and enters it, once what
+    /// is open may be left (`confirm_leave`). With `keep_tabs`, the
+    /// editor's tabs stay.
+    fn open_project_of(
+        &mut self,
+        folders: Vec<PathBuf>,
+        keep_tabs: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if folders.is_empty() {
+            return;
+        }
+        self.confirm_leave(Leave::Folders(folders, keep_tabs), window, cx);
+    }
+
+    /// Adds `folders` to the ones that are open, and to the project: what
+    /// is kept for it stays where it is. A folder that is open already is
+    /// not added twice. In No project, which has no folders, the folders
+    /// are opened as their project, the files open staying open.
     pub fn add_folders(
         &mut self,
         folders: Vec<PathBuf>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        // The first folders of a window with nothing open are opened, as
-        // much as added: their terminals and tabs of last time come back.
-        let first = !self.restoring && self.session_key(cx).is_none();
-        // Nothing open in the window now (a loose file, the zoom) is
-        // remembered for them before what was remembered has been read.
-        let holding = first && self.sessions.is_some();
-        if holding {
-            self.restoring = true;
+        if self.project.is_none() {
+            self.when_projects_known(
+                move |this, window, cx| this.open_project_of(folders, true, window, cx),
+                window,
+                cx,
+            );
+            return;
         }
         // Folders added to some that are open are not something opened.
         let opened = self.folders(cx).is_empty();
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.add_folders(folders, cx));
+        self.folders_are_the_projects(cx);
         self.workspace_changed(window, cx);
         if opened {
             self.remember_opened(cx);
         }
-        if first && self.session_key(cx).is_some() {
-            self.enter_session(None, window, cx);
-        } else if holding {
-            self.restoring = false;
-        }
     }
 
     /// Opens the folders listed in the workspace file `file` in place of
-    /// what is open now. Nothing changes if the file can't be read.
+    /// what is open now, as the project made of it (made now if there is
+    /// none), whose folders are those the file lists. Nothing changes if
+    /// the file can't be read.
     pub fn open_workspace(
         &mut self,
         file: PathBuf,
@@ -1561,11 +1733,13 @@ impl Workspace {
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
         let folders = workspace_file::load(&file)?;
-        let left = self.leave_session(cx);
-        self.close_folders(window, cx);
-        self.workspace_file = Some(file);
-        self.add_folders(folders, window, cx);
-        self.enter_session(left, window, cx);
+        self.when_projects_known(
+            move |this, window, cx| {
+                this.confirm_leave(Leave::WorkspaceFile(file, folders), window, cx);
+            },
+            window,
+            cx,
+        );
         Ok(())
     }
 
@@ -1586,16 +1760,29 @@ impl Workspace {
     }
 
     /// Writes the open folders to the workspace file `file`, adding the
-    /// workspace extension to its name if it is missing.
+    /// workspace extension to its name if it is missing. The project open
+    /// is the one of that file from now on: what is kept for it stays.
     pub fn save_workspace(
         &mut self,
         file: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> io::Result<()> {
+        // No project has no folders to save, and is no project to be one
+        // of a file.
+        if self.project.is_none() {
+            return Err(io::Error::other(
+                "There is no project to save: open a folder first.",
+            ));
+        }
         let file = workspace_file::with_extension(file);
         workspace_file::save(&file, &self.folders(cx))?;
-        self.workspace_file = Some(file);
+        self.workspace_file = Some(file.clone());
+        if let Some(id) = self.project.clone()
+            && self.projects.list.set_workspace_file(&id, Some(file))
+        {
+            self.save_projects(cx);
+        }
         self.workspace_changed(window, cx);
         self.remember_opened(cx);
         Ok(())
@@ -1606,7 +1793,7 @@ impl Workspace {
         file: PathBuf,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) {
+    ) -> bool {
         let name = display_name(&file);
         if let Err(error) = self.open_workspace(file, window, cx) {
             self.explain(
@@ -1615,7 +1802,9 @@ impl Workspace {
                 window,
                 cx,
             );
+            return false;
         }
+        true
     }
 
     /// Tells the user about something that went wrong.
@@ -1641,7 +1830,7 @@ impl Workspace {
 
     /// Shows the name of the workspace, or of its folders, wherever it is
     /// shown, after either changed.
-    fn workspace_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn workspace_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let name = self.workspace_file.as_deref().map(workspace_name);
         self.sidebar
             .update(cx, |sidebar, cx| sidebar.set_workspace_name(name, cx));
@@ -1785,7 +1974,10 @@ impl Render for Workspace {
             .is_open()
             .then(|| self.panel_height.min(self.most_panel(window)));
         let palette_open = self.palette.read(cx).is_open();
+        // Where the switcher's parts are painted is noted again.
+        self.switcher.clear_spots();
         let menu_open = palette_open
+            || self.switcher.menu_is_open()
             || self.open_menu.is_some()
             || self.sidebar.read(cx).context_menu().is_some()
             || self.terminals.read(cx).menu_is_open()
@@ -1793,10 +1985,24 @@ impl Render for Workspace {
             || self.editor.read(cx).tab_menu_is_open();
         // The sessions are the assistant's kept conversations, drawn in
         // a part of the window of their own.
+        // The count on the switch's Tasks, and what the assistant offers
+        // of them, need the tasks read, whether or not they are shown.
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.list_issues(cx));
         let sessions = sessions_open.then(|| {
-            let list = self
-                .assistant
-                .update(cx, |assistant, cx| assistant.render_sessions(cx));
+            // Its head is the switcher of projects, the workspace's, and
+            // the switch that chooses the list under it.
+            let head = div()
+                .flex_none()
+                .flex()
+                .flex_col()
+                .child(self.render_switcher(cx))
+                .child(self.render_list_switch(cx))
+                .into_any_element();
+            let body = (self.left_list == LeftList::Tasks).then(|| self.render_tasks(window, cx));
+            let list = self.assistant.update(cx, |assistant, cx| {
+                assistant.render_sessions(head, body, cx)
+            });
             div()
                 .relative()
                 .w(px(widths.sessions))
@@ -1974,12 +2180,23 @@ impl Render for Workspace {
                     .is_some()
                     .then(|| follow(cx.entity(), Self::drag_to, Self::stop_dragging)),
             )
+            // Setup, over a cover of its own: the whole window under it.
+            .children(
+                self.assistant
+                    .update(cx, |assistant, cx| assistant.render_setup(window, cx)),
+            )
+            // The menu of projects, the form of a new one, and the
+            // question asked before leaving chats at work.
+            .children(self.render_project_menu(cx))
+            .children(self.render_new_project(window, cx))
+            .children(self.render_leaving(cx))
             .when(menu_open, |root| {
                 // Covers the window under the open menu, so a click anywhere
                 // else closes the menu instead of reaching the UI.
                 let close = || {
                     cx.listener(|this, _: &MouseDownEvent, _window, cx| {
                         this.open_menu = None;
+                        this.switcher.close_menu();
                         this.sidebar
                             .update(cx, |sidebar, cx| sidebar.close_context_menu(cx));
                         this.terminals

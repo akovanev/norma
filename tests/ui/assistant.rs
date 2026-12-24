@@ -17,7 +17,8 @@ use norma::app::actions::{
 use norma::model::agent::{Asks, Command, Event, Model, Provider, Spent, Tool, Use};
 use norma::ui::assistant::COMMAND_ROWS;
 use norma::ui::assistant::{
-    ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, MENU_ROW_HEIGHT, MenuRow, WELCOME_SHARE,
+    ATTACHED_REMOVE_SIZE, ATTACHED_SIZE, AssistantPanel, FOLDER_ROW_HEIGHT, MENU_ROW_HEIGHT,
+    MenuRow, WELCOME_SHARE,
 };
 
 use norma::ui::assistant::{HISTORY_HEADING_HEIGHT, SESSION_ROW_HEIGHT};
@@ -45,13 +46,16 @@ pub(crate) const MODEL: (f32, f32) = (PANEL_LEFT + 12. + 1. + 6. + 30., SEND.1);
 const MESSAGE: (f32, f32) = (PANEL_LEFT + 100., WINDOW.1 - 12. - 1. - 32. - 24.);
 
 /// The bottom edge of the box the message is in, of two rows: near the
-/// bottom of the window once something was said, and before that under
+/// bottom of the window once something was said (over the chip of the
+/// folder it works in, in a project), and before that under
 /// the welcome, which starts under the tabs and takes its share of the
 /// panel's height (the whole of it, tabs and all), so the box grows
 /// downwards with its pictures.
 fn box_bottom(ui: &mut Ui) -> f32 {
     if !transcript(ui).is_empty() {
-        return WINDOW.1 - 12.;
+        // In a project the folder it works in is under the box.
+        let chip = ui.assistant(|assistant, _, _| assistant.folder_chip().is_some());
+        return WINDOW.1 - 12. - if chip { FOLDER_ROW_HEIGHT } else { 0. };
     }
     let pictures = ui.assistant(|assistant, _, _| assistant.attached().len());
     let top = 28. + 30. + (WINDOW.1 - 28.) * WELCOME_SHARE + 4.;
@@ -936,7 +940,7 @@ pub fn talking() {
     // Stop, in words, where Send was: a click a little further left than
     // Send's middle is on it too.
     ui.screenshot("stop-button");
-    ui.click(SEND.0 - 20., SEND.1);
+    click_at(&mut ui, (SEND.0 - 20., SEND.1));
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     ui.screenshot("stopped");
 
@@ -1326,8 +1330,11 @@ pub fn allowing_all() {
     );
     ui.screenshot("others-answered");
 
-    // Another folder opened, everything is asked again.
+    // Another folder opened, everything is asked again. With chats at
+    // work, it asks first.
     ui.open_folders(&[&root]);
+    assert!(ui.workspace(|workspace, _, _| workspace.leave_question().is_some()));
+    ui.workspace(|workspace, window, cx| workspace.confirm_switch(window, cx));
     assert!(!allows_all(&mut ui));
     ui.assistant(|assistant, _, cx| assistant.hear(vec![asked("r4", "t4", Asks::Once)], cx));
     assert_eq!(transcript(&mut ui), ["tool: Bash make [Waiting]"]);
@@ -1703,16 +1710,19 @@ pub fn pictures() {
 /// which is its own least.
 const SESSIONS_WIDTH: f32 = 140.;
 
-/// Where the list of sessions starts: under the menu bar, the heading
-/// of the list and its padding.
-const SESSIONS_TOP: f32 = 28. + 30. + 8.;
+/// Where the list of sessions starts: under the menu bar, the head of
+/// the list (the switcher of projects, a project's folders while one is
+/// open, and the switch `Chats | Tasks`) and its padding.
+fn sessions_top(ui: &mut Ui) -> f32 {
+    28. + ui.workspace(|workspace, _, _| workspace.sessions_head_height()) + 8.
+}
 
 /// The heading of History, under the rows of the open sessions.
 fn history_heading(ui: &mut Ui) -> (f32, f32) {
     let (open, _) = ui.assistant(|assistant, _, _| assistant.session_rows());
     (
         60.,
-        SESSIONS_TOP + SESSION_ROW_HEIGHT * open.len() as f32 + HISTORY_HEADING_HEIGHT / 2.,
+        sessions_top(ui) + SESSION_ROW_HEIGHT * open.len() as f32 + HISTORY_HEADING_HEIGHT / 2.,
     )
 }
 
@@ -1725,8 +1735,9 @@ fn session_row(ui: &mut Ui, index: usize) -> (f32, f32) {
         .unwrap()[index]
         .clone();
     let (open, closed) = ui.assistant(|assistant, _, _| assistant.session_rows());
+    let top = sessions_top(ui);
     if let Some(at) = open.iter().position(|open| *open == id) {
-        return (60., SESSIONS_TOP + SESSION_ROW_HEIGHT * (at as f32 + 0.5));
+        return (60., top + SESSION_ROW_HEIGHT * (at as f32 + 0.5));
     }
     if !ui.assistant(|assistant, _, _| assistant.history_is_open()) {
         let heading = history_heading(ui);
@@ -1736,8 +1747,7 @@ fn session_row(ui: &mut Ui, index: usize) -> (f32, f32) {
     let at = closed.iter().position(|closed| *closed == id).unwrap();
     (
         60.,
-        SESSIONS_TOP
-            + SESSION_ROW_HEIGHT * (open.len() + at) as f32
+        top + SESSION_ROW_HEIGHT * (open.len() + at) as f32
             + HISTORY_HEADING_HEIGHT
             + SESSION_ROW_HEIGHT / 2.,
     )
@@ -1868,7 +1878,7 @@ pub fn history_kept() {
         .collect::<String>();
     assert!(written.contains("One, two"), "{written}");
     // The empty editor has closed, so Stop is next to the sidebar.
-    ui.click(EDITOR_RIGHT - PANEL_RIGHT + SEND.0, SEND.1);
+    click_at(&mut ui, (EDITOR_RIGHT - PANEL_RIGHT + SEND.0, SEND.1));
     ui.wait_until("the answer to stop", |ui| !is_busy(ui));
     // It was said last: it is first now.
     assert_eq!(history(&mut ui), ["say hello", "hello"]);
@@ -2755,7 +2765,7 @@ pub fn commands() {
     ui.type_text("/co");
     assert_eq!(command_rows(&mut ui).unwrap().0.len(), 4);
     ui.screenshot("over-a-conversation");
-    let compact = command_row(1, 4);
+    let compact = place(&mut ui, command_row(1, 4));
     ui.click(compact.0, compact.1);
     assert_eq!(message(&mut ui), "/compact ");
     ui.type_text("x");
@@ -2784,7 +2794,7 @@ pub fn commands() {
     ui.key("up");
     assert_eq!(command_rows(&mut ui).unwrap().1, Some(13));
     ui.screenshot("scrolled");
-    let last = command_row(COMMAND_ROWS - 1, 14);
+    let last = place(&mut ui, command_row(COMMAND_ROWS - 1, 14));
     ui.click(last.0, last.1);
     assert_eq!(message(&mut ui), "/cmd14 ");
     ui.key(shortcut('a'));
@@ -2800,7 +2810,7 @@ pub fn commands() {
         )
     );
     ui.screenshot("back-at-the-top");
-    let first = command_row(0, 10);
+    let first = place(&mut ui, command_row(0, 10));
     ui.click(first.0, first.1);
     assert_eq!(message(&mut ui), "/cmd01 ");
     ui.key(shortcut('a'));
@@ -3162,6 +3172,83 @@ pub fn tab_menu() {
     assert_eq!(titles(&mut ui), ["New chat"]);
     assert!(transcript(&mut ui).is_empty());
     ui.screenshot("closed-all");
+}
+
+/// Closing a tab of a chat that works asks first, in place: Keep open
+/// keeps it, Close closes it; an idle chat closes at once.
+pub fn closing_asks() {
+    let mut ui = Ui::new("assistant-closing-asks");
+    let root = ui.project();
+    ui.open_folders(&[&root]);
+    ui.toggle_assistant();
+    let count = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.count());
+    let asks = |ui: &mut Ui| ui.assistant(|assistant, _, _| assistant.asks_close());
+    let button = |ui: &mut Ui, name: &str| {
+        ui.assistant(|assistant, _, _| assistant.closing_button(name))
+            .unwrap_or_else(|| panic!("no button {name}"))
+    };
+    let tab_x = |ui: &mut Ui, index: usize| {
+        ui.assistant(|assistant, _, _| assistant.tab_close_button(index))
+            .expect("the ×")
+    };
+    // The first chat works (a turn is under way); the second is done.
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m0/0", "Looking…")], cx));
+    ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    ui.assistant(|assistant, _, cx| {
+        assistant.hear(
+            vec![said("m1/0", "Done."), Event::TurnEnded { failure: None }],
+            cx,
+        )
+    });
+    ui.assistant(|assistant, window, cx| assistant.show(0, window, cx));
+    ui.draw();
+    assert_eq!(count(&mut ui), 2);
+
+    // The × of the working chat asks; Keep open keeps it.
+    let (x, y) = tab_x(&mut ui, 0);
+    ui.click(x, y);
+    ui.draw();
+    assert!(asks(&mut ui));
+    assert_eq!(count(&mut ui), 2);
+    assert_eq!(
+        ui.assistant(|assistant, _, _| assistant.close_question()),
+        Some("Close this chat?".to_string())
+    );
+    ui.screenshot("asking");
+    let (x, y) = button(&mut ui, "keep-open");
+    ui.click(x, y);
+    assert!(!asks(&mut ui));
+    assert_eq!(count(&mut ui), 2);
+
+    // Close closes it.
+    let (x, y) = tab_x(&mut ui, 0);
+    ui.click(x, y);
+    ui.draw();
+    let (x, y) = button(&mut ui, "close-chat");
+    ui.click(x, y);
+    assert!(!asks(&mut ui));
+    assert_eq!(count(&mut ui), 1);
+
+    // The one left is idle: its × closes it at once, leaving a new one.
+    ui.draw();
+    let (x, y) = tab_x(&mut ui, 0);
+    ui.click(x, y);
+    assert!(!asks(&mut ui));
+    assert_eq!(titles(&mut ui), ["New chat"]);
+
+    // Close All asks once for all the working ones.
+    ui.assistant(|assistant, _, cx| assistant.hear(vec![said("m2/0", "Working…")], cx));
+    ui.assistant(|assistant, window, cx| assistant.new_chat(window, cx));
+    ui.draw();
+    ui.right_click(FIRST_TAB.0, FIRST_TAB.1);
+    let (x, y) = tab_menu_item(FIRST_TAB, 2);
+    ui.click(x, y);
+    assert!(asks(&mut ui));
+    assert_eq!(count(&mut ui), 2);
+    ui.draw();
+    let (x, y) = button(&mut ui, "close-chat");
+    ui.click(x, y);
+    assert_eq!(count(&mut ui), 1);
 }
 
 /// A block of code and a table wider than an answer move sideways by a

@@ -326,10 +326,18 @@ pub fn remembering() {
     // Where the app would keep them for whoever runs this is not touched.
     let kept = std::env::temp_dir().join(format!("norma-ui-sessions-{}", std::process::id()));
     fs::remove_dir_all(&kept).ok();
+    // The projects too, as `main.rs` keeps them: what is left open is
+    // kept for a project, which the next run has to know.
+    let app = kept.with_file_name(format!("norma-ui-sessions-app-{}", std::process::id()));
+    fs::remove_dir_all(&app).ok();
     let start = |kept: &Path| {
         let mut ui = Ui::new("terminal-memory");
         let kept = kept.to_path_buf();
-        ui.workspace(move |workspace, _, _| workspace.use_sessions(Some(kept)));
+        let projects = app.join("projects.json");
+        ui.workspace(move |workspace, window, cx| {
+            workspace.use_sessions(Some(kept));
+            workspace.use_projects(Some(projects), window, cx);
+        });
         // Not the shell of whoever runs this.
         ui.terminals(|terminals, _, _| terminals.set_program("/bin/sh", &[]));
         ui
@@ -452,20 +460,21 @@ pub fn remembering() {
         ui.screen().iter().any(|line| line == "sh2wn")
     });
 
-    // Saved as a workspace, they are remembered for the workspace too,
-    // and the file the user saved says nothing of them.
+    // Saved as a workspace, the project is the workspace's from then
+    // on: opened from the file, it has them, and the file the user saved
+    // says nothing of them.
     let saved = temp.join("team.norma-workspace");
     ui.workspace(|workspace, window, cx| workspace.save_workspace(saved.clone(), window, cx))
         .unwrap();
     let as_saved = fs::read_to_string(&saved).unwrap();
-    ui.terminals(|terminals, window, cx| terminals.close(2, window, cx));
     ui.open_folders(&[&docs]);
     ui.workspace(|workspace, window, cx| workspace.open_workspace(saved.clone(), window, cx))
         .unwrap();
-    ui.wait_until("the workspace's terminals", |ui| count(ui) == 2);
-    assert_eq!(names(&mut ui), ["1: sh", "server"]);
+    ui.wait_until("the workspace's terminals", |ui| count(ui) == 3);
+    assert_eq!(names(&mut ui), ["1: sh", "server", "3: sh"]);
     assert_eq!(fs::read_to_string(&saved).unwrap(), as_saved);
-    // The folder by itself still has the three it had.
+    // The folder by itself is the same project.
+    ui.open_folders(&[&docs]);
     ui.open_folders(&[&root]);
     ui.wait_until("the folder's terminals", |ui| count(ui) == 3);
 
@@ -507,37 +516,47 @@ pub fn remembering() {
     ui.terminals(|terminals, window, cx| terminals.show(1, window, cx));
     assert_eq!(folder(&mut ui, "h"), "project");
     ui.screenshot("next-run");
-    // One more folder beside it is another set of folders, with the
-    // same terminals: none are started, none are ended.
+    // One more folder beside it is the project's: the same terminals,
+    // none started, none ended.
+    let first = ui
+        .workspace(|workspace, _, _| workspace.current_project().cloned())
+        .expect("the folder's project");
     let docs = ui.docs();
     ui.workspace(|workspace, window, cx| workspace.add_folders(vec![docs.clone()], window, cx));
     assert_eq!(names(&mut ui), ["1: sh", "server", "3: sh"]);
-    // The other folder by itself has the one it had; with that closed,
-    // and its file, adding the first to it, with nothing open, forgets
-    // nothing of the two together.
+    // The other folder by itself is a project with the one it had; with
+    // that closed, and its file, adding the first to it makes it a
+    // project of the two, which forgets nothing of the first project.
     ui.open_folders(&[&docs]);
     ui.wait_until("the other folder's terminal", |ui| count(ui) == 1);
     ui.terminals(|terminals, window, cx| terminals.close(0, window, cx));
     ui.editor(|editor, window, cx| editor.close_all(window, cx));
     ui.workspace(|workspace, window, cx| workspace.add_folders(vec![root.clone()], window, cx));
     assert_eq!(count(&mut ui), 0);
-    ui.open_folders(&[&root]);
-    ui.wait_until("the terminals of the folder", |ui| count(ui) == 3);
-    ui.open_folders(&[&root, &docs]);
-    ui.wait_until("the terminals of the two", |ui| count(ui) == 3);
-    ui.open_folders(&[&root]);
-    ui.wait_until("the terminals of the folder", |ui| count(ui) == 3);
+    let open_first = |ui: &mut Ui| {
+        let first = first.clone();
+        ui.workspace(move |workspace, window, cx| {
+            workspace.switch_project(Some(first), window, cx)
+        });
+    };
+    open_first(&mut ui);
+    ui.wait_until("the terminals of the project", |ui| count(ui) == 3);
+    ui.workspace(|workspace, window, cx| workspace.switch_project(None, window, cx));
+    ui.wait_until("No project's terminals: none", |ui| count(ui) == 0);
+    open_first(&mut ui);
+    ui.wait_until("the terminals of the project", |ui| count(ui) == 3);
 
     // With every terminal closed there is nothing to bring back.
     for _ in 0..3 {
         ui.terminals(|terminals, window, cx| terminals.close(0, window, cx));
     }
-    ui.open_folders(&[&ui.docs()]);
-    ui.open_folders(&[&root]);
+    ui.workspace(|workspace, window, cx| workspace.switch_project(None, window, cx));
+    open_first(&mut ui);
     assert_eq!(count(&mut ui), 0);
     assert_eq!(ui.terminals(|terminals, _, _| terminals.waiting()), 0);
     assert!(!is_open(&mut ui));
     fs::remove_dir_all(&kept).ok();
+    fs::remove_dir_all(&app).ok();
 }
 
 /// What a few programs might write: the sixteen colours, some of the 256,

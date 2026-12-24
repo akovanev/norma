@@ -315,7 +315,8 @@ pub fn tree() {
     // The button over the message counts those of the conversation
     // shown, and lists their rows, not those of the other.
     assert!(!ui.assistant(|assistant, _, _| assistant.agents_menu_is_open()));
-    ui.click(AGENTS_BUTTON.0, AGENTS_BUTTON.1);
+    let button = place(&mut ui, AGENTS_BUTTON);
+    ui.click(button.0, button.1);
     assert!(ui.assistant(|assistant, _, _| assistant.agents_menu_is_open()));
     assert_eq!(
         ui.assistant(|assistant, _, cx| assistant.shown_agent_rows(cx)),
@@ -324,17 +325,18 @@ pub fn tree() {
     ui.screenshot("menu");
     // A click in it chooses; a double click on the model shows its
     // conversation and puts the menu away.
-    let row = menu_row(3, 4);
+    let row = place(&mut ui, menu_row(3, 4));
     ui.click(row.0, row.1);
     assert_eq!(chosen(&mut ui), Some(3));
     assert!(ui.assistant(|assistant, _, _| assistant.agents_menu_is_open()));
-    let row = menu_row(0, 4);
+    let row = place(&mut ui, menu_row(0, 4));
     ui.double_click(row.0, row.1);
     assert_eq!(shown(&mut ui), 0);
     assert_eq!(chosen(&mut ui), Some(0));
     assert!(!ui.assistant(|assistant, _, _| assistant.agents_menu_is_open()));
     // A click elsewhere puts it away too.
-    ui.click(AGENTS_BUTTON.0, AGENTS_BUTTON.1);
+    let button = place(&mut ui, AGENTS_BUTTON);
+    ui.click(button.0, button.1);
     assert!(ui.assistant(|assistant, _, _| assistant.agents_menu_is_open()));
     ui.click(WINDOW.0 - 400., 300.);
     assert!(!ui.assistant(|assistant, _, _| assistant.agents_menu_is_open()));
@@ -836,9 +838,10 @@ pub fn tabs() {
 
     // From the menu over the message, the other agent's tab: after the
     // first, the conversation's agents' together.
-    ui.click(AGENTS_BUTTON.0, AGENTS_BUTTON.1);
+    let button = place(&mut ui, AGENTS_BUTTON);
+    ui.click(button.0, button.1);
     assert!(ui.assistant(|assistant, _, _| assistant.agents_menu_is_open()));
-    let row = menu_row(2, 3);
+    let row = place(&mut ui, menu_row(2, 3));
     ui.double_click(row.0, row.1);
     assert!(!ui.assistant(|assistant, _, _| assistant.agents_menu_is_open()));
     assert_eq!(shown(&mut ui), 2);

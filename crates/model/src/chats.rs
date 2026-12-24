@@ -150,7 +150,7 @@ pub fn new_id() -> String {
 
 /// Whether `id` is one [`new_id`] could have made, and so names a file
 /// in the folder and nothing outside it.
-fn is_id(id: &str) -> bool {
+pub(crate) fn is_id(id: &str) -> bool {
     !id.is_empty()
         && id.len() <= 64
         && id

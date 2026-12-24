@@ -21,6 +21,7 @@ pub mod codex;
 pub(crate) mod files;
 pub(crate) mod http;
 pub mod ollama;
+mod once;
 pub mod presence;
 pub mod server_config;
 pub mod servers;
@@ -37,6 +38,8 @@ use std::{
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+
+pub use once::{ONCE_TIME, ask_once, once_options};
 
 /// Who runs the models.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -500,6 +503,9 @@ pub struct Options {
     pub reviewer: bool,
     /// Start a dedicated Codex review with read-only permissions.
     pub read_only: bool,
+    /// Claude Code keeps no record of the session (`--no-session-persistence`):
+    /// a one-off question ([`ask_once`]), which nothing goes on with.
+    pub no_session: bool,
 }
 
 impl Options {
@@ -526,6 +532,7 @@ impl Options {
             servers: false,
             reviewer: false,
             read_only: false,
+            no_session: false,
         }
     }
 }
@@ -882,6 +889,36 @@ pub fn with_earlier(earlier: &[(bool, String)], text: &str) -> String {
     if earlier.is_empty() {
         return text.to_string();
     }
+    let (kept, left_out) = kept_turns(earlier);
+    format!(
+        "This conversation went on before you were brought into it. What was said in it{}:\n\n<earlier>\n{}\n</earlier>\n\nGo on from it. The new message:\n\n{}",
+        if left_out {
+            " (its oldest turns left out)"
+        } else {
+            ""
+        },
+        kept,
+        text
+    )
+}
+
+/// What was said (`earlier`: whether the user said it, and what), a turn
+/// each as `**User:**` or `**Assistant:**` over its words, as
+/// `with_earlier` writes it: the newest turns up to `EARLIER_MOST` bytes,
+/// and a line saying so first where older ones were left out.
+pub fn transcript(earlier: &[(bool, String)]) -> String {
+    let (kept, left_out) = kept_turns(earlier);
+    if left_out {
+        format!("(The oldest turns are left out.)\n\n{kept}")
+    } else {
+        kept
+    }
+}
+
+/// The newest turns of `earlier` up to `EARLIER_MOST` bytes, written and
+/// joined, and whether any were left out. One turn longer than that keeps
+/// its end.
+fn kept_turns(earlier: &[(bool, String)]) -> (String, bool) {
     let turn = |(mine, said): &(bool, String)| {
         format!(
             "**{}:**\n{}",
@@ -909,16 +946,7 @@ pub fn with_earlier(earlier: &[(bool, String)], text: &str) -> String {
     }
     let left_out = kept.len() < earlier.len();
     kept.reverse();
-    format!(
-        "This conversation went on before you were brought into it. What was said in it{}:\n\n<earlier>\n{}\n</earlier>\n\nGo on from it. The new message:\n\n{}",
-        if left_out {
-            " (its oldest turns left out)"
-        } else {
-            ""
-        },
-        kept.join("\n\n"),
-        text
-    )
+    (kept.join("\n\n"), left_out)
 }
 
 /// A count of tokens as it is shown beside an agent: `950`, `12.3k`,
@@ -967,6 +995,26 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("left out"), "{text}");
+    }
+
+    #[test]
+    fn a_transcript_is_the_turns_as_with_earlier_writes_them() {
+        let earlier = [
+            (true, "Review it.".to_string()),
+            (false, " Two problems. \n".to_string()),
+        ];
+        assert_eq!(
+            transcript(&earlier),
+            "**User:**\nReview it.\n\n**Assistant:**\nTwo problems."
+        );
+        let long = "é".repeat(EARLIER_MOST / 5);
+        let many: Vec<(bool, String)> = (0..3).map(|n| (true, format!("{n}{long}"))).collect();
+        let text = transcript(&many);
+        assert!(
+            text.starts_with("(The oldest turns are left out.)"),
+            "{text}"
+        );
+        assert!(!text.contains("\n0é") && text.contains("\n2é"));
     }
 
     #[test]

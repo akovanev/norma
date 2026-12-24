@@ -9,7 +9,7 @@ use std::{
 
 use gpui::{
     AnyElement, App, ClickEvent, ClipboardItem, Context, Div, KeyDownEvent, MouseDownEvent, Pixels,
-    Point, PromptLevel, Window, anchored, deferred, div, prelude::*, px,
+    Point, PromptLevel, SharedString, Window, anchored, deferred, div, prelude::*, px,
 };
 
 use super::{
@@ -22,7 +22,13 @@ use super::{
 };
 use crate::{
     app::actions::AddFolder,
-    model::{file_ops, file_tree::RootId, paths::display_name, text_field::TextField},
+    model::{
+        file_ops,
+        file_tree::RootId,
+        issues::{EpicSort, SortBy, Status},
+        paths::display_name,
+        text_field::TextField,
+    },
 };
 
 /// Where deleted things go on this system.
@@ -56,6 +62,21 @@ pub enum TreeCommand {
     StageAll,
     UnstageAll,
     DiscardAll,
+    // In the list of issues, with Rename and Delete.
+    IssueStatus(Status),
+    /// Into the epic at this place of the menu's `epics`.
+    MoveToEpic(usize),
+    MoveToNoEpic,
+    /// A subtask of the task, typed in the field over the list.
+    NewSubtask,
+    // In the menu of an epic, with Rename.
+    NewTaskInEpic,
+    ArchiveEpic,
+    UnarchiveEpic,
+    RemoveEpic,
+    // In the menu of the order of the epics.
+    SortEpics(EpicSort),
+    ShowArchived,
 }
 
 impl TreeCommand {
@@ -77,7 +98,29 @@ impl TreeCommand {
             Self::StageAll => "Stage All Changes",
             Self::UnstageAll => "Unstage All Changes",
             Self::DiscardAll => "Discard All Changes…",
+            Self::IssueStatus(status) => status.label(),
+            // The menu says which (`ContextMenu::label_of`).
+            Self::MoveToEpic(_) => "Move to epic",
+            Self::MoveToNoEpic => "Move to no epic",
+            Self::NewSubtask => "New Subtask…",
+            Self::NewTaskInEpic => "New Task…",
+            Self::ArchiveEpic => "Archive",
+            Self::UnarchiveEpic => "Unarchive",
+            Self::RemoveEpic => "Remove…",
+            Self::SortEpics(sort) => match (sort.by, sort.descending) {
+                (SortBy::Name, false) => "Name A→Z",
+                (SortBy::Name, true) => "Name Z→A",
+                (SortBy::Date, false) => "Oldest first",
+                (SortBy::Date, true) => "Newest first",
+            },
+            Self::ShowArchived => "Show archived",
         }
+    }
+
+    /// Whether it is of the menu of the order of the epics, which is
+    /// opened on no row.
+    pub fn orders_epics(self) -> bool {
+        matches!(self, Self::SortEpics(_) | Self::ShowArchived)
     }
 }
 
@@ -92,7 +135,7 @@ pub struct Target {
 }
 
 /// The menu shown by a right-click in the sidebar.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Default)]
 pub struct ContextMenu {
     /// Where in the window it was opened.
     pub position: Point<Pixels>,
@@ -100,8 +143,53 @@ pub struct ContextMenu {
     pub target: Option<Target>,
     /// The row of the list of changes it was opened on, if it was on one.
     pub git: Option<GitTarget>,
+    /// The issue it was opened on, by id, if it was on one.
+    pub issue: Option<String>,
+    /// The epic it was opened on, by id, if it was on one.
+    pub epic: Option<String>,
+    /// The epics an issue can be moved to, id and name, as they were when
+    /// it was opened: `MoveToEpic(n)` is the `n`th.
+    pub epics: Vec<(String, String)>,
+    /// The items drawn with a tick: what is chosen now.
+    pub ticked: Vec<TreeCommand>,
     /// The items, top to bottom; `None` is a dividing line.
     pub items: Vec<Option<TreeCommand>>,
+}
+
+impl ContextMenu {
+    /// What the item `command` says.
+    pub fn label_of(&self, command: TreeCommand) -> String {
+        match command {
+            TreeCommand::MoveToEpic(index) => match self.epics.get(index) {
+                Some((_, name)) => format!("Move to {name}"),
+                None => command.label().to_string(),
+            },
+            _ => command.label().to_string(),
+        }
+    }
+
+    /// Whether it is a menu of the list of issues: of an issue, of an
+    /// epic, or of the order of the epics.
+    pub fn is_of_issues(&self) -> bool {
+        self.issue.is_some()
+            || self.epic.is_some()
+            || self.items.iter().flatten().any(|item| item.orders_epics())
+    }
+
+    /// The labels of its items, a tick before those chosen and `-` for a
+    /// dividing line. For tests.
+    pub fn labels(&self) -> Vec<String> {
+        self.items
+            .iter()
+            .map(|item| match item {
+                None => "-".to_string(),
+                Some(command) if self.ticked.contains(command) => {
+                    format!("✓ {}", self.label_of(*command))
+                }
+                Some(command) => self.label_of(*command),
+            })
+            .collect()
+    }
 }
 
 /// What a name is being typed for.
@@ -186,8 +274,8 @@ impl Sidebar {
         self.context_menu = Some(ContextMenu {
             position,
             target,
-            git: None,
             items,
+            ..ContextMenu::default()
         });
         cx.notify();
     }
@@ -577,26 +665,50 @@ impl Sidebar {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let theme = theme();
+        let ticks = !menu.ticked.is_empty();
         let items = menu.items.iter().enumerate().map(|(index, item)| {
             let Some(command) = *item else {
                 return div().my_1().h(px(1.)).bg(theme.border).into_any_element();
             };
             let target = menu.target.clone();
             let git = menu.git.clone();
+            let issue = menu.issue.clone();
+            let epic = menu.epic.clone();
+            let epics = menu.epics.clone();
+            let ticked = menu.ticked.contains(&command);
             div()
                 .id(("context-item", index))
                 .px_3()
                 .py_1()
+                .flex()
                 .hover(|style| style.bg(theme.accent).text_color(theme.on_accent))
                 .on_click(cx.listener(move |this, _: &ClickEvent, window, cx| {
                     this.context_menu = None;
                     cx.notify();
-                    match git.clone() {
-                        Some(git) => this.run_git_command(command, git, window, cx),
-                        None => this.run_tree_command(command, target.clone(), window, cx),
+                    if command.orders_epics() {
+                        return this.order_epics(command, cx);
+                    }
+                    match (issue.clone(), epic.clone(), git.clone()) {
+                        (Some(issue), _, _) => {
+                            this.run_issue_command(command, issue, &epics, window, cx)
+                        }
+                        (None, Some(epic), _) => this.run_epic_command(command, epic, window, cx),
+                        (None, None, Some(git)) => this.run_git_command(command, git, window, cx),
+                        (None, None, None) => {
+                            this.run_tree_command(command, target.clone(), window, cx)
+                        }
                     }
                 }))
-                .child(command.label())
+                // A column for the ticks, where there are any.
+                .when(ticks, |row| {
+                    row.child(
+                        div()
+                            .w(px(16.))
+                            .flex_none()
+                            .child(if ticked { "✓" } else { "" }),
+                    )
+                })
+                .child(SharedString::from(menu.label_of(command)))
                 .into_any_element()
         });
         let list = div()

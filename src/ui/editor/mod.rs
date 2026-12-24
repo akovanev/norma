@@ -38,6 +38,9 @@ mod find;
 mod folding;
 mod image_view;
 mod input;
+mod issue_links;
+pub use issue_links::IssueGit;
+pub mod issue_view;
 mod navigation;
 mod panes;
 mod preview;
@@ -236,6 +239,22 @@ struct Tab {
     /// Of a tab of a preview: where its texts were painted in the frame
     /// being shown, so that a place under the mouse is a byte of one.
     spots: Spots,
+    /// Of a tab of a task: its summary or description being edited, if
+    /// one is (`issue_view`). Dropped with the tab.
+    issue_edit: Option<issue_view::IssueEdit>,
+    /// Of a tab of a task: whether its description is shown, not folded
+    /// away under its heading. Not remembered: a tab starts with it
+    /// folded.
+    issue_open: bool,
+    /// Of a tab of a task: the subtasks whose summary and description are
+    /// shown under their rows, by id. Not remembered.
+    subtasks_open: std::collections::HashSet<String>,
+    /// Of a tab of a task: the entry of its discussion whose Delete asks
+    /// "Delete?" on its row, by id. Not remembered.
+    entry_asking: Option<String>,
+    /// Of a tab of a task: whether its branch's row asks whether to make
+    /// the branch and switch to it (`issue_links`). Not remembered.
+    branch_asking: bool,
 }
 
 impl Tab {
@@ -254,6 +273,11 @@ impl Tab {
             follow: None,
             marked: None,
             spots: Spots::default(),
+            issue_edit: None,
+            issue_open: false,
+            subtasks_open: Default::default(),
+            entry_asking: None,
+            branch_asking: false,
         }
     }
 
@@ -315,8 +339,19 @@ pub struct Editor {
     /// What is being shown of how files changed, each in a tab or several.
     /// Not open files: nothing here is ever saved.
     diffs: Vec<DiffView>,
-    /// The previews of open files, each in a tab or several.
+    /// The previews of open files, and the issues shown, each in a tab or
+    /// several.
     previews: Vec<Preview>,
+    /// Where the buttons of the heads of issues were painted.
+    issue_spots: issue_view::IssueSpots,
+    /// The name of each epic, by id, as the sidebar last said: what the
+    /// head of an issue says it is in.
+    issue_epics: std::collections::HashMap<String, String>,
+    /// What the sidebar last said of git and of `gh`, for the rows of the
+    /// tasks' branches (`issue_links`).
+    issue_git: IssueGit,
+    /// The last link of a task opened in the browser, for the test.
+    opened_link: Option<String>,
     /// The panes, from left to right. There is always one, even with
     /// nothing open.
     panes: Vec<Pane>,
@@ -419,6 +454,10 @@ impl Editor {
             files: Vec::new(),
             diffs: Vec::new(),
             previews: Vec::new(),
+            issue_spots: Default::default(),
+            issue_epics: Default::default(),
+            issue_git: IssueGit::default(),
+            opened_link: None,
             panes: Vec::new(),
             active_pane: 0,
             next_id: 0,

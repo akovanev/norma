@@ -21,7 +21,7 @@ use gpui::{
 
 use super::{
     alert,
-    assistant::{AssistantEvent, AssistantPanel},
+    assistant::{AssistantEvent, AssistantPanel, TaskChoice},
     editor::{
         Editor, LayoutMark, Sides,
         display::{set_font_size, set_zoom, zoom},
@@ -41,6 +41,7 @@ use super::{
 };
 use crate::app::menus::{MenuState, menus};
 use crate::model::{
+    issues::{Entry, EntryKind},
     paths::{display_name, workspace_name},
     session::{self, Session},
     settings::{self, Settings, ThemeChoice},
@@ -291,6 +292,26 @@ impl Workspace {
                 }
                 AssistantEvent::Apply(changes) => this.apply_run(changes.clone(), window, cx),
                 AssistantEvent::Compare(top, change) => this.compare_run_change(top, change, cx),
+                AssistantEvent::AskTasks => this.tell_task_choices(cx),
+                AssistantEvent::AddToTask {
+                    issue,
+                    kind,
+                    author,
+                    text,
+                    chat,
+                } => this.add_to_task(issue, *kind, author, text, chat, cx),
+                AssistantEvent::CreateTask {
+                    chat,
+                    chat_title,
+                    author,
+                    draft,
+                } => this.create_drafted_task(chat, chat_title, author, draft, cx),
+                AssistantEvent::AddDraftToTask {
+                    issue,
+                    chat,
+                    author,
+                    draft,
+                } => this.add_draft_to_task(issue, chat, author, draft, cx),
                 AssistantEvent::DeleteAgent(path) => {
                     this.confirm_delete_agent(path.clone(), window, cx)
                 }
@@ -616,6 +637,24 @@ impl Workspace {
             .update(cx, |assistant, cx| assistant.use_runs(folder, cx));
     }
 
+    /// Keeps the issues of each workspace, and of each set of folders
+    /// opened without one, in `folder`. Only `main.rs` calls this with the
+    /// app's own folder, so the UI test never touches what is kept for
+    /// whoever runs it; without it they are kept in memory, for what is
+    /// open, while the app runs.
+    pub fn use_issues(&mut self, folder: Option<PathBuf>, cx: &mut Context<Self>) {
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.use_issues(folder, cx));
+    }
+
+    /// Lets the user's own GitHub CLI (`gh`) be looked for and run, to find
+    /// the pull requests of a task's branch. Only `main.rs` calls this, so
+    /// the UI test never runs the user's own (it gives a stand-in, through
+    /// the sidebar's `set_gh_program`).
+    pub fn use_gh(&mut self, cx: &mut Context<Self>) {
+        self.sidebar.update(cx, |sidebar, cx| sidebar.use_gh(cx));
+    }
+
     // ---- Remembering what was open ----
 
     /// Remembers the terminals, the panes and tabs of the editor and the
@@ -701,6 +740,10 @@ impl Workspace {
         // The conversations with the assistant are kept, and end.
         self.assistant
             .update(cx, |assistant, cx| assistant.leave(cx));
+        // The issues are kept as they are; what is opened next has its
+        // own, not a copy of these.
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.leave_issues(cx));
         // Where the caret was in what is left is not gone back to, and a
         // look for a name under way there is not answered.
         self.symbol_search += 1;
@@ -1199,8 +1242,12 @@ impl Workspace {
         // And the assistant works in it, and keeps what is said for what
         // is open.
         let key = self.session_key(cx);
-        self.assistant
-            .update(cx, |assistant, cx| assistant.set_place(first, key, cx));
+        self.assistant.update(cx, |assistant, cx| {
+            assistant.set_place(first, key.clone(), cx)
+        });
+        // And the issues are those of what is open.
+        self.sidebar
+            .update(cx, |sidebar, cx| sidebar.set_issues_key(key, cx));
         let Some(watcher) = self.watcher.clone() else {
             return;
         };
@@ -1226,6 +1273,78 @@ impl Workspace {
             .update(cx, |sidebar, cx| sidebar.disk_changed(change, cx));
         self.editor
             .update(cx, |editor, cx| editor.disk_changed(change, cx));
+    }
+
+    /// Tells the assistant which tasks what was said can be added to: the
+    /// sidebar's, the task of the tab shown in the editor first. The panel
+    /// never keeps them.
+    fn tell_task_choices(&mut self, cx: &mut Context<Self>) {
+        let first = self.editor.read(cx).active_issue_id();
+        let choices = self.sidebar.read(cx).task_choices(first.as_deref());
+        let choices = choices.map(|rows| {
+            rows.into_iter()
+                .map(|(id, label, subtask)| TaskChoice { id, label, subtask })
+                .collect()
+        });
+        self.assistant
+            .update(cx, |assistant, cx| assistant.set_task_choices(choices, cx));
+    }
+
+    /// Adds what was said in a conversation to the discussion of the task
+    /// `issue`, through the sidebar, which keeps them; the assistant is
+    /// told what came of it.
+    fn add_to_task(
+        &mut self,
+        issue: &str,
+        kind: EntryKind,
+        author: &str,
+        text: &str,
+        chat: &str,
+        cx: &mut Context<Self>,
+    ) {
+        let entry = Entry::from_model(kind, author, text, Some(chat));
+        let result = self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.add_entry_from_chat(issue, entry, cx)
+        });
+        self.assistant
+            .update(cx, |assistant, cx| assistant.added_to_task(result, cx));
+    }
+
+    /// Makes a task of a draft of the conversation `chat` (its kept id),
+    /// through the sidebar, which keeps the tasks and shows the new one;
+    /// the assistant is told what came of it.
+    fn create_drafted_task(
+        &mut self,
+        chat: &str,
+        chat_title: &str,
+        author: &str,
+        draft: &crate::model::issues::Draft,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.sidebar.update(cx, |sidebar, cx| {
+            sidebar
+                .create_from_draft(draft, author, chat, chat_title, cx)
+                .map(|_| ())
+        });
+        self.assistant
+            .update(cx, |assistant, cx| assistant.draft_saved(chat, result, cx));
+    }
+
+    /// Adds a draft of the conversation `chat` to the task `issue`, through
+    /// the sidebar; the assistant is told what came of it.
+    fn add_draft_to_task(
+        &mut self,
+        issue: &str,
+        chat: &str,
+        author: &str,
+        draft: &crate::model::issues::Draft,
+        cx: &mut Context<Self>,
+    ) {
+        let result = self.sidebar.update(cx, |sidebar, cx| {
+            sidebar.add_draft_to(issue, draft, author, chat, cx)
+        });
+        self.assistant
+            .update(cx, |assistant, cx| assistant.draft_saved(chat, result, cx));
     }
 
     /// The tree of open folders.

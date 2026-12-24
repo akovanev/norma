@@ -12,7 +12,8 @@
 mod agents;
 mod attach;
 mod commands;
-mod composer;
+pub(crate) mod composer;
+mod draft;
 mod effort;
 pub mod export;
 mod history;
@@ -22,6 +23,7 @@ mod pictures;
 mod plan;
 mod presence;
 mod profile;
+mod said_menu;
 mod search;
 pub(crate) mod selection;
 mod servers;
@@ -64,6 +66,7 @@ pub use self::profile::{
     PROFILE_ENTRY_HEIGHT, PROFILE_HEAD_HEIGHT, PROFILE_INTRO_HEIGHT, PROFILE_LINE_HEIGHT,
     PROFILE_ROW_HEIGHT, ProfileRow, Standing,
 };
+pub use self::said_menu::TaskChoice;
 pub use self::servers::{
     SERVER_BUTTON_WIDTH, SERVER_ROW_HEIGHT, SERVERS_ABOUT_HEIGHT, SERVERS_ENTRY_HEIGHT,
     SERVERS_SAID_HEIGHT, SIGN_IN_POLL, SIGN_IN_TIMEOUT,
@@ -170,6 +173,38 @@ pub enum AssistantEvent {
     /// asked first, then to the Trash, its tab closed; the workspace then
     /// has the list read again (`AssistantPanel::claude_agents_changed`).
     DeleteAgent(PathBuf),
+    /// The menu of what was said opened: the workspace says which tasks
+    /// it can be added to (`AssistantPanel::set_task_choices`).
+    AskTasks,
+    /// What was said is to be added to the discussion of the task `issue`
+    /// as `kind`, by `author`, from the conversation `chat` (its kept id);
+    /// the workspace says back what came of it
+    /// (`AssistantPanel::added_to_task`).
+    AddToTask {
+        issue: String,
+        kind: crate::model::issues::EntryKind,
+        author: String,
+        text: String,
+        chat: String,
+    },
+    /// A task is to be made of the draft of the conversation `chat` (its
+    /// kept id, titled `chat_title`), drafted by `author` (`draft.rs`);
+    /// the workspace says back what came of it
+    /// (`AssistantPanel::draft_saved`).
+    CreateTask {
+        chat: String,
+        chat_title: String,
+        author: String,
+        draft: crate::model::issues::Draft,
+    },
+    /// The draft of the conversation `chat` is to be added to the task
+    /// `issue`; the workspace says back what came of it.
+    AddDraftToTask {
+        issue: String,
+        chat: String,
+        author: String,
+        draft: crate::model::issues::Draft,
+    },
 }
 
 /// What the orchestrator is called where a model is named: Norma's own,
@@ -373,6 +408,9 @@ struct Chat {
     /// What a run changed, while it waits to be applied or let go, or is
     /// being applied (`plan.rs`).
     changes: Option<plan::ChangesCard>,
+    /// A task being drafted from it, or drafted, waiting on a card over
+    /// the message (`draft.rs`). Never kept.
+    draft: Option<draft::DraftCard>,
     /// It was asked to stop and has not said that it has.
     stopping: bool,
     /// The message being typed.
@@ -435,6 +473,9 @@ enum MenuKind {
     /// What can be done to a tab, the one of `Menu::chat`: opened by a
     /// right click on it (`tab_menu.rs`).
     Tab,
+    /// What can be done to what was said: opened by a right click in the
+    /// conversation (`said_menu.rs`).
+    Said(Box<said_menu::SaidMenu>),
 }
 
 /// A row of the menu of models.
@@ -551,8 +592,18 @@ pub struct AssistantPanel {
     /// Where the texts of the conversation were painted in the frame
     /// being shown, for the mouse.
     spots: Spots,
+    /// The tasks what was said can be added to, as the workspace said them
+    /// when the menu of what was said opened (`said_menu.rs`); `None`
+    /// while not known.
+    task_choices: Option<Vec<TaskChoice>>,
+    /// Where the rows of the menu of what was said were painted last.
+    said_spots: said_menu::SaidSpots,
     /// Where the buttons of a plan's card were painted (`plan.rs`).
     plan_buttons: plan::PlanButtons,
+    /// Where the buttons of a draft's card were painted (`draft.rs`), and
+    /// how many drafts were asked for, which names each.
+    draft_buttons: draft::DraftButtons,
+    next_draft: u64,
     /// Where each task's Edit on the plan card was painted last.
     plan_edit_buttons: plan::EditButtons,
     /// Where the × of the notice that the orchestrator was turned off was
@@ -656,7 +707,11 @@ impl AssistantPanel {
             selecting: false,
             selecting_text: false,
             spots: Spots::default(),
+            task_choices: None,
+            said_spots: Default::default(),
             plan_buttons: plan::PlanButtons::default(),
+            draft_buttons: draft::DraftButtons::default(),
+            next_draft: 0,
             plan_edit_buttons: plan::EditButtons::default(),
             deactivated_button: Rc::default(),
             runs: None,
@@ -723,6 +778,7 @@ impl AssistantPanel {
             open_runs: HashSet::new(),
             plan: None,
             changes: None,
+            draft: None,
             stopping: false,
             message: TextArea::default(),
             attached: Vec::new(),
@@ -3460,10 +3516,7 @@ impl AssistantPanel {
             .on_action(|_: &GoToImplementations, _, _| {})
             .on_action(|_: &GoToReferences, _, _| {})
             .on_action(|_: &CloseFile, _, _| {})
-            .child(Input {
-                panel: cx.entity(),
-                chat: chat.id,
-            })
+            .child(Input::message(cx.entity(), chat.id))
             .children(
                 self.selecting
                     .then(|| follow(cx.entity(), Self::select_to, Self::stop_selecting)),
@@ -3973,6 +4026,7 @@ impl Render for AssistantPanel {
                 MenuKind::Agents => self.render_agents_menu(menu, most, cx),
                 MenuKind::Agent(agent) => self.render_agent_menu(menu, agent, cx),
                 MenuKind::Tab => self.render_tab_menu(menu, cx),
+                MenuKind::Said(said) => self.render_said_menu(menu, said, cx),
             }
         });
         // The sheet of MCP servers is over the conversation, in place of
@@ -4035,8 +4089,10 @@ impl Render for AssistantPanel {
                             }
                         })
                     }))
-                    // What was said is selected with the mouse.
+                    // What was said is selected with the mouse, and a
+                    // right click opens what can be done with it.
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::press_text))
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::said_right_click))
                     .children(self.selecting_text.then(|| {
                         follow(cx.entity(), Self::select_text_to, Self::stop_selecting_text)
                     }))
@@ -4051,8 +4107,10 @@ impl Render for AssistantPanel {
         // changed.
         let plan = self.render_plan(cx);
         let changes = self.render_changes(cx);
+        let draft = self.render_draft(cx);
         panel
             .child(conversation)
+            .children(draft)
             .children(plan)
             .children(changes)
             .child(under)

@@ -175,6 +175,8 @@ impl Sidebar {
                 this.git.reading = false;
                 this.git.rows = rows_of(&repos);
                 this.git.repos = repos;
+                // The rows of the tasks' branches say what git says now.
+                this.tell_issue_git(cx);
                 // What git has staged of the open files may be another
                 // text now.
                 let editor = this.editor.clone();
@@ -328,6 +330,20 @@ impl Sidebar {
         self.git.busy.is_some()
     }
 
+    /// Git is doing `busy` now (in words), or nothing that takes a while.
+    /// The rows of the tasks' branches are told: none is made meanwhile.
+    pub(crate) fn set_git_busy(&mut self, busy: Option<&'static str>, cx: &mut Context<Self>) {
+        self.git.busy = busy;
+        self.tell_issue_git(cx);
+        cx.notify();
+    }
+
+    /// The repository the first folder (by name) is in, as git last said.
+    pub(crate) fn first_repo(&self) -> Option<&RepoStatus> {
+        let first = self.tree.roots().first()?;
+        self.git.repos.iter().find(|repo| repo.contains(first))
+    }
+
     /// Gives the keyboard to the message of the repository at `repo`.
     pub fn focus_message(&mut self, repo: usize, window: &mut Window, cx: &mut Context<Self>) {
         let Some(status) = self.git.repos.get(repo) else {
@@ -353,7 +369,7 @@ impl Sidebar {
         if message.is_empty() || self.git.busy.is_some() {
             return;
         }
-        self.git.busy = Some("Committing…");
+        self.set_git_busy(Some("Committing…"), cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let done = cx
@@ -363,7 +379,7 @@ impl Sidebar {
                 })
                 .await;
             this.update_in(cx, |this, window, cx| {
-                this.git.busy = None;
+                this.set_git_busy(None, cx);
                 match done {
                     // The message has been used.
                     Ok(()) => {
@@ -388,12 +404,12 @@ impl Sidebar {
             return;
         }
         let root = status.root.clone();
-        self.git.busy = Some("Pushing…");
+        self.set_git_busy(Some("Pushing…"), cx);
         cx.notify();
         cx.spawn_in(window, async move |this, cx| {
             let done = cx.background_spawn(async move { git::push(&root) }).await;
             this.update_in(cx, |this, window, cx| {
-                this.git.busy = None;
+                this.set_git_busy(None, cx);
                 if let Err(error) = done {
                     alert("Couldn't push", &error.to_string(), window, cx);
                 }
@@ -450,14 +466,14 @@ impl Sidebar {
         held.push(root.clone());
         self.editor
             .update(cx, |editor, _| editor.hold_writes(&held));
-        self.git.busy = Some("Pulling…");
+        self.set_git_busy(Some("Pulling…"), cx);
         cx.notify();
         let editor = self.editor.clone();
         cx.spawn_in(window, async move |this, cx| {
             writes_settled(&editor, &held, cx).await;
             let done = cx.background_spawn(async move { git::pull(&root) }).await;
             this.update_in(cx, |this, window, cx| {
-                this.git.busy = None;
+                this.set_git_busy(None, cx);
                 this.editor.update(cx, |editor, cx| {
                     // Files with changes typed since are left as they are.
                     editor.read_again(&open, cx);
@@ -594,9 +610,9 @@ impl Sidebar {
         };
         self.context_menu = Some(ContextMenu {
             position,
-            target: None,
             git: Some(target),
             items,
+            ..ContextMenu::default()
         });
         cx.notify();
     }
@@ -865,9 +881,8 @@ impl Sidebar {
         }
     }
 
-    /// What the button that shows the list says: how many files are
-    /// changed, if any are.
-    pub(crate) fn git_label(&self) -> SharedString {
+    /// How many files are changed, for the button that shows the list.
+    pub(crate) fn git_count(&self) -> usize {
         let mut changed: Vec<&PathBuf> = self
             .git
             .rows
@@ -880,10 +895,7 @@ impl Sidebar {
         // A file both staged and changed again is one file.
         changed.sort_unstable();
         changed.dedup();
-        match changed.len() {
-            0 => "GIT".into(),
-            count => format!("GIT ({count})").into(),
-        }
+        changed.len()
     }
 
     /// The list of what is changed and what is staged.

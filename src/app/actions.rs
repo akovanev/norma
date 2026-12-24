@@ -119,7 +119,10 @@ actions!(
 // The Chat menu: lines of the file shown given to the assistant's
 // message (the selection's, or the part under the caret,
 // `editor/chat.rs`), and searching what was said (`assistant/search.rs`).
-actions!(norma, [AddToChat, FindInChat, SearchChats]);
+actions!(
+    norma,
+    [AddToChat, CreateTaskFromChat, FindInChat, SearchChats]
+);
 
 // Folding parts of the text away under their first line. They reach the
 // app wherever the keyboard focus is, as the first ones do.
@@ -135,6 +138,10 @@ actions!(norma, [OpenPreviewToSide]);
 // What was opened lately: File → Open Recent. They reach the app wherever
 // the keyboard focus is, as the first ones do.
 actions!(norma, [ClearRecent]);
+
+// What a field of several lines in a tab does with what was typed in
+// it (an issue's description): keeps it, or puts it away unkept.
+actions!(norma, [ConfirmEdit, CancelEdit]);
 
 /// Opens again what was opened lately: one item of File → Open Recent.
 /// Carries the entry itself, not its place in the list, which may have

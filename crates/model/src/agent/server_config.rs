@@ -317,15 +317,30 @@ pub fn redact(text: &str, secrets: &[String]) -> String {
     })
 }
 
-/// Runs `program` with `arguments` in `folder`, and gives back what it
-/// wrote if it ended well, or why not. Every one of `secrets` is hidden in
-/// what is given back (and in the arguments, were they to be echoed).
+/// Runs `program` with `arguments` in `folder`, given `TIME`; whether it
+/// ended well, or why not. Every one of `secrets` is hidden in what is
+/// given back (and in the arguments, were they to be echoed).
 fn run(
     program: &Program,
     arguments: &[String],
     folder: &Path,
     secrets: &[String],
 ) -> Result<(), String> {
+    run_program(program, arguments, folder, secrets, TIME).map(|_| ())
+}
+
+/// Runs `program` with `arguments` in `folder`, with nothing to read
+/// (stdin null), and gives back what it wrote to its output if it ended
+/// well, or why not: what it wrote to its errors (else to its output), or
+/// that it took longer than `time` and was killed. Every one of `secrets`
+/// is hidden in what is given back. Blocking, for at most about `time`.
+pub(crate) fn run_program(
+    program: &Program,
+    arguments: &[String],
+    folder: &Path,
+    secrets: &[String],
+    time: Duration,
+) -> Result<String, String> {
     let (path, first) = program;
     let mut child = Command::new(path)
         .args(first)
@@ -363,7 +378,7 @@ fn run(
     let status = loop {
         match child.try_wait() {
             Ok(Some(status)) => break status,
-            Ok(None) if started.elapsed() < TIME => {
+            Ok(None) if started.elapsed() < time => {
                 std::thread::sleep(Duration::from_millis(20));
             }
             Ok(None) => {
@@ -371,14 +386,18 @@ fn run(
                 let _ = child.wait();
                 return Err(format!(
                     "It took more than {} seconds, so it was stopped.",
-                    TIME.as_secs()
+                    time.as_secs_f32().round()
                 ));
             }
             Err(error) => return Err(redact(&error.to_string(), secrets)),
         }
     };
     if status.success() {
-        return Ok(());
+        let out = readers
+            .first()
+            .map(|receive| receive.recv_timeout(DRAIN).unwrap_or_default())
+            .unwrap_or_default();
+        return Ok(redact(&out, secrets));
     }
     let mut said = readers
         .iter()

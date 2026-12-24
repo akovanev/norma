@@ -24,8 +24,9 @@ pub fn dragging_the_lines() {
 
     // Neither side is dragged away altogether (the window is 900 wide).
     ui.drag((line(260.) + 2., 300.), (WINDOW_WIDTH - 5., 300.));
-    assert_eq!(width(&mut ui), 140.);
-    ui.drag((line(140.) + 2., 300.), (10., 300.));
+    // The least leaves room for the four buttons of the switch.
+    assert_eq!(width(&mut ui), 161.);
+    ui.drag((line(161.) + 2., 300.), (10., 300.));
     // The text keeps 220, which the buttons at the end of its row of
     // tabs fit in.
     assert_eq!(width(&mut ui), 680.);

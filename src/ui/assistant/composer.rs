@@ -7,18 +7,27 @@
 //! lines wrap is only known once the field has been laid out, so it is an
 //! element of its own, which leaves what it worked out in a [`Layout`]
 //! for the mouse and the arrow keys to ask.
+//!
+//! The element is not the assistant's alone: whatever holds a text of
+//! several lines and takes typed text for it ([`Typing`]) draws it with
+//! [`Input`], as the description of an issue is (`ui::text_box`). What
+//! the system's input methods ask of such a text is answered here too
+//! (`text_for_range` and the rest), for each of them to call.
 
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
     App, AvailableSpace, Bounds, ContentMask, Context, Element, ElementId, ElementInputHandler,
-    Entity, EntityInputHandler, Font, GlobalElementId, InspectorElementId, LayoutId, Pixels, Point,
-    SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window, WrappedLine,
-    fill, point, px, relative, size,
+    Entity, EntityInputHandler, FocusHandle, Font, GlobalElementId, InspectorElementId, LayoutId,
+    Pixels, Point, SharedString, Style, TextAlign, TextRun, UTF16Selection, UnderlineStyle, Window,
+    WrappedLine, fill, point, px, relative, size,
 };
 
 use super::{AssistantPanel, ChatId};
-use crate::ui::{theme::theme, zoom::zoomed};
+use crate::{
+    model::text_area::TextArea,
+    ui::{theme::theme, zoom::zoomed},
+};
 
 /// How tall a row of the message is, and the size of its letters, at
 /// 100%: both grow and shrink with the zoom ([`line`], [`font_size`]).
@@ -30,7 +39,7 @@ const MIN_ROWS: f32 = 2.;
 const MAX_ROWS: f32 = 8.;
 
 /// How tall a row of the message is now, in whole pixels.
-pub(super) fn line() -> Pixels {
+pub(crate) fn line() -> Pixels {
     zoomed(LINE).round()
 }
 
@@ -40,7 +49,7 @@ fn font_size() -> Pixels {
 
 /// Where the rows of a message were last drawn.
 #[derive(Default)]
-pub(super) struct Layout {
+pub(crate) struct Layout {
     /// The lines of the text, each wrapped into its rows.
     lines: Vec<WrappedLine>,
     /// Where in the text each line starts.
@@ -110,7 +119,7 @@ impl Layout {
     }
 
     /// The place in the text nearest to `position` in the window.
-    pub(super) fn index_at(&self, position: Point<Pixels>) -> usize {
+    pub(crate) fn index_at(&self, position: Point<Pixels>) -> usize {
         self.index_at_place(point(
             position.x - self.origin.x,
             position.y - self.origin.y + self.scroll,
@@ -118,7 +127,7 @@ impl Layout {
     }
 
     /// The place one row above `index`, or the start of the text.
-    pub(super) fn above(&self, index: usize) -> usize {
+    pub(crate) fn above(&self, index: usize) -> usize {
         let place = self.place_of(index);
         if place.y < self.line / 2. {
             return 0;
@@ -127,7 +136,7 @@ impl Layout {
     }
 
     /// The place one row below `index`, or the end of the text.
-    pub(super) fn below(&self, index: usize) -> usize {
+    pub(crate) fn below(&self, index: usize) -> usize {
         let place = self.place_of(index);
         let below = place.y + self.line * 1.5;
         if below >= self.content {
@@ -136,8 +145,13 @@ impl Layout {
         self.index_at_place(point(place.x, below))
     }
 
+    /// How far down the text is scrolled.
+    pub(crate) fn scrolled(&self) -> Pixels {
+        self.scroll
+    }
+
     /// Scrolls the text by `delta`, as far as there is text.
-    pub(super) fn scroll_by(&mut self, delta: Pixels) {
+    pub(crate) fn scroll_by(&mut self, delta: Pixels) {
         let most = (self.content - self.view).max(px(0.));
         self.scroll = (self.scroll + delta).clamp(px(0.), most);
     }
@@ -200,14 +214,81 @@ fn shape(
         .unwrap_or_default()
 }
 
+/// What a field draws of its text, asked of whoever holds it as it is
+/// laid out and painted.
+pub(crate) struct Typed {
+    pub(crate) text: SharedString,
+    /// What is selected, the earlier end first.
+    pub(crate) selection: Range<usize>,
+    /// Where the caret is.
+    pub(crate) head: usize,
+    /// What is still being composed with an input method.
+    pub(crate) marked: Option<Range<usize>>,
+    /// Where its rows are kept, for the mouse and the arrows.
+    pub(crate) layout: Rc<RefCell<Layout>>,
+    /// Whether it has the keyboard, which is when the caret is drawn.
+    pub(crate) focused: bool,
+    /// What it says while it is empty.
+    pub(crate) hint: SharedString,
+}
+
+/// Whatever holds a text of several lines that [`Input`] draws: it is
+/// asked what to draw, and given what is typed (`EntityInputHandler`).
+pub(crate) trait Typing: EntityInputHandler {
+    /// Which of its texts a field draws (a conversation's message), or
+    /// `()` for one that has a single text.
+    type Key: Copy + 'static;
+
+    fn typed(&self, key: Self::Key, window: &Window) -> Option<Typed>;
+
+    /// What has the keyboard while the text is typed in.
+    fn typing_focus(&self) -> FocusHandle;
+}
+
+impl Typing for AssistantPanel {
+    type Key = ChatId;
+
+    fn typed(&self, key: ChatId, window: &Window) -> Option<Typed> {
+        let (text, selection, head, marked, layout) = self.message_of(key)?;
+        Some(Typed {
+            text,
+            selection,
+            head,
+            marked,
+            layout,
+            focused: self.focus.is_focused(window),
+            hint: self.hint_of(key),
+        })
+    }
+
+    fn typing_focus(&self) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
 /// The field itself.
-pub(super) struct Input {
-    pub(super) panel: Entity<AssistantPanel>,
-    pub(super) chat: ChatId,
+pub(crate) struct Input<T: Typing> {
+    pub(crate) holder: Entity<T>,
+    pub(crate) key: T::Key,
+    /// How many rows it shows at the least and the most, as tall as its
+    /// text between; `None` takes all the room it is given, and a text
+    /// taller than that scrolls.
+    pub(crate) rows: Option<(f32, f32)>,
+}
+
+impl Input<AssistantPanel> {
+    /// The message of the conversation `chat`: between two and eight rows.
+    pub(super) fn message(panel: Entity<AssistantPanel>, chat: ChatId) -> Self {
+        Self {
+            holder: panel,
+            key: chat,
+            rows: Some((MIN_ROWS, MAX_ROWS)),
+        }
+    }
 }
 
 /// What is painted of the field.
-pub(super) struct Painted {
+pub(crate) struct Painted {
     layout: Rc<RefCell<Layout>>,
     selection: Vec<Bounds<Pixels>>,
     caret: Option<Bounds<Pixels>>,
@@ -215,7 +296,7 @@ pub(super) struct Painted {
     hint: Option<WrappedLine>,
 }
 
-impl Element for Input {
+impl<T: Typing> Element for Input<T> {
     type RequestLayoutState = Font;
     type PrepaintState = Option<Painted>;
 
@@ -237,8 +318,13 @@ impl Element for Input {
         let font = window.text_style().font();
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        let (panel, chat, measured) = (self.panel.clone(), self.chat, font.clone());
-        // As tall as the message, between the least and the most.
+        let Some((least, most)) = self.rows else {
+            // As tall as it is given.
+            style.size.height = relative(1.).into();
+            return (window.request_layout(style, [], cx), font);
+        };
+        let (holder, key, measured) = (self.holder.clone(), self.key, font.clone());
+        // As tall as the text, between the least and the most.
         let id = window.request_measured_layout(style, move |known, available, window, cx| {
             let width = known
                 .width
@@ -247,10 +333,10 @@ impl Element for Input {
                     _ => None,
                 })
                 .unwrap_or(px(200.));
-            let text = panel
+            let text = holder
                 .read(cx)
-                .message_of(chat)
-                .map(|(text, ..)| text)
+                .typed(key, window)
+                .map(|typed| typed.text)
                 .unwrap_or_default();
             let lines = shape(&text, None, &measured, width, window);
             let row = line();
@@ -258,9 +344,8 @@ impl Element for Input {
                 .iter()
                 .map(|line| height_of(line, row))
                 .sum::<Pixels>();
-            size(width, content.clamp(row * MIN_ROWS, row * MAX_ROWS))
+            size(width, content.clamp(row * least, row * most))
         });
-        let _ = cx;
         (id, font)
     }
 
@@ -274,13 +359,17 @@ impl Element for Input {
         cx: &mut App,
     ) -> Option<Painted> {
         let theme = theme();
-        let panel = self.panel.read(cx);
-        let (text, selection, head, marked, layout) = panel.message_of(self.chat)?;
-        let focused = panel.focus.is_focused(window);
-        let hint = panel.hint_of(self.chat);
+        let Typed {
+            text,
+            selection,
+            head,
+            marked,
+            layout,
+            focused,
+            hint,
+        } = self.holder.read(cx).typed(self.key, window)?;
         let width = bounds.size.width;
         let lines = shape(&text, marked.as_ref(), font, width, window);
-
         let mut laid = layout.borrow_mut();
         let mut starts = Vec::with_capacity(lines.len());
         let mut start = 0;
@@ -377,11 +466,12 @@ impl Element for Input {
             return;
         };
         let theme = theme();
-        // Typed text comes to the panel while the field has the keyboard.
-        let focus = self.panel.read(cx).focus.clone();
+        // Typed text comes to whoever holds it while the field has the
+        // keyboard.
+        let focus = self.holder.read(cx).typing_focus();
         window.handle_input(
             &focus,
-            ElementInputHandler::new(bounds, self.panel.clone()),
+            ElementInputHandler::new(bounds, self.holder.clone()),
             cx,
         );
         window.with_content_mask(Some(ContentMask { bounds }), |window| {
@@ -417,6 +507,112 @@ impl Element for Input {
     }
 }
 
+// ---- What input methods ask of a text being typed ----
+//
+// Each holder of a text answers the system through these, then does what
+// is its own (forgets another selection, says nothing was refused).
+
+/// The text in `range_utf16`, and that range moved to whole characters.
+pub(crate) fn text_for_range(
+    text: &TextArea,
+    range_utf16: Range<usize>,
+    adjusted_range: &mut Option<Range<usize>>,
+) -> String {
+    let range = text.from_utf16(range_utf16.start)..text.from_utf16(range_utf16.end);
+    *adjusted_range = Some(text.to_utf16(range.start)..text.to_utf16(range.end));
+    text.text()[range].to_string()
+}
+
+/// What is selected, in UTF-16.
+pub(crate) fn selected_range(text: &TextArea) -> UTF16Selection {
+    let range = text.selection();
+    UTF16Selection {
+        range: text.to_utf16(range.start)..text.to_utf16(range.end),
+        reversed: text.is_reversed(),
+    }
+}
+
+/// What is being composed, in UTF-16.
+pub(crate) fn marked_range(
+    text: &TextArea,
+    composing: &Option<Range<usize>>,
+) -> Option<Range<usize>> {
+    let range = composing.as_ref()?;
+    Some(text.to_utf16(range.start)..text.to_utf16(range.end))
+}
+
+/// The range the system names, or else what is being composed, or else
+/// what is selected, in bytes; nothing is composed after.
+fn range_of(
+    text: &TextArea,
+    composing: &mut Option<Range<usize>>,
+    range_utf16: Option<Range<usize>>,
+) -> Range<usize> {
+    range_utf16
+        .map(|range| text.from_utf16(range.start)..text.from_utf16(range.end))
+        .or(composing.take())
+        .unwrap_or(text.selection())
+}
+
+/// Puts what was typed in place of the range the system names.
+pub(crate) fn replace_text(
+    text: &mut TextArea,
+    composing: &mut Option<Range<usize>>,
+    range_utf16: Option<Range<usize>>,
+    typed: &str,
+) {
+    let range = range_of(text, composing, range_utf16);
+    text.replace(range, typed);
+}
+
+/// Puts what is being composed in place of the range the system names,
+/// and selects what it says of it.
+pub(crate) fn replace_and_mark(
+    text: &mut TextArea,
+    composing: &mut Option<Range<usize>>,
+    range_utf16: Option<Range<usize>>,
+    new_text: &str,
+    new_selected_range_utf16: Option<Range<usize>>,
+) {
+    let range = range_of(text, composing, range_utf16);
+    let start = range.start;
+    text.replace(range, new_text);
+    // What was just put in is still being composed: the next step
+    // replaces it.
+    *composing = (!new_text.is_empty()).then(|| start..start + new_text.len());
+    if let Some(selected) = new_selected_range_utf16 {
+        let within = |units: usize| {
+            let bytes: usize = new_text
+                .chars()
+                .scan(0, |seen, character| {
+                    let before = *seen;
+                    *seen += character.len_utf16();
+                    Some((before, character.len_utf8()))
+                })
+                .take_while(|(before, _)| *before < units)
+                .map(|(_, bytes)| bytes)
+                .sum();
+            start + bytes
+        };
+        text.select(within(selected.start), within(selected.end));
+    }
+}
+
+/// Where the range the system names is drawn.
+pub(crate) fn bounds_for_range(
+    text: &TextArea,
+    layout: &Layout,
+    range_utf16: Range<usize>,
+) -> Bounds<Pixels> {
+    let range = text.from_utf16(range_utf16.start)..text.from_utf16(range_utf16.end);
+    layout.bounds_of(range)
+}
+
+/// The character under `point` in the window, in UTF-16.
+pub(crate) fn index_for_point(text: &TextArea, layout: &Layout, point: Point<Pixels>) -> usize {
+    text.to_utf16(layout.index_at(point))
+}
+
 impl EntityInputHandler for AssistantPanel {
     fn text_for_range(
         &mut self,
@@ -426,9 +622,7 @@ impl EntityInputHandler for AssistantPanel {
         _: &mut Context<Self>,
     ) -> Option<String> {
         let message = &self.shown()?.message;
-        let range = message.from_utf16(range_utf16.start)..message.from_utf16(range_utf16.end);
-        *adjusted_range = Some(message.to_utf16(range.start)..message.to_utf16(range.end));
-        Some(message.text()[range].to_string())
+        Some(text_for_range(message, range_utf16, adjusted_range))
     }
 
     fn selected_text_range(
@@ -437,18 +631,12 @@ impl EntityInputHandler for AssistantPanel {
         _: &mut Window,
         _: &mut Context<Self>,
     ) -> Option<UTF16Selection> {
-        let message = &self.shown()?.message;
-        let range = message.selection();
-        Some(UTF16Selection {
-            range: message.to_utf16(range.start)..message.to_utf16(range.end),
-            reversed: message.is_reversed(),
-        })
+        Some(selected_range(&self.shown()?.message))
     }
 
     fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
         let chat = self.shown()?;
-        let range = chat.composing.as_ref()?;
-        Some(chat.message.to_utf16(range.start)..chat.message.to_utf16(range.end))
+        marked_range(&chat.message, &chat.composing)
     }
 
     fn unmark_text(&mut self, _: &mut Window, _: &mut Context<Self>) {
@@ -469,14 +657,7 @@ impl EntityInputHandler for AssistantPanel {
         };
         // One selection at a time: the message's from now on.
         chat.selection = None;
-        // The given range, or else what is being composed, or else what
-        // is selected.
-        let message = &mut chat.message;
-        let range = range_utf16
-            .map(|range| message.from_utf16(range.start)..message.from_utf16(range.end))
-            .or(chat.composing.take())
-            .unwrap_or(message.selection());
-        message.replace(range, text);
+        replace_text(&mut chat.message, &mut chat.composing, range_utf16, text);
         chat.refused = None;
         cx.notify();
     }
@@ -493,32 +674,13 @@ impl EntityInputHandler for AssistantPanel {
             return;
         };
         chat.selection = None;
-        let message = &mut chat.message;
-        let range = range_utf16
-            .map(|range| message.from_utf16(range.start)..message.from_utf16(range.end))
-            .or(chat.composing.take())
-            .unwrap_or(message.selection());
-        let start = range.start;
-        message.replace(range, new_text);
-        // What was just put in is still being composed: the next step
-        // replaces it.
-        chat.composing = (!new_text.is_empty()).then(|| start..start + new_text.len());
-        if let Some(selected) = new_selected_range_utf16 {
-            let within = |units: usize| {
-                let bytes: usize = new_text
-                    .chars()
-                    .scan(0, |seen, character| {
-                        let before = *seen;
-                        *seen += character.len_utf16();
-                        Some((before, character.len_utf8()))
-                    })
-                    .take_while(|(before, _)| *before < units)
-                    .map(|(_, bytes)| bytes)
-                    .sum();
-                start + bytes
-            };
-            message.select(within(selected.start), within(selected.end));
-        }
+        replace_and_mark(
+            &mut chat.message,
+            &mut chat.composing,
+            range_utf16,
+            new_text,
+            new_selected_range_utf16,
+        );
         cx.notify();
     }
 
@@ -530,9 +692,11 @@ impl EntityInputHandler for AssistantPanel {
         _: &mut Context<Self>,
     ) -> Option<Bounds<Pixels>> {
         let chat = self.shown()?;
-        let message = &chat.message;
-        let range = message.from_utf16(range_utf16.start)..message.from_utf16(range_utf16.end);
-        Some(chat.layout.borrow().bounds_of(range))
+        Some(bounds_for_range(
+            &chat.message,
+            &chat.layout.borrow(),
+            range_utf16,
+        ))
     }
 
     fn character_index_for_point(
@@ -542,8 +706,7 @@ impl EntityInputHandler for AssistantPanel {
         _: &mut Context<Self>,
     ) -> Option<usize> {
         let chat = self.shown()?;
-        let index = chat.layout.borrow().index_at(point);
-        Some(chat.message.to_utf16(index))
+        Some(index_for_point(&chat.message, &chat.layout.borrow(), point))
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {

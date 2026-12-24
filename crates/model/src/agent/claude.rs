@@ -905,6 +905,10 @@ fn command(options: &Options) -> io::Result<Command> {
     if let Some(resume) = &options.resume {
         command.args(["--resume", resume]);
     }
+    // A one-off is kept nowhere (as `/usage` is asked, `usage.rs`).
+    if options.no_session {
+        command.arg("--no-session-persistence");
+    }
     let agents = if options.reviewer {
         Some(crate::review::claude_agents(options.agents.as_deref()))
     } else {

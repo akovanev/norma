@@ -23,6 +23,7 @@ mod finding;
 mod folding;
 mod harness;
 mod highlighting;
+mod issues;
 mod menus;
 mod navigating;
 mod orchestrating;
@@ -189,6 +190,40 @@ fn main() {
         (
             "searching: selecting in the field",
             searching::selecting_in_the_field,
+        ),
+        (
+            "issues: made, moved on, renamed, deleted and kept for what is open",
+            issues::keeping_issues,
+        ),
+        (
+            "issues: a task in a tab, its summary and its description folded away",
+            issues::issue_tabs,
+        ),
+        (
+            "issues: epics made, ordered, shut, archived and removed, tasks moved between them",
+            issues::epics,
+        ),
+        (
+            "issues: subtasks in the tab of their task and in the tree, moved and deleted with it",
+            issues::subtasks,
+        ),
+        (
+            "issues: a task's discussion, notes added, edited and deleted, kept, and from chats",
+            issues::discussions,
+        ),
+        (
+            "issues: from the assistant, findings and reviews added to a task's discussion",
+            issues::from_the_assistant,
+        ),
+        #[cfg(unix)]
+        (
+            "issues: a task drafted from the chat by its model, made or added to a task",
+            issues::drafted_from_the_chat,
+        ),
+        #[cfg(unix)]
+        (
+            "issues: a task's branch and links, made with git, found with gh, kept",
+            issues::branches_and_links,
         ),
         (
             "source control: colours in the tree, the list of changes",

@@ -138,6 +138,9 @@ pub fn init(cx: &mut App) {
             workspace.add_to_chat(window, cx)
         })
     });
+    cx.on_action(|_: &CreateTaskFromChat, cx| {
+        in_workspace(cx, |workspace, _, cx| workspace.create_task_from_chat(cx))
+    });
     cx.on_action(|_: &FindInChat, cx| {
         in_workspace(cx, |workspace, _, cx| workspace.search_chats(false, cx))
     });

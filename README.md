@@ -4,8 +4,6 @@ Plan with one model, write code with another, and choose a third for review.
 Norma brings Claude Code, Codex, and local Ollama models together in a
 lightweight code editor for macOS and Windows.
 
-![Norma showing a chat, three active agents, and the code editor side by side](assets/screenshots/norma.png)
-
 ## Multi-model orchestration (experimental)
 
 1. **Review the plan.** Type `/orchestrate <task>` to break a feature into
